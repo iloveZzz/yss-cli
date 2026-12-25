@@ -17,8 +17,7 @@ import {
   type EffectiveGuiControlPolicy,
 } from '../../../../protocol/contracts/gui-control.js'
 import type { ModelRow } from '../../../../store.js'
-import { personalForTurn } from '../../domain/memory-policy.js'
-import { recallTopics } from '../../domain/memory-recall.js'
+import { contextMode, selectMemory } from './memory-selection.js'
 import { memberSkillGroup, memberUnassigned, withMemberPreview } from '../../domain/channel-member-skills.js'
 import { compositionFor } from '../admin/skill-discovery-service.js'
 import { readComposition } from '../../domain/skill-composition.js'
@@ -358,6 +357,7 @@ export interface ResolvedTurnContext {
   topicHitReasons: string[]
   residentMemories: string[]
   dynamicMemories: Array<{ topic: string, text: string }>
+  excludedByMode: { personal: SeenBaselineItem[], project: SeenBaselineItem[] }
   currentSeenMemories: SeenBaselineItem[]
   residentProjectFacts: Array<{ topic: string, text: string }>
   dynamicProjectFacts: Array<{ topic: string, text: string }>
@@ -468,43 +468,24 @@ export async function resolveTurnContext(
   // FR-19 & GAP-05: assistant private memories are strictly isolated to solo chats (never injected into channels),
   // excluding archived entries and recalling topic-tagged entries with exact token/alias/pathPrefix matching.
   const boundProjectId = checkoutSnapshot?.projectId ? String(checkoutSnapshot.projectId) : null
-  const ignoredMemoryIds = pickedReferences.filter(ref => ref.kind === 'ignore_memory').map(ref => ref.id)
-  const personal = personalForTurn(options, boundProjectId, !channel && !input.matterId && !input.delegation)
-  if (ignoredMemoryIds.some(id => !personal.some(m => m.id === id)))
-    throw new WorkbenchError('CONFLICT', '要忽略的记忆已变化，请重新选择。', 409)
-  const bundle = boundProjectId && ctx.memoryFacts
+  const mode = contextMode(conv)
+  const bundle = mode !== 'temporary' && boundProjectId && ctx.memoryFacts
     ? ctx.memoryFacts.getInjectableFactsForProject(boundProjectId) : null
   const priorSession =
     ctx.contextSync?.getSession(convId)
     ?? (ctx.directoryRepo.find(BOT_SESSION_KIND, convId) as unknown as StoredConversationSession | null)
-  const previous = new Map<string, SeenBaselineItem>()
-  if (priorSession && !priorSession.invalidatedNeedsFresh && priorSession.assistantId === assistantId &&
-    (priorSession.matterId ?? null) === (input.matterId ?? null)) {
-    for (const m of priorSession.seenMemories ?? []) previous.set('personal:' + m.id, m)
-    for (const m of priorSession.seenProjectFacts ?? []) previous.set('project_fact:' + m.id, m)
-  }
-  const rows = [
-    ...personal.filter(m => !ignoredMemoryIds.includes(String(m.id))).map(m => ({ ...m, source: 'personal' })),
-    ...(bundle?.eligible ?? []).map(m => ({ ...m, source: 'project_fact' })),
-  ].map((m: ModelRow) => ({
-    source: String(m.source), id: String(m.id), text: String(m.text), topic: String(m.topic || '默认'),
-    pinned: m.pinned !== false, revision: Number(m.revision ?? 1), category: m.category,
-    updatedAt: m.updatedAt, lastVerifiedAt: m.lastVerifiedAt,
-    keywords: Array.isArray(m.keywords) ? m.keywords : [], aliases: Array.isArray(m.aliases) ? m.aliases : [], pathPrefixes: Array.isArray(m.pathPrefixes) ? m.pathPrefixes : [],
-  }))
-  const dynamic = rows.filter(m => !m.pinned).map(m => {
-    const old = previous.get(m.source + ':' + m.id)
-    const refresh = !!old && (old.digest ? old.digest !== sha256(JSON.stringify([m.text, m.topic, m.revision]))
-      : old.text !== m.text || old.topic !== m.topic)
-    return Object.assign(m, { refresh })
+  const { eligible, selected, usage, ignoredMemoryIds } = selectMemory({
+    mode, options, assistantId, projectId: boundProjectId, matterId: input.matterId, priorSession,
+    solo: !channel && !input.matterId && !input.delegation, facts: bundle?.eligible ?? [],
+    references: pickedReferences, prompt: trimmedPrompt,
   })
-  const { selected, usage } = recallTopics(dynamic, trimmedPrompt)
   const topicHitReasons = selected.map(({ item, hitReason }) =>
     (item.source === 'personal' ? '个人记忆' : '项目事实') + '[' + item.topic + ']: ' + hitReason)
   const memoryUsage = { ...usage, items: selected.map(({ item, hitReason, bytes }) => ({
     source: item.source, id: item.id, revision: item.revision, topic: item.topic, reason: hitReason, bytes,
   })) }
-  const tracked = (source: string): SeenBaselineItem[] => rows.filter(m => m.source === source).map(m => ({
+  const tracked = (source: string, excluded = false): SeenBaselineItem[] => eligible.filter(m =>
+    m.source === source && (mode === 'lean' && !m.pinned) === excluded).map(m => ({
     id: m.id, topic: m.topic, text: m.text, pinned: m.pinned, revision: m.revision,
     digest: sha256(JSON.stringify([m.text, m.topic, m.revision])), recalled: selected.some(hit => hit.item === m),
   }))
@@ -517,7 +498,7 @@ export async function resolveTurnContext(
 
   // FR-08: Load dual-source Git repo project facts (`CONTEXT.md` + `docs/project-facts.md`, read-only).
   const repoFactsBundle: RepoFactsBundle | null =
-    boundProjectId && checkoutRoot && folderScope?.mode !== 'blocked'
+    mode === 'auto' && boundProjectId && checkoutRoot && folderScope?.mode !== 'blocked'
       ? loadRepoProjectFacts(checkoutRoot)
       : null
   const allowReadRepoOriginal = (relPath: string): boolean => {
@@ -651,6 +632,7 @@ export async function resolveTurnContext(
     topicHitReasons, ignoredMemoryIds, memoryUsage, factRevision: bundle?.docRevision,
     residentMemories,
     dynamicMemories,
+    excludedByMode: { personal: tracked('personal', true), project: tracked('project_fact', true) },
     currentSeenMemories,
     residentProjectFacts,
     dynamicProjectFacts,
@@ -666,7 +648,25 @@ export async function resolveTurnContext(
     currentSeenSkills,
     effectiveGuiPolicy,
     builtinGuiGuidance,
-    staticBaselineDigest,
+    staticBaselineDigest: mode === 'auto' ? staticBaselineDigest : sha256(mode + ':' + staticBaselineDigest),
     priorSession,
+  }
+}
+
+/** Revalidate the exact selection after acquiring the write claim, before recording any references. */
+export function verifyTurnSources(ctx: RoundRuntimeContext, turnContext: ResolvedTurnContext,
+  mode: ReturnType<typeof contextMode>, assistantId: string, revision: number, writeClaim: boolean) {
+  if (mode !== 'temporary' && turnContext.boundProjectId && ctx.memoryFacts && turnContext.factRevision !==
+    ctx.memoryFacts.getInjectableFactsForProject(turnContext.boundProjectId).docRevision)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '工程事实已变更，请重新核对后发送。', 409)
+  const latestOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, assistantId))
+  if (latestOptions.revision !== revision) {
+    throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对权限和技能后发送。', 409)
+  }
+  if (writeClaim || turnContext.enabledSkills.length || turnContext.skillReferences.length) {
+    const liveSkills = turnContext.loadRoundSkills()
+    if (turnContext.enabledSkills.some(old=>!liveSkills.some(s=>s.available && s.enabled && s.id === old.id && s.fingerprint === old.fingerprint)))
+      throw new WorkbenchError('CONCURRENT_CHANGE','当前技能已变化，请核对后发送。',409)
+    for (const ref of turnContext.skillReferences) resolveSelectedSkill(ref, liveSkills)
   }
 }

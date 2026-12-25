@@ -6,6 +6,12 @@ export const canManage = (t: Work, b: BoardSnapshot) =>
   !t.unsynced && (t.personal || b.members.some(m => m.id === b.actor && m.roles.includes('manage'))) &&
   [t.creator, t.owner].includes(b.actor)
 
+export const hasPendingRequest = (t: Work) =>
+  !!t.unavailableReview || t.decisions.some((d) => !d.invalid && !d.receivedAt && (!d.expires || Date.parse(d.expires) > Date.now()))
+
+export const executionIssue = (t: Work) =>
+  t.stage === '待确认' && ['failed', 'interrupted', 'stopped', 'recoveryRequired', 'canceled'].includes(t.attempts.at(-1)?.status ?? '')
+
 export function assigned(d: Decision, b: BoardSnapshot) {
   return !d.invalid && d.to === b.actor && b.members.some(m =>
     m.id === b.actor && m.roles.includes(d.review ? 'accept' : 'decide'))

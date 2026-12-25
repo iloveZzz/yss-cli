@@ -216,12 +216,14 @@ export const skillChoiceSchema = z.object({
 export const optionsChangeSchema = z.discriminatedUnion('action', [
   compositionChange,
   z.object({ action: z.literal('memoryEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
+  z.object({ action: z.literal('memoryCandidatesEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
   z.object({ action: z.literal('recentWorkEnabled'), revision: z.int().nonnegative(), enabled: z.boolean() }).strict(),
   z.object({
     action: z.enum(['saveMemory', 'confirmMemory']),
     revision: z.int().nonnegative(),
     id: z.string().min(1).max(128),
     text: z.string().min(1).max(600),
+    title: z.string().trim().min(1).max(128).optional(),
     topic: z.string().trim().min(1).max(64).optional(),
     aliases: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
     pathPrefixes: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
@@ -336,6 +338,8 @@ export interface StoredOptions {
   [key: string]: unknown
   revision: number
   memoryEnabled: boolean
+  memoryCandidatesEnabled: boolean
+  candidateEpoch: number
   recentWorkEnabled: boolean
   memories: Array<Record<string, unknown>>
   permission: BotPermission
@@ -410,6 +414,8 @@ export function defaultOptions(): StoredOptions {
   return {
     revision: 0,
     memoryEnabled: true,
+    memoryCandidatesEnabled: true,
+    candidateEpoch: 0,
     recentWorkEnabled: true,
     memories: [],
     permission: 'requestEdit',
@@ -459,6 +465,8 @@ export function parseOptions(raw: ModelRow | null): StoredOptions {
   return {
     revision: typeof raw.revision === 'number' ? raw.revision : 0,
     memoryEnabled: raw.memoryEnabled !== false,
+    memoryCandidatesEnabled: (raw.memoryCandidatesEnabled ?? raw.memoryEnabled) !== false,
+    candidateEpoch: Number(raw.candidateEpoch ?? 0),
     recentWorkEnabled: raw.recentWorkEnabled !== false,
     memories: Array.isArray(raw.memories) ? withPendingConflicts(reviewLegacy(structuredClone(raw.memories as Array<Record<string, unknown>>))) : [],
     permission: z.enum(botPermissions).safeParse(raw.permission).data ?? 'requestEdit',
@@ -558,7 +566,7 @@ export function proposeMemoryCandidate(
 ): boolean {
   const repo = directoryRepo ?? new BotDirectoryRepository(store)
   const options = parseOptions(repo.find(BOT_OPTIONS_KIND, assistantId))
-  if (!options.memoryEnabled || options.memories.some(m => m.id === roundId)) return false
+  if (!options.memoryCandidatesEnabled || options.memories.some(m => m.id === roundId)) return false
   const sentences = prompt.split(/[\n。！？]/u).map(v => v.trim()).reverse()
   const sentence = sentences.find(v => /^(?:请|帮我|麻烦|只在|仅在|在|这个工程|当前项目|本项目|我)?(?:记住|记一下|记下|以后|今后|往后|从现在起|偏好|习惯|喜欢|纠正|更正|改为|取消|撤销|忘掉|忘记|遗忘|不要再|不再|默认|每次|(?:当前|本|这个)(?:项目|工程).*(?:记住|以后|默认|只用|使用))/.test(v))
   if (!sentence || /本次|这次|本轮|临时|仅一次|例外|暂时|构建失败|不要记住|别记住/.test(sentence)

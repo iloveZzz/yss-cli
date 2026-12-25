@@ -1,118 +1,11 @@
 import { permitted, type BoardContext } from './board-context.js'
 export { permitted, type BoardContext } from './board-context.js'
 import { linkReferencedProducts } from './board-adoption.js'
-import { z } from 'zod'
-import { isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
+export { command } from './board-command.js'
+import { attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, type Signoff, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
 import type { BoardCommand, BoardState, Decision, Scope, Work } from '../../../protocol/acceptance-board.js'
 import type { ReaderClause, SpecReader } from '../../../protocol/spec-reader.js'
-import { conflict, fingerprint, id, inaccessible } from './team-protocol.js'
-
-const note = z.string().trim().min(1).max(3000)
-const optional = z.string().trim().max(512)
-const key = id.or(z.literal(''))
-const list = z
-  .array(id)
-  .max(200)
-  .refine((ids) => new Set(ids).size === ids.length)
-const projects = z
-  .array(z.string().min(1).max(512))
-  .max(200)
-  .refine((ids) => new Set(ids).size === ids.length)
-const binding = { spec: key, version: key, primary: key, clauses: list }
-const choice = z
-  .array(note)
-  .min(2)
-  .max(12)
-  .refine((values) => new Set(values).size === values.length)
-const number = z.int().nonnegative()
-const stamp = z.iso.datetime()
-const attempt = z.strictObject({
-  job: id,
-  conversation: id,
-  actor: note,
-  bot: id,
-  status: z.enum(['queued', 'running', 'waitingInput', 'stopping', 'suspended', 'interrupted', 'completed', 'failed', 'canceled']),
-  at: stamp,
-  projects,
-  permission: note,
-  skills: z.array(note).max(100),
-  delegation: id.optional(),
-  cleared: z.boolean().optional(),
-})
-const proof = z.strictObject({
-  id,
-  version: id,
-  clauses: list,
-  scenario: note,
-  combination: note,
-  at: note,
-  observation: note,
-  action: note,
-  environment: note,
-  limits: z.string().max(3000),
-  kind: note,
-  actor: note,
-  job: id.optional(),
-  result: z.enum(['passed', 'failed', 'unverified']),
-})
-export const command = z.strictObject({
-  key: id,
-  task: key,
-  revision: number,
-  action: z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('create'),
-      ...binding,
-      title: note,
-      product: note,
-      owner: id,
-      projects,
-      channel: key,
-      initialBot: id.optional(),
-      parent: key,
-      personal: z.boolean(),
-      responsibility: note,
-      needsAcceptance: z.boolean(),
-    }),
-    z.strictObject({ kind: z.literal('bind'), ...binding, reason: note }),
-    z.strictObject({ kind: z.literal('move'), parent: key }),
-    z.strictObject({ kind: z.literal('remind'), done: z.boolean() }),
-    z.strictObject({
-      kind: z.literal('stage'),
-      stage: z.enum(['待开始', '进行中', '等待中', '待确认', '已结束']),
-      reason: note,
-      result: z.enum(['成功', '取消', '未达成']).optional(),
-    }),
-    z.strictObject({ kind: z.literal('verifyExit'), job: id, reason: note }),
-    z.strictObject({ kind: z.literal('assign'), executor: note, reason: note }),
-    z.strictObject({ kind: z.literal('attempt'), attempt }),
-    z.strictObject({
-      kind: z.literal('ask'),
-      id,
-      to: id,
-      question: note,
-      options: choice,
-      expires: stamp.optional(),
-      job: id.optional(),
-      input: id.optional(),
-    }),
-    z.strictObject({ kind: z.literal('redirect'), id, to: key }),
-    z.strictObject({ kind: z.literal('answer'), id, decision: number, answer: note, reason: note.optional() }),
-    z.strictObject({ kind: z.literal('receive'), id, decision: number }),
-    z.strictObject({
-      kind: z.literal('submit'),
-      to: id,
-      proof: id,
-      branch: note,
-      uncovered: note,
-      supplement: z.string().trim().max(3000),
-    }),
-    z.strictObject({ kind: z.literal('evidence'), proof }),
-    z.strictObject({ kind: z.literal('adopt'), finding: id, job: id, product: note }),
-    z.strictObject({ kind: z.literal('correct'), finding: id, job: id, product: id.optional(), active: z.boolean(), reason: note }),
-    z.strictObject({ kind: z.literal('share'), visible: z.boolean() }),
-  ]),
-})
+import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
 const subset = (small: string[], big: string[]) => small.every((id) => big.includes(id))
 export function removed(c: ReaderClause) {
@@ -168,6 +61,7 @@ function bind(ctx: BoardContext, input: Pick<Scope, 'spec' | 'version' | 'primar
   const scope = resolve(view, input.clauses, input.primary)
   if (
     !subset(ids, [...scope.clauses, ...scope.requirements]) ||
+    ids.some((i) => i.startsWith('FR-') && i !== scope.primary) ||
     ids.some((i) => i.startsWith('FR-') && !scope.clauses.every((ac) => scope.lines.find((c) => c.id === ac)?.frRefs?.includes(i)))
   )
     conflict('消息和所选条款不一致，请核实全部编号。')
@@ -227,7 +121,7 @@ export function reconcileRequests(ctx: BoardContext, state: BoardState) {
           .filter((w) => (w === t || w.parent === t.id) && permitted(ctx, w, 'view'))
           .flatMap((w) => w.proofs)
           .find((p) => p.id === d.review!.proof)
-        if (proof && ctx.reader(t.scope.spec)?.evidence.some((row) => supersedes(row, proof))) d.invalid = '受测材料已更新'
+        if (proof && ctx.reader(t.scope.spec)?.evidence.some((row) => supersedes(row, {...proof, clauses:d.review!.clauses}))) d.invalid = '受测材料已更新'
       }
       if (d.invalid) updated = true
     }
@@ -252,6 +146,8 @@ export function visible(ctx: BoardContext, state: BoardState): Work[] {
   return allowed.map((t) => {
     const manage = permitted(ctx, t, 'manage') && [t.owner, t.creator].includes(ctx.actor)
     const status = impact(ctx, t.scope)
+    const parallel = t.stage === '等待中' && !status.blocked && allowed.some(w =>
+      w.parent === t.id && w.stage === '进行中' && !w.hidden && !impact(ctx,w.scope).blocked)
     const rows = t.scope && verified.get(t.id)!.length ? ctx.reader(t.scope.spec)?.evidence : undefined
     const proofs = verified.get(t.id)!.map((p) => {
       const target = rows?.find((r) => r.id === p.id && r.version === p.version)?.target
@@ -277,7 +173,13 @@ export function visible(ctx: BoardContext, state: BoardState): Work[] {
     return {
       ...t,
       ...status,
+      ...(parallel ? {stage:'进行中' as const, next:'下级工作进行中 · 另有待处理事项'} : {}),
       shared: ctx.shared,
+      canDispatch: manage && t.stage === '待开始' && t.creator === ctx.actor && !!t.executor && t.executor !== 'human' &&
+        !t.hidden && !status.blocked && !active(t) && !t.decisions.some(d => pending(d,ctx.now)) &&
+        !reviewConflict(state.tasks,t,t.executor),
+      signoffs: manage ? t.signoffs : undefined,
+      confirmed: manage && t.needsAcceptance && !status.blocked ? confirmed(ctx, allowed, t) : undefined,
       parent: ids.has(t.parent) ? t.parent : '',
       decisions,
       // Let the owner withdraw an open review even if its supporting material is no longer readable.
@@ -308,20 +210,9 @@ function checkParent(ctx: BoardContext, tasks: Work[], task: Work, parent: strin
   }
 }
 function checkReviewer(state: BoardState, t: Work, executor: string) {
-  if (
-    t.responsibility === '独立审查' &&
-    executor !== 'human' &&
-    state.tasks.some(
-      (w) =>
-        w.parent === t.parent &&
-        w.responsibility === '实现' &&
-        (w.executor === executor || w.attempts.some((r) => r.bot === executor)),
-    )
-  )
-    conflict('本轮实现者不能独立审查。')
+  if (reviewConflict(state.tasks,t,executor)) conflict('同一交付范围的实现者不能独立审查。')
 }
-const isExit = (status: string) => ['completed', 'failed', 'canceled', 'interrupted'].includes(status)
-const active = (t: Work) => t.attempts.some((a) => !['completed', 'canceled', 'failed', 'stopped', 'verifiedExit'].includes(a.status))
+const active = (t: Work) => t.attempts.some((a) => !attemptFinished(a.status))
 function invalidate(task: Work, reason: string) {
   for (const d of task.decisions) if (!d.receivedAt && !d.invalid) d.invalid = reason
 }
@@ -329,18 +220,68 @@ function waiting(task: Work, now: string) {
   const open = task.decisions.filter((d) => pending(d, now))
   const request = open.find((d) => d.review) ?? open[0]
   if (!request) return
+  if (!request.review && task.attempts.some(a => ['running','queued'].includes(a.status))) {
+    task.stage = '进行中'
+    task.next = '执行中 · 另有待处理问题'
+    return
+  }
+  if (!request.review && task.stage === '待确认' && ['interrupted', 'failed', 'stopped', 'recoveryRequired', 'canceled'].includes(task.attempts.at(-1)?.status ?? '')) return
   task.stage = request.review ? '待确认' : '等待中'
   task.next = request.answer ? '已保存，等待原端接收' : request.to + (request.review ? ' · 业务验收' : ' · 待答复')
 }
-function requireProof(ctx: BoardContext, tasks: Work[], task: Work, id: string) {
+function validateScope(items: Signoff[], scope?: Scope) {
+  if (!scope || items.some(i => !i.clauses.length || !subset(i.clauses, scope.clauses)) ||
+      new Set(items.map(branchKey)).size !== items.length) conflict('签收分支重复或不在交付范围内。')
+  return items
+}
+
+function confirmed(ctx: BoardContext, tasks: Work[], t: Work) {
+  // A clause can only be signed against one tested combination at a time.
+  // Disjoint clauses may belong to different projects and combinations.
+  const latest = new Map<string, string>()
+  const agreed = t.signoffs && new Set(t.signoffs.map(branchKey))
+  const reviews = new Map<string, NonNullable<Decision['review']>>()
+  for (const d of t.decisions) {
+    const r = d.review
+    if (!r || d.invalid || !d.receivedAt || r.version !== t.scope?.version || (r.spec && r.spec !== t.scope.spec)) continue
+    const key = branchKey(r)
+    if (agreed && !agreed.has(key)) continue
+    for (const id of r.clauses) latest.set(id, r.combination)
+    if (d.answer === '确认此分支') reviews.set(key, r)
+    else reviews.delete(key)
+  }
+  const valid: string[] = []
+  for (const [key, r] of reviews) {
+    if (r.clauses.some(id => latest.get(id) !== r.combination)) continue
+    const p = currentProof(ctx, tasks, t, r.proof, r.clauses)
+    if (p && p.scenario === r.branch && p.combination === r.combination) valid.push(key)
+  }
+  return valid
+}
+
+function fullySigned(t: Work, keys: string[]) {
+  return !!t.signoffs?.length && t.signoffs.every(item => keys.includes(branchKey(item)))
+}
+
+function settle(ctx: BoardContext, state: BoardState, t: Work) {
+  const keys = confirmed(ctx, state.tasks, t)
+  const left = t.signoffs?.filter(i => !keys.includes(branchKey(i)))
+  const done = fullySigned(t, keys) && !active(t) && !t.decisions.some(d => pending(d, ctx.now))
+  t.stage = done ? '已结束' : '待确认'
+  t.result = done ? '成功' : undefined
+  t.next = done ? '约定分支已全部签收' : left?.length === 0 ? '签收已齐，请先处理剩余请求' : left ? '仍需签收或核实 ' + left.length + ' 个分支' : '结案前请补明签收范围'
+}
+
+function currentProof(ctx: BoardContext, tasks: Work[], task: Work, id: string, clauses?: string[]) {
   const source = tasks.find(
     (t) =>
       permitted(ctx, t, 'view') &&
-      t.proofs.some((p) => p.id === id && ctx.verify(p, t)) &&
+      t.proofs.some((p) => p.id === id && (!clauses || subset(clauses,p.clauses)) && ctx.verify(p, t)) &&
       (t.id === task.id || t.parent === task.id) &&
       t.scope?.spec === task.scope?.spec,
   )
   const p = source?.proofs.find((p) => p.id === id)
+  const tested = p && clauses ? {...p, clauses} : p
   if (
     !source ||
     !p ||
@@ -349,20 +290,20 @@ function requireProof(ctx: BoardContext, tasks: Work[], task: Work, id: string) 
     !['实测', '联调', '复验'].includes(p.kind) ||
     !task.scope ||
     p.version !== task.scope.version ||
-    !p.clauses.length ||
+    !tested?.clauses.length || !subset(tested.clauses,p.clauses) ||
     !subset(p.clauses, task.scope.clauses) ||
     !p.combination ||
     !Number.isFinite(Date.parse(p.at)) ||
-    ctx.reader(task.scope.spec)?.evidence.some((row) => supersedes(row, p)) ||
+    ctx.reader(task.scope.spec)?.evidence.some((row) => supersedes(row, tested)) ||
     tasks.some(
       (w) =>
         (w.id === task.id || w.parent === task.id) &&
         w.scope?.spec === task.scope?.spec &&
         permitted(ctx, w, 'view') &&
-        w.proofs.some((other) => supersedes(other, p) && ctx.verify(other, w)),
+        w.proofs.some((other) => supersedes(other, tested) && ctx.verify(other, w)),
     )
   )
-    conflict('缺少当前组合、场景和条款可核实的实测通过记录。')
+    return undefined
   return p
 }
 
@@ -395,12 +336,15 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       cmd.revision ||
       !a.projects.length ||
       (ctx.shared && (a.personal || !a.channel)) ||
+      (!ctx.shared && a.needsAcceptance) ||
       (a.personal && (a.owner !== actor || a.channel || a.needsAcceptance))
     )
       inaccessible()
     const scope = bind(ctx, a, a.title + ' ' + a.product)
     if (!scope?.clauses.length && a.needsAcceptance) conflict('工程维护按成果交接，业务签收须指定验收条款。')
+    if (a.signoffs && !a.needsAcceptance) inaccessible()
     t = {
+      signoffs: a.signoffs && validateScope(a.signoffs,scope),
       id: cmd.key,
       number: state.tasks.length + 1,
       revision: 0,
@@ -448,7 +392,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
     if (
       blocked &&
       a.kind !== 'verifyExit' &&
-      !(a.kind === 'attempt' && t.attempts.some((r) => r.job === a.attempt.job) && isExit(a.attempt.status)) &&
+      !(a.kind === 'attempt' && t.attempts.some((r) => r.job === a.attempt.job) && attemptHalted(a.attempt.status)) &&
       !['bind', 'share', 'evidence', 'redirect', 'remind'].includes(a.kind) &&
       !(a.kind === 'stage' && (a.result === '取消' || a.stage === '等待中'))
     )
@@ -458,7 +402,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
     const ended = t.stage === '已结束'
     if (
       ended &&
-      !(a.kind === 'attempt' && isExit(a.attempt.status)) &&
+      !(a.kind === 'attempt' && attemptHalted(a.attempt.status)) &&
       a.kind !== 'verifyExit' &&
       !['stage', 'submit', 'share', 'correct', 'evidence', 'adopt', 'remind', 'move'].includes(a.kind)
     )
@@ -471,6 +415,13 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       delete d.reuseAfterExit
     }
     switch (a.kind) {
+      case 'defineSignoffs': {
+        if (!ctx.shared || !t.needsAcceptance || t.signoffs || active(t) || live.length || t.owner !== actor) inaccessible()
+        t.signoffs = validateScope(a.signoffs,t.scope)
+        settle(ctx,state,t)
+        label = '补明签收范围'
+        break
+      }
       case 'move':
         if (!t.personal) inaccessible()
         checkParent(ctx, state.tasks, t, a.parent)
@@ -486,27 +437,60 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         if (active(t)) conflict('请先核实原执行退出。')
         const scope = bind(ctx, a, '')
         if (!scope) conflict('请核实新范围。')
-        const next = { ...t, scope }
-        checkParent(ctx, state.tasks, next, next.parent)
-        if (state.tasks.some((c) => c.parent === next.id && !contains(next, c))) conflict('新范围不能承接已有子项。')
-        t.log.push({ at: now, by: actor, label: '原范围', scope: t.scope })
-        invalidate(t, '范围已变化')
-        t.scope = scope
-        t.executor = ''
-        t.next = '重新核实执行与授权'
-        t.stage = '待开始'
+        // Validate the complete proposed tree before mutating even one record.
+        const changes = new Map<Work, Scope>([[t,scope]])
+        const entries = a.descendants ?? []
+        if (entries.length) {
+          if (scope.spec !== t.scope?.spec || scope.version !== ctx.reader(scope.spec)?.version)
+            conflict('子树只能更正至同一规格的当前版。')
+          for (const node of changes.keys()) {
+            for (const child of state.tasks.filter(c=>c.parent===node.id)) {
+              const entry=entries.find(d=>d.id===child.id)
+              if (!child.scope || changes.has(child) || child.scope.spec!==scope.spec ||
+                  !entry || entry.revision!==child.revision || active(child) || child.stage==='已结束' ||
+                  !permitted(ctx,child,'manage') || ![child.owner,child.creator].includes(actor))
+                conflict('下级范围、权限或执行状态已变化，请重新核实。')
+              const target=bind(ctx,{...child.scope,version:scope.version},'')
+              if (!target) conflict('请核实下级范围。')
+              changes.set(child,target)
+            }
+          }
+          if(entries.length!==changes.size-1) conflict('更正预览已变化。')
+        }
+        const proposed = state.tasks.map(w=> changes.has(w) ? {...w,scope:changes.get(w)} : w)
+        for(const [original,value] of changes) {
+          const next={...original,scope:value}
+          if(original.signoffs) validateScope(original.signoffs,value)
+          checkParent(ctx,proposed,next,next.parent)
+          if(proposed.some(c=>c.parent===next.id && !contains(next,c))) conflict('新范围不能承接已有子项。')
+        }
+        for(const [original,value] of changes) {
+          original.log.push({ at: now, by: actor, label:'原范围', scope:original.scope })
+          invalidate(original,'范围已变化')
+          original.scope=value
+          original.executor=''
+          original.next='重新核实执行与授权'
+          original.stage='待开始'
+          if(original!==t) {
+            original.revision++
+            original.log.push({at:now,by:actor,label:'更正范围 · '+a.reason,scope:value})
+          }
+        }
         label = '更正范围 · ' + a.reason
         break
       }
       case 'stage':
-        if (active(t) && a.stage !== '等待中' && a.result !== '取消') conflict('原执行尚未核清退出。')
+        if (active(t) && a.result !== '取消' && (a.stage !== '等待中' || t.attempts.some(r =>
+            attemptHalted(r.status) && !attemptFinished(r.status)))) conflict('原执行尚未核清退出。')
         if ((ended && a.stage !== '待开始') || (a.stage === '已结束') !== !!a.result) conflict('请核实结束原因或明确续办。')
-        if (a.result === '成功' && (t.needsAcceptance || live.length)) conflict('仍需完成人工验收或处理有效请求。')
+        if (a.result === '成功' && (live.length || (t.needsAcceptance &&
+            (t.stage !== '待确认' || !fullySigned(t, confirmed(ctx, state.tasks, t))))))
+          conflict('仍需完成人工验收或处理有效请求。')
         if (live.length && !a.result) conflict('请先处理有效请求。')
         if (a.result) invalidate(t, a.result)
         if (ended) t.executor = ''
         t.result = a.result
-        if (a.result === '成功') t.delivered = now
+        if (a.result === '成功' && !t.needsAcceptance) t.delivered = now
         t.stage = a.stage
         t.next = a.reason
         label = (a.result ?? a.stage) + ' · ' + a.reason
@@ -529,28 +513,33 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         if (active(t) || live.length) conflict('原执行退出、结果或请求尚未核清。')
         t.executor = a.executor
         t.stage = '待开始'
-        t.next = '待派发'
+        t.next = a.executor === 'human' ? '由负责人安排人工处理' : '待派发'
         label = '交接给 ' + a.executor + ' · ' + a.reason
         break
       case 'attempt': {
         if (actor !== t.creator || !a.attempt.projects.length || !subset(a.attempt.projects, t.projects)) inaccessible()
         const previous = t.attempts.find((r) => r.job === a.attempt.job)
         if (previous && (previous.bot !== a.attempt.bot || previous.conversation !== a.attempt.conversation)) inaccessible()
+        const clause = a.attempt.repairClause
+        const rounds = a.attempt.repairRounds
+        if ((rounds !== undefined || previous?.repairRounds !== undefined) &&
+            (rounds === undefined || !clause || rounds < (previous?.repairRounds ?? 0) ||
+              repairCount(t, clause) - (previous?.repairRounds ?? 0) + rounds > 3))
+          conflict('返修轮次与原任务不一致。')
+        if (previous && previous.repairClause !== clause) conflict('原轮次的返修范围不能更改。')
+        if (clause && !previous && (t.responsibility !== '实现' || !t.scope?.clauses.includes(clause) ||
+            repairCount(t,clause) >= 3 || a.attempt.permission !== 'requestEdit')) conflict('返修范围、权限或剩余次数不符，请人工核实。')
+        if (!previous) checkReviewer(state,t,a.attempt.bot)
         if (!previous && (t.stage !== '待开始' || active(t) || live.length || !t.executor || t.executor !== a.attempt.bot))
           conflict('执行者、授权或原尝试待核实。')
-        if (
-          previous &&
-          (previous.status === 'completed' ||
-            previous.status === 'failed' ||
-            previous.status === 'canceled' ||
-            previous.status === 'verifiedExit')
-        )
-          conflict('原执行已留存。')
+        if (previous && attemptFinished(previous.status)) conflict('原执行已留存。')
+        if (previous?.status === 'recoveryRequired' && !['interrupted', 'failed'].includes(a.attempt.status))
+          conflict('请在原工作台先核实待恢复作业。')
         if (previous?.status === 'interrupted') conflict('请先核实已中断尝试的实际结果。')
         if (previous) Object.assign(previous, a.attempt)
         else t.attempts.push(a.attempt)
         label = a.attempt.actor + ' · ' + a.attempt.status
-        if (isExit(a.attempt.status)) {
+        if (attemptHalted(a.attempt.status)) {
           for (const d of live) if (d.job === a.attempt.job) {
             d.invalid = '原轮次已结束或中断'
             if (a.attempt.status === 'interrupted' && d.answer && !ended && !blocked &&
@@ -558,10 +547,12 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
           }
         }
         if (ended) break
-        const failed = ['failed', 'interrupted', 'canceled'].includes(a.attempt.status)
+        const failed = attemptHalted(a.attempt.status) && a.attempt.status !== 'completed'
         const complete = a.attempt.status === 'completed'
         t.stage = failed || complete ? '待确认' : a.attempt.status === 'waitingInput' ? '等待中' : '进行中'
         t.next = failed ? '核实执行异常与退出' : complete ? '审阅成果并交接' : t.stage === '等待中' ? '等待原轮次输入' : '执行中'
+        if (clause && (complete || failed) && repairCount(t,clause) >= 3)
+          t.next = failed ? '返修次数已用尽，请人工核实退出与影响' : '请核实复验结果，仍未通过请转人工'
         break
       }
       case 'ask': {
@@ -634,6 +625,8 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
           d.receivedAt = now
           t.stage = d.job ? '进行中' : '待确认'
           t.next = d.job ? '已接续原轮次' : '已收到答复，核对下一步'
+          if (!d.job && t.needsAcceptance && fullySigned(t, confirmed(ctx, state.tasks, t)))
+            t.next = '签收已齐，请核对交付并更新状态'
           label = '原端已接收'
           break
         }
@@ -647,14 +640,18 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         }
         if (d.review) {
           if (cmd.revision !== t.revision || d.review.version !== t.scope?.version) conflict('送验内容已变化。')
-          const p = requireProof(ctx, state.tasks, t, d.review.proof)
-          if (p.combination !== d.review.combination) conflict('受测组合已变化。')
+          const p = currentProof(ctx, state.tasks, t, d.review.proof,d.review.clauses)
+          if (!p || p.scenario !== d.review.branch || p.combination !== d.review.combination) conflict('受测组合已变化。')
           const pass = a.answer === '确认此分支'
           if (!pass && !a.reason) conflict('请填写退回理由。')
           d.receivedAt = now
-          t.stage = pass ? '已结束' : '待确认'
-          t.result = pass ? '成功' : undefined
-          t.next = pass ? '仅本分支已确认' : '补充材料并重新送验'
+          d.answer = a.answer
+          if (pass) settle(ctx,state,t)
+          else {
+            t.stage = '待确认'
+            t.result = undefined
+            t.next = '补充材料并重新送验'
+          }
         }
         d.answer = a.answer
         d.reason = a.reason
@@ -664,13 +661,21 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       }
       case 'submit': {
         if (active(t) || live.length || (ended && t.result !== '成功')) conflict('请先核实当前交付与请求。')
-        const p = requireProof(ctx, state.tasks, t, a.proof)
-        if (p.scenario !== a.branch || !permitted(ctx, t, 'accept', a.to, p.clauses)) inaccessible()
+        const p = currentProof(ctx, state.tasks, t, a.proof, a.clauses)
+        if (!p) conflict('缺少当前组合、场景和条款可核实的实测通过记录。')
+        const clauses = a.clauses ?? p.clauses
+        const item = {branch:a.branch, clauses}
+        const target = branchKey(item)
+        if (p.scenario !== a.branch || !permitted(ctx, t, 'accept', a.to, clauses)) inaccessible()
+        if (t.signoffs && !t.signoffs.some(i => branchKey(i) === target) && !ended)
+          conflict('送验范围与约定分支不一致。')
         if (!ctx.verify(p, t, a.to)) conflict('验收人无法核实该实测原件，请核对材料权限。')
         if (t.decisions.some((d) => d.id === cmd.key)) conflict('请求编号已使用，请重新核实。')
-        const previous = t.decisions.filter((d) => d.review?.branch === p.scenario && d.review.version === p.version).at(-1)
+        const previous = t.decisions.filter((d) => d.review && branchKey(d.review) === target && d.review.version === p.version).at(-1)
         if (previous?.answer === '退回补充' && !a.supplement) conflict('请说明增补材料。')
-        if (t.decisions.some((d) => d.review?.proof === p.id && d.answer === '确认此分支')) conflict('此分支已有意见。')
+        if (t.decisions.some((d) => d.review?.proof === p.id && branchKey(d.review) === target && d.answer === '确认此分支')) conflict('此分支已有意见。')
+        if (!t.needsAcceptance) t.signoffs = [item]
+        else if (ended && t.signoffs && !t.signoffs.some(i => branchKey(i)===target)) t.signoffs.push(item)
         t.decisions.push({
           id: cmd.key,
           to: a.to,
@@ -679,12 +684,13 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
           question: a.branch,
           options: ['确认此分支', '退回补充'],
           review: {
+            spec: t.scope?.spec,
             proof: p.id,
             branch: a.branch,
             combination: p.combination,
             uncovered: a.uncovered,
             supplement: a.supplement,
-            clauses: p.clauses,
+            clauses,
             version: p.version,
           },
         })
@@ -703,7 +709,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
               !pending(d, now) ||
               !state.tasks.some(
                 (w) =>
-                  (w === owner || w.parent === owner.id) && w.proofs.some((p) => p.id === d.review!.proof && supersedes(a.proof, p)),
+                  (w === owner || w.parent === owner.id) && w.proofs.some((p) => p.id === d.review!.proof && supersedes(a.proof, {...p, clauses:d.review!.clauses})),
               )
             )
               continue

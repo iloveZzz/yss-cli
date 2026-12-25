@@ -192,6 +192,12 @@ export interface DelegationTaskRecord {
   worktreeKey?: string
   worktreeDependencies?: string[]
   worktreeChecks?: string[]
+  boardRun?: {
+    key: string
+    verifier: string
+    config: string
+    checks: import('../acceptance-board.js').CandidateCheck[]
+  }
   linkedFrom?: string
   worktreeResult?: 'candidate' | 'written' | 'reclaimed' | 'review'
   worktreeNote?: string

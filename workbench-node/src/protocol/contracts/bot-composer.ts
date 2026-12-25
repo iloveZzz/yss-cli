@@ -9,7 +9,7 @@ const composerReference = z.discriminatedUnion('kind', [
     query: z.string().max(256),
   }),
   wireObject({
-    kind: z.literal('ignore_memory'), id: z.string().min(1).max(128), name: z.string().trim().min(1).max(240),
+    kind: z.literal('ignore_memory'), revision: z.int().positive().optional(), id: z.string().min(1).max(128), name: z.string().trim().min(1).max(240),
   }),
   wireObject({
     kind: z.literal('assistant'),

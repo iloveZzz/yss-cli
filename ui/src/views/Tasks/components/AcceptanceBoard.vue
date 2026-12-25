@@ -10,19 +10,19 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '
 import { boardCombinations, type BoardAction, type Work, type Attempt, type ChannelSettings } from '@/services/acceptance-board'
 import { useProjectScope } from '@/hooks/useProjectScope'
 import { useBoard } from '@/features/acceptance-board'
-import { choices, inbox, names, progress } from '../schemas/board'
+import { choices, names, progress } from '../schemas/board'
 import BoardRows from './BoardRows.vue'
+import type { IntakeSession } from '../hooks/useIntake'
 import BoardIntake from './BoardIntake.vue'
 import BoardWork from './BoardWork.vue'
 import './board.css'
 
 const props = defineProps<{ view: string; active: boolean }>()
-const emit = defineEmits<{ counts: [counts: number[]] }>()
 const route = useRoute()
 const router = useRouter()
 const team = computed(() => (typeof route.query.team === 'string' ? route.query.team : ''))
 const { projectId } = useProjectScope()
-const { data, reader, spec, version, busy, writing, error, readError, epoch, refresh, run, uncertain, retry, configure, replies, carryReplies } = useBoard(
+const { data, reader, spec, version, busy, writing, error, readError, epoch, draftEpoch, refresh, run, uncertain, retry, configure, replies, carryReplies } = useBoard(
   () => team.value,
   () => props.active,
 )
@@ -30,7 +30,26 @@ const selected = ref<string[]>([])
 const channel = ref('')
 const project = ref('')
 const settings = reactive<ChannelSettings>({ channel: '', projects: [], team: '', defaultBot: '', sync: false })
-const drafts = reactive(new Map<string, { title: string; product: string }>())
+const drafts = reactive(new Map<string, IntakeSession>())
+const intake = ref<InstanceType<typeof BoardIntake>>()
+const preparing = computed(() => mode.value === '准备 Bot 草稿' && intake.value?.brief !== false)
+function forgetRegistration(key: string) {
+  for (const [id, session] of drafts) {
+    for (const [purpose, copy] of session.transfers)
+      if (copy.draft.key === key) session.transfers.delete(purpose)
+    if ([...session.drafts.values()].some(d => d.key === key)) drafts.delete(id)
+  }
+}
+async function checkRequest() {
+  const cmd = uncertain.value
+  const id = await retry()
+  if (id && cmd?.action.kind === 'create') {
+    close()
+    open(cmd.key)
+    await nextTick()
+    forgetRegistration(cmd.key)
+  }
+}
 const mode = ref('')
 const nonce = ref(0)
 const taskId = ref('')
@@ -83,17 +102,12 @@ const teams = computed(() => [
 const allProjects = computed(() => [{ value: '', label: '全部工程' }, ...names(data.value?.projects ?? [])])
 const list = computed(() => data.value?.channels.map((c) => ({ value: c.id, label: c.name })) ?? [])
 const sheetTitle = computed(() =>
-  mode.value === 'task' ? '任务 #' + task.value?.number : mode.value === 'clause' ? clauseId.value : mode.value,
+  mode.value === 'task' ? '任务 #' + task.value?.number : mode.value === 'clause' ? clauseId.value :
+    mode.value === '准备 Bot 草稿' && !preparing.value ? '交办任务' : mode.value,
 )
 watch(
-  [data, reader],
-  () => {
-    const b = data.value
-    emit('counts', [
-      b?.tasks.filter((t) => !t.personal).length ?? 0,
-      reader.value?.acs.length ?? 0,
-      b ? inbox(b).filter((i) => !i.done).length : 0,
-    ])
+  data,
+  (b) => {
     if (!b) return
     if (!currentChannel.value) channel.value = b.channels.find((c) => c.sync && c.team === team.value)?.id ?? b.channels[0]?.id ?? ''
   },
@@ -108,15 +122,25 @@ watch(
   },
   { immediate: true },
 )
-watch(
-  () => reader.value?.version,
-  () => {
-    selected.value = []
-  },
-)
+// Hide the selection while disconnected. Never restore across accounts, permissions or revisions.
+let suspended: { spec: string; version: string; ids: string[] } | undefined
+watch([reader, draftEpoch], ([current, access], [previous, priorAccess]) => {
+  if (access !== priorAccess) suspended = undefined
+  if (previous?.specId === current?.specId && previous?.version === current?.version) return
+  if (previous && intake.value) close()
+  if (!current && !data.value && previous?.version && access === priorAccess && selected.value.length)
+    suspended = { spec: previous.specId, version: previous.version, ids: selected.value }
+  selected.value = current && suspended && current.specId === suspended.spec && current.version === suspended.version
+    ? suspended.ids.filter(id => current.acs.some(c => c.id === id))
+    : []
+  if (current) suspended = undefined
+})
+watch(draftEpoch, () => {
+  drafts.clear()
+  if (intake.value) close()
+})
 watch([epoch, team], ([, current], [, prior]) => {
   close(current !== prior)
-  drafts.clear()
   channel.value = ''
   project.value = ''
   selected.value = []
@@ -190,6 +214,7 @@ async function action(a: BoardAction, t = task.value, key?: string) {
     if (mode.value !== 'task') stack.value = []
     mode.value = 'task'
     taskId.value = id
+    if (a.kind === 'create' && key) void nextTick(() => forgetRegistration(key))
   }
 }
 function compose(next: string, parent?: Work) {
@@ -246,15 +271,39 @@ function editChannel(id: string) {
 async function saveChannel() {
   if (await configure(settings)) close()
 }
+const descendants = computed(() => {
+  const root = task.value
+  if (mode.value !== '更正范围' || !root?.scope || root.scope.spec !== spec.value ||
+      !reader.value || root.scope.version === reader.value.version) return []
+  const ids = new Set([root.id])
+  const children: Work[] = []
+  for (const id of ids) {
+    for (const child of data.value?.tasks ?? []) {
+      if (child.parent !== id || ids.has(child.id)) continue
+      ids.add(child.id)
+      children.push(child)
+    }
+  }
+  return children
+})
+const preview = computed(() => JSON.stringify([spec.value,reader.value?.version,task.value?.revision,
+  descendants.value.map(c=>[c.id,c.revision]),reason.value]))
+const acceptedPreview = ref('')
+watch([preview,mode], () => { acceptedPreview.value = '' })
 function bind() {
   if (!reader.value?.version) return
-  const clauses = reason.value.match(/AC-[A-Z0-9]+-\d+/g) ?? []
+  if (descendants.value.length && acceptedPreview.value !== preview.value) {
+    acceptedPreview.value = preview.value
+    return
+  }
+  const clauses = reason.value.match(/AC(?:-[A-Z0-9]+)+/g) ?? []
   void action({
     kind: 'bind',
+    descendants: descendants.value.length ? descendants.value.map(({id,revision})=>({id,revision})) : undefined,
     spec: spec.value,
     version: reader.value.version,
     clauses: [...new Set(clauses)],
-    primary: reason.value.match(/FR-[A-Z0-9]+-\d+/)?.[0] ?? '',
+    primary: reason.value.match(/FR(?:-[A-Z0-9]+)+/)?.[0] ?? '',
     reason: reason.value,
   })
 }
@@ -288,16 +337,17 @@ function bind() {
     <Button variant="outline" :disabled="!data" @click="showSettings"><SlidersHorizontal />频道设置</Button>
     <Button v-if="view === 'team'" :disabled="!data" @click="compose('交办任务')"><Plus />交办任务</Button>
   </header>
-  <slot />
+  <slot v-if="!data" :totals="undefined" :placeholder="busy ? '…' : '—'" />
   <div v-if="!data && busy" role="status">正在读取可见工作…</div>
   <div v-if="readError || data?.notice" role="alert">
     {{ readError || data?.notice }} <Button variant="outline" @click="refresh">重试</Button>
     <Button v-if="team" variant="ghost" @click="router.push('/tasks')">回本机工作</Button>
   </div>
-  <div v-if="!mode && error" role="alert">{{ error }}<Button v-if="uncertain" @click="retry">核对原请求</Button></div>
+  <div v-if="!mode && error" role="alert">{{ error }}<Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
   <BoardRows
     v-if="data"
     :key="epoch"
+    v-slot="{ totals }"
     v-model:selected="selected"
     v-model:spec="spec"
     :board="data"
@@ -309,7 +359,9 @@ function bind() {
     @clause="clause"
     @compose="compose"
     @remind="(t) => action({ kind: 'remind', done: !t.reminderDone }, t)"
-  />
+  >
+    <slot :totals="totals" :placeholder="readError ? '—' : '…'" />
+  </BoardRows>
   <Sheet
     :open="!!mode && !!data"
     @update:open="
@@ -325,10 +377,10 @@ function bind() {
           <Button v-else-if="recordReturn()" variant="ghost" @click="back"><ArrowLeft />返回工作记录</Button>{{ sheetTitle }}</SheetTitle
         >
         <SheetDescription>{{
-          team && !task?.personal && mode !== '建个人计划' ? '团队共享摘要 · ' + data.actor : '本机可见'
+          preparing ? '仅本页暂存' : team && !task?.personal && mode !== '建个人计划' ? '团队共享摘要 · ' + data.actor : '本机可见'
         }}</SheetDescription></SheetHeader
       >
-      <div v-if="error" role="alert">{{ error }} <Button v-if="uncertain" @click="retry">核对原请求</Button></div>
+      <div v-if="error" role="alert">{{ error }} <Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
       <template v-if="mode === '频道设置'">
         <div class="acb-scroll">
           <label>频道<SingleSelect :model-value="channel" :options="list" @update:model-value="editChannel" /></label>
@@ -387,7 +439,12 @@ function bind() {
         <SingleSelect v-model="spec" :options="data.specs.map((s) => ({ value: s.id, label: s.title }))" />
         <small>新范围 · {{ reader?.version }}</small
         ><Input v-model="reason" placeholder="主需求、完整 AC 编号及更正理由" />
-        <Button :disabled="!reason.trim() || writing" @click="bind">重新核实并更正</Button>
+        <section v-if="descendants.length" class="acb-box">
+          <b>同时更新 {{ descendants.length }} 项下级任务</b>
+          <small>保留下级条款编号。更正后需重新核实执行者，原版的意见和证据不迁移。任一冲突均不更正。</small>
+          <p v-for="child in descendants" :key="child.id">#{{ child.number }} {{ child.title }} · {{ child.scope?.clauses.join('、') }} · {{ child.stage }}</p>
+        </section>
+        <Button :disabled="!reader?.version || !reason.trim() || writing" @click="bind">{{ descendants.length ? acceptedPreview === preview ? '确认整组更正' : '核对父子任务范围' : '重新核实并更正' }}</Button>
       </div>
       <div v-else-if="mode === 'clause'" class="acb-scroll">
         <template v-if="ac && reader && (!task || task.scope?.version === reader.version)">
@@ -443,6 +500,7 @@ function bind() {
       <p v-else-if="task?.scope && !reader">正在核实原版范围…</p>
       <BoardIntake
         v-else-if="mode"
+        ref="intake"
         :board="data"
         :mode="mode"
         :team="team"

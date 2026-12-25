@@ -14,7 +14,7 @@ import { readJob } from '../../../../kernel/storage/local-activities.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
 import type { ModelRow } from '../../../../store.js'
 import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
-import { proposeMemoryCandidate } from '../admin/local-bots-admin.js'
+import { proposeMemoryCandidate, parseBotAssistantOptions } from '../admin/local-bots-admin.js'
 import { asArray, asObject, inputSchema } from '../local-bot-prompt.js'
 import {
   BOT_CATALOG_KIND,
@@ -279,7 +279,7 @@ export function finalizeRound(
     ...ctx.directoryRepo.find(BOT_EVIDENCE_KIND,jobId),
     id: jobId,
     captured: !unresolved.size,
-    ...(!unresolved.size ? capturePlaybook(ctx, params) : {}),
+    ...(!unresolved.size && params.contextMode !== 'temporary' ? capturePlaybook(ctx, params) : {}),
     changeCount: unresolved.size ? null : files.filter(f => f.beforeDigest !== f.afterDigest).length,
     ...(unresolved.size ? { uncertainPaths: [...unresolved] } : {}),
     files,
@@ -290,6 +290,8 @@ export function finalizeRound(
     ? '写入结果尚未核实，未采信本轮结果' : observationSummary(params)
 
   const memoryCandidate =
+    params.candidateEpoch != null &&
+    parseBotAssistantOptions(ctx.directoryRepo.find('botAssistantOptions', assistantId)).candidateEpoch === params.candidateEpoch &&
     !params.isChannel && !params.delegation && !params.receivingSummary && !params.matterId && finalStatus === 'completed' &&
     !ctx.contextSync?.isConversationInvalidated(convId)
       ? proposeMemoryCandidate(ctx.store, assistantId, convId, jobId, params.rawPrompt, ctx.memoryFacts, ctx.directoryRepo, params.boundProjectId)
@@ -389,7 +391,7 @@ export function finalizeRound(
         },
       ],
     })
-    if (finalStatus === 'completed' && params.boundProjectId && !ctx.contextSync?.isConversationInvalidated(convId))
+    if (params.contextMode !== 'temporary' && !params.ignoredMemoryIds?.length && finalStatus === 'completed' && params.boundProjectId && !ctx.contextSync?.isConversationInvalidated(convId))
       void ctx.botSearch?.completeMemoryAnswer(convId+':'+jobId,finalReplyText,params.boundProjectId,
         params.isChannel ? undefined : assistantId)
     if (hasUnconsumedSteers) {
@@ -410,7 +412,7 @@ export function finalizeRound(
   }
 
   // FR-05.1: Deterministic zero-LLM episodic work log write (Fail-Closed secret scan inside service).
-  if (!params.matterId) ctx.episodicLog?.record({
+  if (!params.matterId && params.contextMode !== 'temporary') ctx.episodicLog?.record({
     scopeKind: params.isChannel ? 'channel' : 'solo',
     assistantId,
     channelId: params.channelId,

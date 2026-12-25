@@ -48,7 +48,8 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
   if (params.matterId || params.receiptTransfer || params.automatedMatter) throw new WorkbenchError('CONFLICT', '历史事项仅支持回看。', 409)
   const { jobId, convId, assistantId, controller, diffs, waiters } = params
   const applying = parseSkillApplication(params.rawPrompt)
-  const goal = applying || params.channelCall || params.isChannel ? undefined : playbookGoal(params)
+  const temporary = params.contextMode === 'temporary'
+  const goal = temporary || applying || params.channelCall || params.isChannel ? undefined : playbookGoal(params)
   params.playbookAutomatic = !!goal
   const nonInteractive = !!goal || params.channelCall === 'summary'
   const receipts = receiptGuard(params)
@@ -162,6 +163,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     if (params.channelCall === 'coordinator' && writable() === 'fullAccess') await approvals.claimProject()
     await verifyScope(true)
     await product?.verifyWrite(path)
+    await ctx.getDelegation()?.boardRuns.assertWrite(jobId, params.delegation?.delegationId, !!isolated, path)
     writable()
     checkGuidance()
   }
@@ -316,7 +318,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     params.delegation.effectivePermission === 'readOnly' && !params.delegation.treeRoot && !params.delegation.matterInvitationId
   const canDispatch = params.channelCall ? (params.channelCall !== 'member' || memberRelay) && !!adapter?.channelCollaboration?.delegate
     : !params.isChannel && !adapter?.ordinaryOnly
-  const originalTools = !params.limitToPreview && canDispatch && delegation && (!params.fromQueuedNote || params.accessMode !== 'readOnly') && !params.fromExternalRequest
+  const originalTools = !temporary && !params.limitToPreview && canDispatch && delegation && (!params.fromQueuedNote || params.accessMode !== 'readOnly') && !params.fromExternalRequest
     ? delegation.createToolBridge(caller) ?? undefined : undefined
   const delegationTools = goal
     ? playbookBridge(ctx, params, originalTools, goal, () => verifyScope(false)) : originalTools
@@ -559,7 +561,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     ...(scopedReadOnlyTools && !params.automatedMatter
       ? {
           // Isolated calls never search the recipient's private or channel history.
-          onSearchMemoryAndHistory: params.channelCall === 'member' || params.channelCall === 'summary' ? undefined : params.professional ? channelSearch(ctx,params,()=>verifyScope(false)) : scopedReadOnlyTools.onSearchMemoryAndHistory,
+          onSearchMemoryAndHistory: temporary || params.ignoredMemoryIds?.length || params.channelCall === 'member' || params.channelCall === 'summary' ? undefined : params.professional ? channelSearch(ctx,params,()=>verifyScope(false)) : scopedReadOnlyTools.onSearchMemoryAndHistory,
           onReadProjectWiki: scopedReadOnlyTools.onReadProjectWiki,
           onReadSkill: scopedReadOnlyTools.onReadSkill,
         }
@@ -729,7 +731,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
           }
         }
       : undefined,
-    onInspectBotSetup: !params.channelCall && !params.professional && !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onInspectBotSetup: !temporary && !params.channelCall && !params.professional && !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (setupInput) => {
           try {
             const res = await ctx.conversationalSetup!.inspectBotSetup(setupInput, {}, params.channelId ? { channelId: params.channelId, conversationId: params.convId } : undefined)
@@ -739,7 +741,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
           }
         }
       : undefined,
-    onProposeBotSetup: !params.channelCall && !params.professional && !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
+    onProposeBotSetup: !temporary && !params.channelCall && !params.professional && !params.channelMaterials && !adapter?.setupToolsGuideOnly && adapter?.setupProbePolicy !== 'unsupported' && !params.matterId && ctx.conversationalSetup
       ? async (args) => {
           try {
             const proposal = await ctx.conversationalSetup!.createProposal({

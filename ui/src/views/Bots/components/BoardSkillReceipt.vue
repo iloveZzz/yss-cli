@@ -128,7 +128,7 @@ function outcome(step: BotTraceStep) {
       <summary>
         <ListChecks :size="16" />执行详情
         <span v-if="trace" class="total">{{ actions.length }} 项</span>
-        <span class="toggle">{{ opened ? '收起' : '展开' }}<ChevronDown :size="14" /></span>
+        <span class="toggle"><ChevronDown :size="15" /></span>
       </summary>
       <template v-if="skills.length">
         <h3><Blocks :size="15" />技能记录</h3>
@@ -185,10 +185,11 @@ h3, summary { font-size: 13px; font-weight: 600; }
 .read { margin-top: 3px; }
 .read svg { color: var(--workbench-success); flex: none; }
 h3 { margin-block: 8px; }
-summary { min-height: 40px; cursor: pointer; }
+summary { min-height: 42px; gap: 8px; cursor: pointer; }
+summary > svg { color: var(--secondary); }
 summary::-webkit-details-marker { display: none; }
 .toggle, .total { font-weight: 450; font-size: 12px; color: var(--secondary); }
-.toggle { margin-left: auto; gap: 3px; color: var(--accent-text); }
+.toggle { margin-left: auto; }
 details[open] .toggle svg { transform: rotate(180deg); }
 .read-group { padding-bottom: 8px; }
 .read-group summary { min-height: 23px; font-size: 12px; font-weight: 500; }

@@ -74,6 +74,8 @@ export function roundRetrieval(
         },
       })
     : null
+  if (tools && (params.contextMode === 'temporary' || params.ignoredMemoryIds?.length))
+    return { ...tools, onSearchMemoryAndHistory: undefined }
   return bundleOnly && tools
     ? { onReadSkill: tools.onReadSkill, onReadProjectWiki: undefined, onSearchMemoryAndHistory: undefined }
     : tools

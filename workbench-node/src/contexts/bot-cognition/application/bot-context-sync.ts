@@ -58,6 +58,7 @@ export interface StoredConversationSession {
   dshSessionId?: string | null
   piSessionFile?: string | null
   /** Tracked "last seen by model" snapshots for Category A Delta hot-sync (FR-02.3). */
+  contextMode?: 'auto' | 'lean' | 'temporary'
   seenMemories?: SeenBaselineItem[]
   seenProjectFacts?: SeenBaselineItem[]
   seenRepoFactsDigest?: string | null
@@ -386,7 +387,7 @@ export class BotContextSyncService {
       const cid = String(conv.id ?? '')
       if (!cid) continue
       const ownerId = String(conv.ownerId ?? '')
-      if (ownerId !== assistantId || channelIds.has(ownerId)) continue
+      if ((conv.contextMode === 'temporary' && reason.startsWith('personal_memory_')) || ownerId !== assistantId || channelIds.has(ownerId)) continue
       // Only invalidate conversations that have an established native session or rounds
       const sess = this.getSession(cid)
       if (!sess && !conv.handoffSummary && !conv.handoffSource && !conv.branchSource && this.jobLedger.listJobsByConversationId(cid).length === 0) continue

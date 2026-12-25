@@ -111,6 +111,7 @@ export const router = createRouter({
     { path: '/specs/:specId', component: SpecDetail, meta: { lightweight: true, specDetail: true } },
     { path: '/specs/:specId/agent', redirect: legacyAgentDestination },
     { path: '/agent', redirect: '/workbench' },
+    { path: '/memory-context', name: 'memory-context', component: BotWorkspace, meta: { conversationWorkspace: 'bots', lightweight: true } },
     { path: '/bots', name: 'workbench-bots', component: BotWorkspace, meta: { conversationWorkspace: 'bots', lightweight: true } },
     // Legacy bookmarks must not select or replay a request in the Bot workspace.
     { path: '/bots/deliveries/:pathMatch(.*)*', redirect: () => ({ path: '/bots', query: {}, hash: '' }) },

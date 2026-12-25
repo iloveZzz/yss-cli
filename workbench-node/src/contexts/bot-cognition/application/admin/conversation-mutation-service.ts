@@ -1,3 +1,5 @@
+import { memoryContext } from './memory-context.js'
+import { contextMode } from '../rounds/memory-selection.js'
 import { TaskResultCache } from '../../infrastructure/task-result-cache.js'
 import { hasPendingChatWork, needsRecovery, needsResultReview } from '../chat-history.js'
 import { channelRequests } from '../rounds/channel-continuation.js'
@@ -67,6 +69,7 @@ export class ConversationMutationService {
   }
 
   assertEditableConversation(conv: ModelRow, catalog: StoredCatalog, id: string, allowUnarchive = false) {
+    if (conv.temporaryClosed) throw new WorkbenchError('FORBIDDEN', '已退出的临时话题仅供回看。', 403)
     if (this.ctx.busyConversations.has(id)) {
       throw new WorkbenchError('CONFLICT', '原请求仍在核对受理结果。', 409)
     }
@@ -125,6 +128,8 @@ export class ConversationMutationService {
     catalog: StoredCatalog,
   ): Promise<Record<string, unknown> | null> {
     switch (action) {
+      case 'memoryContext': return memoryContext(this.ctx, catalog, body)
+      case 'changeContext': return this.changeContext(body, catalog)
       case 'removeChatRound':
       case 'clearChatHistory':
         return this.cleanHistory(body, catalog)
@@ -147,6 +152,64 @@ export class ConversationMutationService {
       default:
         return null
     }
+  }
+
+  private changeContext(body: ModelRow, catalog: StoredCatalog) {
+    const { id, version, mode, draftVersion, discard } = z.strictObject({
+      action: z.literal('changeContext'), id: opaqueId, version: z.int().nonnegative(),
+      draftVersion: z.int().nonnegative(), mode: z.enum(['auto', 'lean', 'temporary', 'exit', 'fresh']),
+      discard: z.boolean().optional(),
+    }).parse(body)
+    const { directoryRepo, bots, delegationGuard, store } = this.ctx
+    const conv = directoryRepo.findForWrite(BOT_CONVERSATION_KIND, id)
+    if (!conv || conv.delegationIsolated || conv.unavailableProject || conv.temporaryClosed ||
+        !catalog.assistants.some(a => a.id === conv.ownerId && !a.archived))
+      throw new WorkbenchError('FORBIDDEN', '仅可操作当前可用的普通单聊。', 403)
+    if (mode !== 'exit' && isLegacyReadOnlyHost(String((conv.runtime as ModelRow | undefined)?.host)))
+      throw new WorkbenchError('FORBIDDEN', '只读宿主不支持切换话题模式。', 403)
+    const temporary = contextMode(conv) === 'temporary'
+    if (temporary !== (mode === 'exit') || (mode !== 'fresh' && mode !== 'exit' &&
+        directoryRepo.find(BOT_SESSION_KIND, id)?.invalidatedNeedsFresh))
+      throw new WorkbenchError('FORBIDDEN', '话题不可切换，请返回原话题或新建干净话题。', 403)
+    const rounds = this.assertEditableConversation(conv, catalog, id)
+    const view = bots.conversation(id)
+    const draft = view.conversation.draft as ModelRow
+    if (version !== conv.version || draftVersion !== draft.version)
+      throw new WorkbenchError('CONCURRENT_CHANGE', '话题或草稿已变化，请重新核对。', 409)
+    if (this.hasQueue(id) || hasPendingChatWork(directoryRepo, conv) || delegationGuard?.hasOpenMatters?.(id) ||
+        delegationGuard?.hasBlockingForConversation(id) || rounds.some(r => needsRecovery(r) || needsResultReview(directoryRepo, r)) ||
+        (view.handoffDraft as ModelRow | null)?.status === 'handoffDrafting')
+      throw new WorkbenchError('CONFLICT', '请先处理排队、待答、交接或待核实的执行回执。', 409)
+    if (mode === 'fresh' || mode === 'temporary') {
+      const child = freshConversation(String(conv.ownerId), mode === 'temporary' ? '临时话题' : '新话题', conv.runtime)
+      Object.assign(child, { checkout: conv.checkout, permission: conv.permission, sandboxMode: conv.sandboxMode,
+        guiControl: conv.guiControl, contextMode: mode === 'temporary' ? mode : 'auto',
+        ...(mode === 'temporary' ? { temporaryOrigin: id } : {}) })
+      // A blank topic has no history to prevent implicit rebinding on its first send.
+      const opts = parseOptions(directoryRepo.find(BOT_OPTIONS_KIND, String(conv.ownerId)))
+      const overrides = new Set(childOverrides(conv, child, opts))
+      overrides.add('project')
+      overrides.add('runtime')
+      child.runOverrides = [...overrides]
+      directoryRepo.save(BOT_CONVERSATION_KIND, String(child.id), child)
+      return { selectedId: child.id }
+    }
+    const refs = Array.isArray(draft.composerReferences) ? draft.composerReferences : []
+    const next = { ...conv, version: version + 1 }
+    if (mode === 'exit') {
+      if (!discard && (draft.text || refs.length || draft.reference || (Array.isArray(draft.images) && draft.images.length)))
+        throw new WorkbenchError('CONFLICT', '临时草稿尚未发送，请继续编辑或确认放弃。', 409)
+      Object.assign(next, { archived: true, temporaryClosed: true, grant: null, draft: {
+        version: draftVersion + 1, text: '', reference: null, images: [], expectedDelivery: [], composerReferences: [],
+      } })
+    } else {
+      if (refs.some(r => r.kind === 'ignore_memory'))
+        throw new WorkbenchError('CONFLICT', '请先移除草稿中的单轮忽略。', 409)
+      Object.assign(next, { contextMode: mode })
+    }
+    store.commitEffects({ guards: [{ kind: BOT_CONVERSATION_KIND, id, expectedVersion: version }],
+      records: [{ kind: BOT_CONVERSATION_KIND, id, payload: next }] })
+    return { selectedId: mode === 'exit' ? conv.temporaryOrigin : id }
   }
 
   private cleanHistory(body: Record<string, unknown>, catalog: StoredCatalog) {
@@ -240,6 +303,8 @@ export class ConversationMutationService {
     }
     const title = z.string().trim().min(1).max(256).parse(body.title)
     const archived = typeof body.archived === 'boolean' ? body.archived : conv.archived === true
+    if (archived && conv.contextMode === 'temporary')
+      throw new WorkbenchError('CONFLICT', '请从记忆与上下文返回原话题，确认是否放弃临时草稿。', 409)
     const hasPinned = typeof body.pinned === 'boolean'
     const pinned = archived ? false : (hasPinned ? Boolean(body.pinned) : conv.pinned === true)
     const pinnedAt = pinned
@@ -281,6 +346,7 @@ export class ConversationMutationService {
     if (assistant.archived === true) {
       throw new WorkbenchError('CONFLICT', '请先恢复已归档助手后再分支话题。', 409)
     }
+    if (conv.contextMode === 'temporary') throw new WorkbenchError('FORBIDDEN', '临时话题不能创建分支。', 403)
     const sourceSession = this.ctx.directoryRepo.find(BOT_SESSION_KIND, id)
     if (sourceSession?.invalidatedNeedsFresh === true) {
       throw new WorkbenchError('FORBIDDEN', '当前话题上下文已失效，无法从中分支，请新建干净话题继续。', 403)

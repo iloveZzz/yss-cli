@@ -103,6 +103,8 @@ export class BotDelegationService {
     return this.ledger.updateGuardrails(body)
   }
 
+  get boardRuns() { return this.dispatcher.boardRuns }
+
   getTask(id: string): DelegationTaskRecord | null {
     return this.ledger.getTask(id)
   }

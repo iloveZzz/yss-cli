@@ -80,7 +80,7 @@ export class CatalogLifecycleService {
     const creationCatalog = action === 'saveAssistant' && !body.id && !body.sourceId && (body.settings as ModelRow | null)?.profile !== 'custom'
       ? await this.ctx.bundleProfiles?.ensureCatalog().catch(() => null) : null
     const preview = action === 'previewArchivedCleanup' || action === 'previewAssistantDeletion'
-    const catalog = loadBotCatalog(this.ctx.directoryRepo, !preview)
+    const catalog = loadBotCatalog(this.ctx.directoryRepo, !preview && action !== 'memoryContext')
 
     if (preview || ['deleteAssistants', 'deleteArchivedObjects', 'deleteArchivedAssistant', 'deleteArchivedChannel'].includes(action)) {
       return cleanupBots(this.ctx, catalog, body)
@@ -308,7 +308,7 @@ export class CatalogLifecycleService {
           const assistant = { id, version: 0, folderId: channel?.folderId ?? null, archived: false,
             settings: { name, title: '频道协调员', profile: 'custom', scenarioId: coordinatorScenarioId,
               instruction: coordinationDuty, runtime: source.runtime, avatar: chooseBotAvatar(occupiedBotAvatars(catalog), id) } }
-          const options: StoredOptions = { ...defaultOptions(), permission: 'fullAccess', memoryEnabled: false, skillComposition: emptyComposition() }
+          const options: StoredOptions = { ...defaultOptions(), permission: 'fullAccess', memoryEnabled: false, memoryCandidatesEnabled: false, skillComposition: emptyComposition() }
           const conv = freshAssistantConversation(assistant, options)
           records.push({ kind: BOT_OPTIONS_KIND, id, payload: options }, { kind: BOT_CONVERSATION_KIND, id: String(conv.id), payload: conv })
           catalog.assistants.push(assistant)

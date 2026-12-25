@@ -386,6 +386,7 @@ export async function executeRound(
         staticBaselineDigest: params.staticBaselineDigest,
         ...(!state.attempt && res.sessionId ? { dshSessionId: res.sessionId } : {}),
         ...(nextSessionFile ? { piSessionFile: nextSessionFile } : {}),
+        contextMode: params.contextMode,
         seenMemories: params.seenMemories,
         seenProjectFacts: params.seenProjectFacts,
         seenSkills: params.seenSkills,
@@ -484,7 +485,7 @@ export async function executeRound(
     resultPayload,
     guiBroker,
   })
-  if (finalStatus === 'completed' && resultPayload?.contextUsage && !params.matterId &&
+  if (params.contextMode === 'auto' && finalStatus === 'completed' && resultPayload?.contextUsage && !params.matterId &&
       !params.delegation && !params.receiptTransfer && !params.automatedMatter && !params.matterExpert &&
       !params.fromQueuedNote && !params.separateAnswer && !params.ignoredMemoryIds?.length && !params.unknownReceipt) {
     try {
@@ -517,6 +518,7 @@ export async function runReadOnlyHeartbeat(
     throw new WorkbenchError('CONFLICT', '单聊会话当前忙碌，禁止抢占。', 409)
   }
   const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
+  if (conv?.contextMode === 'temporary') throw new WorkbenchError('FORBIDDEN', '临时话题不支持后台跟进。', 403)
   if (!conv || conv.archived === true) {
     throw new WorkbenchError('CONFLICT', '目标单聊会话不存在或已归档。', 409)
   }

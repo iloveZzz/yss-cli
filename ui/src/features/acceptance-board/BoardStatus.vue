@@ -8,7 +8,10 @@ const issue = computed(() => {
   if (t.blocked) return t.blocked
   if (t.stage === '已结束') return ''
   const status = t.attempts.at(-1)?.status
-  if (status === 'interrupted' || status === 'recoveryRequired') return '执行中断，先核实退出和已发生的修改，再决定是否接管。'
+  if (status === 'recoveryRequired') return '请在原工作台处理待恢复作业，收到退出回执后再安排接手。'
+  if (t.stage !== '待确认' || t.next.startsWith('返修次数已用尽')) return ''
+  if (status === 'stopped' || status === 'canceled') return '本次执行已停止，请核实已有修改，再决定是否接管。'
+  if (status === 'interrupted') return '执行中断，先核实退出和已发生的修改，再决定是否接管。'
   if (status === 'failed') return '本次执行失败，请核对已有变更和失败原因。'
   return ''
 })

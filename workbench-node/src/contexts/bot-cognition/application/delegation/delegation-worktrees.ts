@@ -19,6 +19,7 @@ import { background } from './worktree-pool.js'
 
 const blocked = (task: Task) => task.status === 'unverifiable' || isDelegationNonTerminal(task.status)
 export class DelegationWorktrees {
+  canWriteBoardCandidate?: (task: Task) => Promise<boolean>
   private readonly records:WorktreeRecords
   private readonly planner:WorktreePlanner
   private readonly validation:WorktreeValidation
@@ -617,6 +618,13 @@ export class DelegationWorktrees {
       await background('guard',[trees[0].binding,target.path,plan.target.head,paths])
       for (const source of plan.sources) {
         const task = this.ledger.requireTask(source.tree.taskId)
+        if (task.boardRun) {
+          const last = task.boardRun.checks.at(-1)
+          if (!await this.canWriteBoardCandidate?.(task) || !last || last.status !== 'passed' || !last.evidence || last.digest !== plan.digest ||
+              task.boardRun.checks.length !== task.attemptCount ||
+              !plan.checks.some(c => c.id === 'verifier:' + task.boardRun!.verifier && c.config === task.boardRun!.config))
+            return git.refuse('需重新核实原任务的候选、受管检查和执行凭证。')
+        }
         if (task.matterId) await this.state.ports.verifyMatterInputs?.(task, true)
       }
       this.planner.assertCurrent(plan.sources,plan.target)
@@ -633,6 +641,8 @@ export class DelegationWorktrees {
         for (const change of plan.remaining) {
           await background('guard',[trees[0].binding,target.path,plan.target.head,[change.path]])
           for (const t of trees) {
+            const owner = this.ledger.requireTask(t.taskId)
+            if (owner.boardRun && !await this.canWriteBoardCandidate?.(owner)) git.refuse('原任务权限已变化。')
             if (this.tree(t.id)?.pending!==token || this.active(t.id)) git.refuse('写回占用已变化。')
             this.scope(this.ledger.requireTask(t.taskId),plan.target,plan.sources.find(s=>s.tree.id===t.id)!.changes.map(c=>c.path),true)
           }
@@ -699,7 +709,11 @@ export class DelegationWorktrees {
     const {tree,target}=await this.context(id)
     const row=this.receipt(token)
     if (!row || !row.ids.includes(tree.id) || row.target!==target.projectId) return git.refuse('写回记录不存在。')
-    if (row.status!=='written' && !row.resumedBy && !this.writing.has(token)) {
+    if (row.status === 'written') {
+      const files = await background('inspectFiles',[tree.binding,target.path,row.head,row.changes])
+      if (this.state.closed || target.head !== row.head || files.some(f => f.status !== 'applied'))
+        return git.refuse('历史写回已完成，当前文件或基线已变化。请保留现场并重新核验，勿重复写入或签收。')
+    } else if (!row.resumedBy && !this.writing.has(token)) {
       const members=row.candidates.map(c=>{
         const item=this.tree(c.id)
         if (!item || (row.ids.includes(c.id) ? item.pending!==token : !!item.pending)) return git.refuse('回执或目标已变化。')

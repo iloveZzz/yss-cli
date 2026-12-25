@@ -160,7 +160,7 @@ watch(() => [props.scope, props.ownerId], () => {
       >
         <LoaderCircle v-if="isAnalyzing" :size="13" class="animate-spin" aria-hidden="true" />
         <Sparkles v-else :size="13" aria-hidden="true" />
-        <span>{{ isAnalyzing ? '正在体检分析…' : '记忆体检' }}</span>
+        <span>{{ isAnalyzing ? '正在体检分析…' : '记忆体检 · 调用模型' }}</span>
       </Button>
       <Button v-if="isAnalyzing && plan" type="button" size="sm" variant="destructive" :disabled="busy" @click="handleStop">
         <Square :size="12" aria-hidden="true" />

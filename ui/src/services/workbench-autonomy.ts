@@ -185,6 +185,9 @@ export interface MandateDetailView {
 export const getVerifierCapability = (refresh = false, signal?: AbortSignal) =>
   apiRequest<VerifierCapabilityResult>(`/api/verifier/capability${refresh ? '?refresh=1' : ''}`, { signal })
 
+export const getVerifierCredential = (id: string, signal?: AbortSignal) =>
+  apiRequest<{ credential: StoredVerifierCredential; logText: string }>(`/api/verifiers/credentials/${encodeURIComponent(id)}`, { signal })
+
 export const getProjectVerifiers = (projectId: string, signal?: AbortSignal) =>
   apiRequest<StoredProjectVerifiers>(`/api/projects/${encodeURIComponent(projectId)}/verifiers`, { signal })
 

@@ -1,7 +1,7 @@
 import type { Express, Request } from 'express'
 import { z } from 'zod'
 import { WorkbenchError, sha256 } from '../../../protocol.js'
-import { boardPrompt, type BoardCommand, type BoardSnapshot } from '../../../protocol/acceptance-board.js'
+import { candidatePrompt, type BoardGrant, repairCount, attemptFinished, attemptHalted, repairPrompt, reviewConflict, boardPrompt, type BoardCommand, type BoardSnapshot } from '../../../protocol/acceptance-board.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
 import {
@@ -33,6 +33,27 @@ import {
 
 export function registerAcceptanceBoard(app: Express, ctx: Context) {
   const team = ctx.teamBridge.team
+  ctx.botDelegation.trees.canWriteBoardCandidate = async candidate => {
+    const identity = team.memoryIdentity()
+    const board = load(ctx, identity)
+    const job = candidate.parentJobId
+    const origin = board.origins?.find(o => o.job === job)
+    const channel = candidate.parentChannelId
+    const project = candidate.targetProjectId
+    const snapshot = origin && await team.board(origin.team)
+    if (origin && (!snapshot || !snapshot.members.some(m => m.id === snapshot.actor && m.roles.includes('manage')) ||
+        origin.channel !== channel || origin.project !== project ||
+        !load(ctx, identity).rules.some(r => r.sync && r.team === origin.team && r.channel === channel && r.projects.includes(project)))) return false
+    const tasks = snapshot?.tasks ?? board.tasks
+    const task = tasks.find(t => t.attempts.at(-1)?.job === job)
+    const attempt = task?.attempts.at(-1)
+    return identity === team.memoryIdentity() && !!task && (!origin || task.id === origin.task) &&
+      task.channel === channel && !task.hidden && !task.blocked && task.stage === '待确认' &&
+      task.creator === (snapshot?.actor ?? 'local') && task.executor === candidate.callerAssistantId &&
+      !!project && task.projects.includes(origin?.repo ?? project) && attempt?.status === 'completed' &&
+      !reviewConflict(tasks,task,candidate.calleeAssistantId) && !!attempt.repairClause &&
+      candidate.boardRun?.key === sha256(JSON.stringify([identity, origin?.team ?? '', task.id, attempt.repairClause]))
+  }
   app.get(
     '/api/acceptance-board/archive',
     ctx.localRead(async (req) => {
@@ -84,6 +105,19 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
       if (identity !== authorize(ctx, req)) inaccessible()
       const board = load(ctx, identity)
       const list = channels(ctx, board, active)
+      // Resolve local Git identities only when the intake form needs a channel, never on polling.
+      if (!write && selected && req.query.intake !== undefined) {
+        const channelId = id.parse(req.query.intake)
+        const channel = list.find((c) => c.id === channelId && c.sync && c.team === selected)
+        if (!channel) inaccessible()
+        const snapshot = await team.board(selected)
+        const repos = await mapProjects(ctx, channel.projects, active)
+        if (identity !== authorize(ctx, req)) inaccessible()
+        const mapping = channel.projects
+          .map((project, index) => ({ project, repo: repos[index] }))
+          .filter(({ repo }) => snapshot.projects.some((p) => p.id === repo))
+        return { identity: sha256(identity + ':' + selected), mapping }
+      }
       if (input?.settings) {
         const s = input.settings
         const channel = list.find((c) => c.id === s.channel)
@@ -181,7 +215,19 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
             save(ctx, latest)
           }
         }
+        const repos = new Map<string, string>()
         for (const t of snapshot.tasks) {
+          if (t.canDispatch && t.stage === '待开始') {
+            const channel = list.find(c => c.id === t.channel && c.sync && c.team === selected)
+            const bot = channel?.members.find(m => m.id === t.executor && m.available)
+            if (bot && !repos.has(bot.project)) {
+              const [repo] = await mapProjects(ctx, [bot.project], active).catch(() => [''])
+              repos.set(bot.project,repo)
+            }
+            t.canDispatch = !!bot && !t.remoteOrigin && !!channel?.projects.includes(bot.project) &&
+              t.projects.includes(repos.get(bot.project) || '') &&
+              (t.responsibility !== '独立审查' || bot.skills.includes('code-review'))
+          }
           const waiting = t.attempts.find((a) => a.status === 'waitingInput')
           if (
             waiting &&
@@ -206,6 +252,7 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
               const { attempt: source } = original(ctx, origin.conversation, origin.job, origin.channel, 'history')
               if (!active.has(origin.project) || source.bot !== attempt.bot || !source.projects.includes(origin.project) ||
                 origin.channel !== t.channel || !attempt.projects.includes(origin.repo) || !list.some(c => c.id === t.channel)) inaccessible()
+              if (source.repairRounds !== undefined) attempt.candidate = ctx.botDelegation.boardRuns.summary(attempt.job)
               attempt.conversation = origin.conversation
             } catch {
               attempt.cleared = true
@@ -237,6 +284,15 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
       const task = cmd && applyBoard(local, board, cmd)
       if (cmd) save(ctx, board)
       const tasks = visibleBoard(local, board).filter((t) => !t.scope || !!local.reader(t.scope.spec))
+      for (const task of tasks) for (const attempt of task.attempts) {
+        if (attempt.repairRounds !== undefined && attempt.conversation)
+          attempt.candidate = ctx.botDelegation.boardRuns.summary(attempt.job)
+      }
+      for (const t of tasks) if (t.canDispatch && t.stage === '待开始') {
+        const bot = list.find(c => c.id === t.channel)?.members.find(m => m.id === t.executor && m.available)
+        t.canDispatch = !!bot && t.projects.includes(bot.project) &&
+          (t.responsibility !== '独立审查' || bot.skills.includes('code-review'))
+      }
       for (const pending of board.pending) {
         const a = pending.cmd.action
         const origin = board.origins?.find((o) => o.team === pending.team && o.task === pending.cmd.key)
@@ -403,7 +459,7 @@ function registerBoardOrigin(ctx: Context) {
             continue
           try {
             const prev = task.attempts.find((a) => a.job === job)
-            if (prev && ['completed', 'failed', 'canceled', 'verifiedExit'].includes(prev.status)) {
+            if (prev && attemptFinished(prev.status)) {
               if (!origin.settled) {
                 const latest = load(ctx, identity)
                 const record = latest.origins?.find((r) => r.job === job && r.team === group && r.task === task.id)
@@ -416,7 +472,7 @@ function registerBoardOrigin(ctx: Context) {
             }
             const { attempt } = original(ctx, conversation, job, channel)
             const settling = task.blocked || task.stage === '已结束'
-            if (settling && (!prev || !['completed', 'failed', 'canceled', 'interrupted'].includes(attempt.status))) continue
+            if (settling && (!prev || !attemptHalted(attempt.status))) continue
             if (!attempt.projects.includes(origin.project)) continue
             attempt.projects = [origin.repo]
             if (identity !== team.memoryIdentity()) return
@@ -496,9 +552,14 @@ function registerBoardOrigin(ctx: Context) {
   timer.unref()
   async function prepare(req: Request) {
     const prompt = text(req.body?.prompt).trim()
-    const tag = /^【只读交办 ([a-zA-Z0-9_.:-]+) ([a-zA-Z0-9_.:-]+) (\d+)】/.exec(prompt)
+    const repair = /^【持续研发 ([\w.:-]+) ([\w.:-]+) (\d+) ([\w.:-]+)】/.exec(prompt)
+    if (!repair && prompt.startsWith('【持续研发')) conflict('持续研发标记已变化，请重新准备。')
+    const pilot = /^【隔离研发 ([\w.:-]+) ([\w.:-]+) (\d+) ([\w.:-]+)】/.exec(prompt)
+    if (!pilot && prompt.startsWith('【隔离研发')) conflict('隔离研发范围已变化，请重新准备。')
+    let bind: ((job: string) => void) | undefined
+    const tag = pilot ?? repair ?? /^【只读交办 ([a-zA-Z0-9_.:-]+) ([a-zA-Z0-9_.:-]+) (\d+)】/.exec(prompt)
     const direct = /^(?:请)?(?:交办|交付任务)[：:]\s*([^\n]{1,240})\n(?:成果|交接)[：:]\s*([^\n]{1,240})$/.exec(prompt)
-    if (!tag && prompt.startsWith('【只读交办')) conflict('交办标记已改变，请重新准备草稿。')
+    if (!tag && /^【(?:只读交办|隔离研发|持续研发)/.test(prompt)) conflict('交办标记已改变，请重新准备草稿。')
     if (!tag && !direct) return
     const identity = authorize(ctx, req)
     const conversation = String(req.params.id)
@@ -546,9 +607,52 @@ function registerBoardOrigin(ctx: Context) {
       const snapshot = group ? await team.board(group) : undefined
       if (snapshot && !snapshot.members.find((m) => m.id === snapshot.actor)?.roles.includes('manage')) inaccessible()
       const task = (snapshot?.tasks ?? visibleBoard(local, load(ctx, identity))).find((t) => t.id === taskId)
+      if (pilot && task) {
+        let raw: unknown
+        try { raw = JSON.parse(prompt.split('\n').at(-1) || '{}') }
+        catch { conflict('请重新准备隔离研发草稿。') }
+        const grant: BoardGrant = parseSecurityConstraintObject(
+          { member: id, verifier: id, config: id, files: z.array(z.string()).max(20) }, raw, '隔离研发授权')
+        const current = ctx.botMatters.context(conversation)
+        const member = current.capability?.(grant.member)
+        const refs = req.body.composerReferences
+        if (current.hostId !== actor || !member?.tools.canRequestWrite || member.projectId !== project ||
+            grant.member === actor || !Array.isArray(refs) || refs.length !== 1 || refs[0]?.kind !== 'skill' ||
+            refs[0].name !== 'yss-spec-autopilot' || req.body.grantId || req.body.retryRoundId ||
+            req.body.approveChannelWrites?.length !== 1 || req.body.approveChannelWrites[0] !== grant.member ||
+            req.body.recipientIds?.length !== 2 || !req.body.recipientIds.includes(actor) ||
+            !req.body.recipientIds.includes(grant.member) || prompt !== candidatePrompt(group,task,pilot[4],grant) ||
+            reviewConflict(snapshot?.tasks ?? load(ctx,identity).tasks,task,grant.member))
+          conflict('请绑定同工程协调人与执行者，附加持续研发技能，核对文件和验证器后确认候选授权。')
+        bind = job => ctx.botDelegation.boardRuns.bind(job, {
+          ...grant, project, key: sha256(JSON.stringify([identity,group,task.id,pilot[4]])),
+          used: repairCount(task,pilot[4]),
+          current: async () => {
+            if (identity !== team.memoryIdentity()) return false
+            const board = load(ctx,identity)
+            if (group && !board.rules.some(r=>r.team===group && r.channel===channel && r.sync && r.since === rule?.since && r.projects.includes(project))) return false
+            const live = group ? await team.board(group) : undefined
+            const tasks = live?.tasks ?? visibleBoard(local,board)
+            const t = tasks.find(w => w.id === taskId)
+            if (!t || t.hidden || t.blocked || t.creator !== (live?.actor ?? 'local') || t.channel !== channel ||
+                !t.projects.includes(repo) || t.executor !== actor || t.scope?.version !== task.scope?.version ||
+                t.scope?.spec !== task.scope?.spec || !t.scope?.clauses.includes(pilot[4]) ||
+                reviewConflict(tasks,t,grant.member) || (live && !live.members.some(m=>m.id === live.actor && m.roles.includes('manage')))) return false
+            return t.stage === '待开始' && t.revision === task.revision ||
+              t.stage === '进行中' && t.attempts.at(-1)?.job === job && t.attempts.at(-1)?.status === 'running'
+          },
+        })
+      }
+      if (repair) {
+        const refs = req.body.composerReferences
+        if (!Array.isArray(refs) || refs.length !== 1 || refs[0]?.kind !== 'skill' || refs[0].name !== 'yss-spec-autopilot' ||
+            typeof req.body.draftVersion !== 'number' || req.body.grantId ||
+            (req.body.turnPolicy && req.body.turnPolicy.action !== 'edit'))
+          conflict('请核实本轮权限并仅附加当前可用的 yss-spec-autopilot 技能。')
+      }
       if (
         !task ||
-        task.remoteOrigin ||
+        task.remoteOrigin || task.canDispatch === false || reviewConflict(snapshot?.tasks ?? load(ctx,identity).tasks,task,actor) ||
         task.creator !== (snapshot?.actor ?? 'local') ||
         !channels(ctx, load(ctx, identity), allowed).some((c) => c.id === channel && c.conversation === conversation) ||
         task.channel !== channel ||
@@ -559,17 +663,16 @@ function registerBoardOrigin(ctx: Context) {
         task.blocked ||
         !task.projects.includes(repo) ||
         (task.responsibility === '独立审查' && !cap.skills.includes('code-review')) ||
-        prompt !== boardPrompt(group, task) ||
+        (!pilot && prompt !== (repair ? repairPrompt(group, task, repair[4]) : boardPrompt(group, task))) ||
         (req.body.channelProject && req.body.channelProject !== project) ||
-        req.body.composerReferences?.length ||
+        (!repair && !pilot && req.body.composerReferences?.length) ||
         req.body.images?.length ||
         (group &&
           !load(ctx, identity).rules.some(
             (r) => r.sync && r.channel === channel && r.team === group && r.projects.includes(project),
           )) ||
-        req.body.approveChannelWrites?.length ||
-        req.body.recipientIds?.length !== 1 ||
-        req.body.recipientIds[0] !== actor ||
+        (!pilot && (req.body.approveChannelWrites?.length ||
+          req.body.recipientIds?.length !== 1 || req.body.recipientIds[0] !== actor)) ||
         load(ctx, identity).origins?.some(
           (o) => o.team === group && o.task === taskId && !task.attempts.some((a) => a.job === o.job),
         ) ||
@@ -583,7 +686,8 @@ function registerBoardOrigin(ctx: Context) {
       inaccessible()
     }
     return {
-      preview: !!tag,
+      preview: !!tag && !repair && !pilot,
+      repair: !!repair,
       release: () => reservations.delete(reservation),
       record: (job: string) => {
         try {
@@ -626,6 +730,7 @@ function registerBoardOrigin(ctx: Context) {
             applyBoard(local, board, { key: sha256(job), task: taskId, revision: task.revision, action: { kind: 'attempt', attempt } })
           }
           save(ctx, board)
+          bind?.(job)
           tick()
         } catch {
           console.warn('原轮次已受理，看板关联待核实。')

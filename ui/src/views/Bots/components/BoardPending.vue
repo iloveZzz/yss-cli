@@ -5,7 +5,7 @@ import { boardQuestionKey } from '../hooks/boardQuestion'
 import { Button } from '@/components/ui/button'
 import type { BoardAction, BoardSnapshot, Work } from '@/services/acceptance-board'
 import type { BotRound } from '@/services/workbench-bots'
-import { BoardReply, BoardStatus, actionable, assigned, canManage, decisionKey, draftKey, receipt, sourceLabel } from '@/features/acceptance-board'
+import { BoardReply, BoardStatus, actionable, assigned, canManage, executionIssue, hasPendingRequest, decisionKey, draftKey, receipt, sourceLabel } from '@/features/acceptance-board'
 
 const props = defineProps<{
   task: Work; board: BoardSnapshot; round?: BotRound; busy: boolean; archived: boolean
@@ -48,13 +48,18 @@ const approval = computed(() => {
 })
 const nextAction = computed(() => {
   const t = props.task
-  if (props.archived || t.blocked || t.unsynced || t.stage === '已结束' || pending.value.length ||
-      !canManage(t, props.board) || t.owner !== props.board.actor ||
-      t.decisions.some(d => !d.receivedAt && !d.invalid)) return undefined
-  if (!t.personal && ['failed', 'interrupted', 'recoveryRequired', 'verifiedExit'].includes(t.attempts.at(-1)?.status ?? ''))
-    return { label: t.attempts.at(-1)?.status === 'verifiedExit' ? '安排接手' : '核实执行情况', target: 'handoff' }
-  if (t.stage === '待确认' && !t.needsAcceptance) return { label: '审阅成果', target: 'delivery' }
-  if (t.stage === '待开始' && !t.personal) return { label: '配置与派发', target: 'handoff' }
+  if (props.archived || t.blocked || t.hidden || t.stage === '已结束' ||
+      !canManage(t, props.board) || t.owner !== props.board.actor) return undefined
+  if (!t.personal && executionIssue(t)) return { label: '核实执行情况', target: 'handoff' }
+  if (hasPendingRequest(t)) return undefined
+  if (!t.personal && t.stage === '待确认' && t.attempts.at(-1)?.status === 'verifiedExit')
+    return { label: '安排接手', target: 'handoff' }
+  if (t.stage === '待确认') return { label: t.needsAcceptance ? '核对签收' : '审阅成果', target: 'delivery' }
+  if (t.stage === '待开始' && !t.personal) {
+    if (t.executor === 'human') return { label: '人工处理', target: 'delivery' }
+    const unavailable = t.executor && (t.remoteOrigin || t.creator !== props.board.actor || t.canDispatch === false)
+    return { label: unavailable ? '核实交接' : '配置与派发', target: 'handoff' }
+  }
   return undefined
 })
 const title = useTemplateRef('title')

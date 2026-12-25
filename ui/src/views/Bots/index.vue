@@ -167,7 +167,24 @@ const BotCanvasPane = defineAsyncComponent(loadBotCanvasPane)
 const BotDiagramViewerPane = defineAsyncComponent(loadBotDiagramViewerPane)
 const BotEmbeddedBrowserPane = defineAsyncComponent(() => import('./components/BotEmbeddedBrowserPane.vue'))
 
+import { changeContext } from '@/services/memory-context'
+import type { ContextMode } from '@/services/workbench-bots'
+const MemoryCenter = defineAsyncComponent(() => import('./components/MemoryCenter.vue'))
 const route = useRoute()
+const memoryPage = computed(() => route.name === 'memory-context')
+async function switchContext(mode: ContextMode | 'exit' | 'fresh', discard: boolean) {
+  const topic = conv.value, record = editor.value
+  if (!topic || !record || state.sessionBlocked(topic.id) || topic.id !== selected.value || channelOwner.value ||
+      dshWorkbenchView.value || dshReadOnlyView.value) throw new Error('请先核实当前单聊和任务回执。')
+  if (!await state.saveDraft(topic.id) || record !== editor.value || record.saved !== record.changes)
+    throw new Error('请先核对草稿，原模式未变。')
+  const {selectedId} = await changeContext(topic.id, topic.version, record.version, mode, discard)
+  if (mode === 'exit') state.discardTemporaryDraft(topic.id)
+  await state.refreshCatalog()
+  if (selected.value !== topic.id) return
+  if (selectedId !== topic.id) await router.replace({path:'/memory-context',query:{conversation:selectedId,tab:'上下文',origin:route.query.origin || topic.id}})
+  await state.open(selectedId)
+}
 const router = useRouter()
 interface ReadingPosition {
   scroll: number
@@ -2428,13 +2445,25 @@ async function prepareContinuationDraft(job: BotRound, prompt: string, expectedD
   const task = original ? prompt : guidance + '\n' + prompt
   const merge = () => editor.value?.text.trim() ? editor.value.text + '\n\n' + task : task
   const tooLong = () => { errors[id] = '合并后的续办草稿超过长度限制，请先缩短底部草稿。'; return false }
-  if (merge().length > 32000) return tooLong()
+  const exceedsLimit = (value: string) => value.length > 32_000 || new TextEncoder().encode(value).byteLength > MAX_DRAFT_BYTES
+  if (exceedsLimit(merge())) return tooLong()
   if (conv.value.grant && !await state.changeConversation({ action: 'revokeEdit' })) return false
   if (conv.value?.id !== id || conv.value.archived || conv.value.grant || !editor.value) return false
   const text = merge()
-  if (text.length > 32000) return tooLong()
+  if (exceedsLimit(text)) return tooLong()
+  const refs = [...editor.value.composerReferences ?? []]
+  if (!channelOwner.value && !['completed', 'succeeded'].includes(job.status)) {
+    for (const item of job.bot.composerReferences ?? []) {
+      if (item.kind !== 'ignore_memory' || refs.some(r => r.kind === item.kind && r.id === item.id)) continue
+      refs.push({ kind: item.kind, id: item.id, name: item.name, revision: item.revision })
+    }
+    if (refs.length > 20) {
+      errors[id] = '原轮忽略项与当前引用合计超过 20 项，请先整理草稿后再重试。'
+      return false
+    }
+  }
   state.changeTaskDetails({
-    text,
+    text, composerReferences: refs,
     reference: original ? { kind: 'user', roundId: original } : { kind: 'conclusion', roundId: job.id },
     expectedDelivery: editor.value.text.trim() ? undefined : expectedDelivery,
   })
@@ -2749,17 +2778,20 @@ const contextSession = computed(() => view.value?.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
 const referenceConversationId = computed(() => {
   const current = conv.value
-  if (!current || current.archived || current.delegationIsolated || channelOwner.value || dshWorkbenchView.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  if (!current || current.contextMode === 'temporary' || current.archived || current.delegationIsolated || channelOwner.value || dshWorkbenchView.value || dshReadOnlyView.value || isInvalidatedSession.value) return
   return current.id
 })
 const usableMemories = computed(() => {
   const options = effectiveConfiguration.value?.options
   const project = conv.value?.checkout?.projectId
   if (!referenceConversationId.value || !options?.memoryEnabled) return []
-  return options.memories.filter(row => activeMemory(row) && (row.scope === 'assistant'
+  return options.memories.filter(row => activeMemory(row) && (conv.value?.contextMode !== 'lean' || row.pinned !== false) && (row.scope === 'assistant'
     ? !project || (row.category !== 'decision' && row.category !== 'fact')
     : row.scope === 'project' && row.projectId === project))
 })
+const staleExclusion = computed(() => !!referenceConversationId.value && !!effectiveConfiguration.value?.options &&
+  editor.value?.composerReferences?.some(ref => ref.kind === 'ignore_memory' &&
+    !usableMemories.value.some(m => m.id === ref.id && (m.revision ?? 1) === ref.revision)))
 function ignored(id: string) {
   return !!editor.value?.composerReferences?.some(item => item.kind === 'ignore_memory' && item.id === id)
 }
@@ -2801,14 +2833,14 @@ const inputOptionsOpen = shallowRef(false)
 watch(selected, () => { handoffOpen.value = inputOptionsOpen.value = false })
 const handoffFactsOnly = shallowRef(false)
 function handleGenerateHandoff(factsOnly = false) {
-  if (!conv.value || isInvalidatedSession.value || dshReadOnlyView.value) return
+  if (!conv.value || conv.value.contextMode === 'temporary' || isInvalidatedSession.value || dshReadOnlyView.value) return
   if ((active.value || hasReceipt.value) && !handoffBusy.value && !view.value?.handoffDraft) return
   handoffFactsOnly.value = factsOnly === true
   handoffOpen.value = true
 }
 
 async function handleLearnDistill() {
-  if (!conv.value || distillBusy.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
+  if (!conv.value || conv.value.contextMode === 'temporary' || distillBusy.value || active.value || isInvalidatedSession.value || dshReadOnlyView.value) return
   inputOptionsOpen.value = false
   await startDistill()
 }
@@ -2968,6 +3000,10 @@ const supplementation = reactive(useTurnSupplement(
 ))
 
 async function send() {
+  if (staleExclusion.value) {
+    errors[selected.value] = '原忽略项已变化，请在记忆与上下文核对新版或移除。草稿已保留。'
+    return
+  }
   if (supplementation.busy || supplementation.blocksSend) return
   const linked = linkedQuestion.value
   if (linked && !supplementation.control) {
@@ -3767,7 +3803,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </div>
   </DefineSettingsBody>
 
-  <Teleport v-if="topbarReady" to="#workbench-topbar-left-extra">
+  <Teleport v-if="topbarReady && !memoryPage" to="#workbench-topbar-left-extra">
     <Button
       id="bot-open-navigation"
       :data-active="(wideNav ? !navCollapsed : navOpen) || undefined"
@@ -3806,7 +3842,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </template>
   </Teleport>
 
-  <Teleport v-if="topbarReady" to="#workbench-topbar-center">
+  <Teleport v-if="topbarReady && !memoryPage" to="#workbench-topbar-center">
     <div class="bot-topbar-center-wrap">
       <BotTopicTabs
         v-if="catalog && !isOverview && !setupGuideOpen && (selectedOwner.assistant || selectedOwner.channel)"
@@ -3840,7 +3876,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </div>
   </Teleport>
 
-  <Teleport v-if="topbarReady" to="#workbench-topbar-right">
+  <Teleport v-if="topbarReady && !memoryPage" to="#workbench-topbar-right">
     <div v-if="catalog || creationReceipt" class="bot-topbar-right-wrap" :inert="!!switchingTo">
       <BotReadingSettings v-if="view && !isOverview" />
       <ProjectOpenMenu
@@ -3861,6 +3897,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
         @open-settings="openBasicModelSettings"
       />
       <div class="bot-topbar-status" aria-label="状态与提醒" role="group">
+        <RouterLink v-if="conv && !channelOwner && !conv.delegationIsolated && !dshWorkbenchView && !dshReadOnlyView" class="text-xs whitespace-nowrap topbar-no-drag"
+          :to="{path:'/memory-context',query:{conversation:conv.id,tab:'上下文'}}">下一轮 · {{ conv.contextMode === 'lean' ? '精简' : conv.contextMode === 'temporary' ? '临时' : '自动' }}</RouterLink>
         <BotContextStatus
           v-if="view && !isOverview"
           :key="view.conversation.id"
@@ -4011,7 +4049,23 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </div>
   </Teleport>
 
-  <div ref="workspaceRoot" :data-reading="reading" class="pi-workspace bot-workbench" :data-history="showDesktopNav"
+  <template v-if="memoryPage">
+    <Teleport v-if="topbarReady" to="#workbench-topbar-center"><strong class="text-xs">记忆与上下文</strong></Teleport>
+    <p v-if="dshReadOnlyView || dshWorkbenchView" class="p-6">请在本机工作台查看记忆与上下文。</p>
+    <MemoryCenter v-else-if="catalog" :catalog="catalog" :view="view" :draft="editor"
+      :can-send="canSend && canChange && hasTask && !hasPendingUploads && !hasFailedUploads && !editor?.reviewDraft &&
+        !needsProject && !needsExplicitModel && !imageDispatchBlock && !!recipient && !!availability?.available && !receiving"
+      :blocked="!!active || hasReceipt || !!optimisticRound || operation || !!switchingTo"
+      :message="errors[selected] || conversationReadError" :switch-mode="switchContext" :distilling="distillBusy"
+      :distill-message="distillError || distillNotice" @refresh="refreshConfiguration" @draft="state.changeDraft"
+      @references="state.changeTaskDetails({composerReferences:$event})" @handoff="handleGenerateHandoff" @send="send" @distill="handleLearnDistill" />
+    <p v-else role="status" class="p-6">{{ catalogError || '正在读取助手…' }}</p>
+    <BotHandoffPanel v-if="handoffOpen && view && conv && !dshReadOnlyView && !channelOwner" :key="conv.id"
+      v-model:open="handoffOpen" :facts-only="handoffFactsOnly" :view="view" :target-id="recipient?.id"
+      :limited="!!runtime && !isExecutableAgentHost(runtime.host)" :active="!!active || hasReceipt" :save-draft="state.saveDraft"
+      @busy="handoffBusy=$event" @updated="state.updateHandoff" @opened-new-conversation="handleHandoffOpened" />
+  </template>
+  <div v-else ref="workspaceRoot"  :data-reading="reading" class="pi-workspace bot-workbench" :data-history="showDesktopNav"
     :data-settings="showSettingsPane" :data-dragging="splitterDragging || undefined" :data-resetting="resettingWidth || undefined">
     <SplitterGroup class="bot-splitter-group" direction="horizontal" :keyboard-resize-by="1">
       <template v-if="navMounted && catalog && wideNav">
@@ -4373,7 +4427,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :allow-removal="canCleanChat && !operation && job.status !== 'recoveryRequired' && !job.bot.gitPending && !job.bot.gitPushPending" @remove-round="chatHistory?.remove($event)"
                   :needs-review="!dshReadOnlyView && unreviewedRounds.has(job.id)" @reviewed="reviewInterruptedRound(job.id)"
                   :source-message="sourceMessage?.roundId === job.id ? sourceMessage : undefined"
-                  :can-branch="!channelOwner && !dshReadOnlyView && !isInvalidatedSession"
+                  :can-branch="conv.contextMode !== 'temporary' && !channelOwner && !dshReadOnlyView && !isInvalidatedSession"
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
                   :stalled="isStalled"
@@ -4721,7 +4775,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               <Button v-else-if="channelOwner" size="sm" variant="ghost" type="button" @click="showChannelSettings">查看成员配置</Button>
               <template v-else>
                 <Button size="sm" variant="outline" type="button" :disabled="operation || Boolean(active)" @click="openFreshConversationForOwner">新建视觉话题</Button>
-                <Button v-if="view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="(!!active || hasReceipt) && !handoffBusy && !view.handoffDraft" @click="handleGenerateHandoff()">整理交接</Button>
+                <Button v-if="conv.contextMode !== 'temporary' && view.rounds.length > 0" size="sm" variant="ghost" type="button" :disabled="(!!active || hasReceipt) && !handoffBusy && !view.handoffDraft" @click="handleGenerateHandoff()">整理交接</Button>
               </template>
               <Button size="sm" variant="ghost" type="button" @click="clearAllDraftImages">移除全部图片</Button>
             </div>
@@ -4863,9 +4917,13 @@ const pageActionsInToolbar = useDshPageActions(() => {
               @retry-pending="handleRetryPendingImage"
             />
             </div>
+            <RouterLink v-if="editor?.composerReferences?.some(r => r.kind === 'ignore_memory') && !optimisticRound"
+              class="px-2 text-xs text-muted-foreground underline" :to="{path:'/memory-context',query:{conversation:conv.id,tab:'上下文'}}">
+              {{ staleExclusion ? '原忽略项已变化，请核对新版或移除后再发送。' : '本轮有忽略项，将重建上下文并跳过自动历史恢复与简报。核对或移除' }}
+            </RouterLink>
             <BotComposerInput :key="draftKey" :action-label="linkedQuestion && !supplementation.control ? '补充原消息' : supplementation.running ? supplementation.label : undefined" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
               :conversation-id="referenceConversationId" :project-id="conv.checkout?.projectId" :memories="usableMemories"
-              :assistants="composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
+              :assistants="conv.contextMode === 'temporary' ? [] : composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="configurationPending" :skills-error="configurationError"
               :disabled="receiving || !!conv.archived || !!(channelOwner && (hasReceipt || channelRoster.summaryOnly)) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
               :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : supplementation.running ? (supplementation.queue ? '排队，等待确认发送…' : '补充给 ' + active?.bot.assistantName + '…') : channelOwner ? '发送消息，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
@@ -4915,9 +4973,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
                       </template>
                       <dt>选择技能</dt><dd class="text-right"><kbd>$</kbd></dd>
                     </dl>
-                    <Button v-if="!dshReadOnlyView && view.rounds.length && !isInvalidatedSession" size="sm" type="button" variant="ghost"
+                    <Button v-if="conv.contextMode !== 'temporary' && !dshReadOnlyView && view.rounds.length && !isInvalidatedSession" size="sm" type="button" variant="ghost"
                       class="mt-2 w-full justify-between" :disabled="distillBusy || Boolean(active)" @click="handleLearnDistill">
-                      <Sparkles aria-hidden="true" />提炼记忆<kbd>/learn</kbd>
+                      <Sparkles aria-hidden="true" />提炼记忆 · 调用模型<kbd>/learn</kbd>
                     </Button>
                   </PopoverContent>
                 </Popover>
@@ -4972,7 +5030,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   @click="send"><ArrowUp :size="16" /></Button>
                 <Button v-else size="icon" type="button" class="bot-send-btn" :aria-label="linkedChoices.length ? '准备写入' : needsExplicitModel ? '请先选择模型' : (imageDispatchBlock ? '当前不可发送图片' : '发送任务')"
                   :title="linkedChoices.length ? '准备写入' : needsExplicitModel ? '此宿主不默认选择模型，请点击下方选择模型后再发送' : (imageDispatchBlock?.message || '发送任务')"
-                  :disabled="supplementation.blocksSend || supplementation.busy || !canSend || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability)))" @click="send"><ArrowUp :size="16" /></Button>
+                  :disabled="staleExclusion || supplementation.blocksSend || supplementation.busy || !canSend || hasReceipt || isInvalidatedSession || hasPendingUploads || hasFailedUploads || !hasTask || editor?.reviewDraft || !canChange || (needsProject || needsExplicitModel || Boolean(imageDispatchBlock) || !recipient || (!availability?.available && !(channelOwner && !availability)))" @click="send"><ArrowUp :size="16" /></Button>
               </div>
             </InputGroupAddon>
           </InputGroup>

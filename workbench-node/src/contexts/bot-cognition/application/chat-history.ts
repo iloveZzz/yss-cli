@@ -142,3 +142,32 @@ export function removeAttention(directory: BotDirectoryRepository, ledger: Pick<
   }
   return { itemId, state: 'attentionRemoved' as const }
 }
+
+export function conversationList(directory: BotDirectoryRepository) {
+  return directory.list('botConversation')
+    .filter(conv => conv.delegationIsolated !== true)
+    .map(({ id, ownerId, title, archived, pinned, pinnedAt, branchSource, createdAt, version, contextMode, checkout, temporaryOrigin, temporaryClosed }) => {
+      const isArchived = archived === true
+      const isPinned = !isArchived && pinned === true
+      return {
+        id,
+        ownerId, contextMode, temporaryOrigin, temporaryClosed, projectId: row(checkout).projectId ?? null,
+        title,
+        archived: isArchived,
+        pinned: isPinned,
+        pinnedAt: isPinned && typeof pinnedAt === 'string' ? pinnedAt : null,
+        isBranch: Boolean(branchSource && typeof branchSource === 'object'),
+        createdAt,
+        version: typeof version === 'number' ? version : 0,
+      }
+    })
+    .sort((a, b) => {
+      const pinDiff = Number(b.pinned) - Number(a.pinned)
+      if (pinDiff !== 0) return pinDiff
+      if (a.pinned && b.pinned) {
+        const pinnedAtDiff = String(b.pinnedAt ?? '').localeCompare(String(a.pinnedAt ?? ''))
+        if (pinnedAtDiff !== 0) return pinnedAtDiff
+      }
+      return String(b.createdAt).localeCompare(String(a.createdAt))
+    })
+}

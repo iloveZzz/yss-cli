@@ -1,5 +1,5 @@
 import { hydrateLatestContexts } from './rounds/task-context/snapshot.js'
-import { attentionItems, chatHistoryState, chatView, hiddenChatRounds, needsResultReview, removeAttention, shouldNotify } from './chat-history.js'
+import { conversationList, attentionItems, chatHistoryState, chatView, hiddenChatRounds, needsResultReview, removeAttention, shouldNotify } from './chat-history.js'
 import { channelRequests, type IntakeContext } from './rounds/channel-continuation.js'
 import { changeIntake, intakeList } from './rounds/channel-intake.js'
 import { checkChannelReceipt } from './rounds/channel-receipts.js'
@@ -86,32 +86,7 @@ export class LocalBots {
   }
 
   catalog(includeReplies = false) {
-    const conversations = this.directoryRepo.list('botConversation')
-      .filter(conv => conv.delegationIsolated !== true)
-      .map(({ id, ownerId, title, archived, pinned, pinnedAt, branchSource, createdAt, version }) => {
-        const isArchived = archived === true
-        const isPinned = !isArchived && pinned === true
-        return {
-          id,
-          ownerId,
-          title,
-          archived: isArchived,
-          pinned: isPinned,
-          pinnedAt: isPinned && typeof pinnedAt === 'string' ? pinnedAt : null,
-          isBranch: Boolean(branchSource && typeof branchSource === 'object'),
-          createdAt,
-          version: typeof version === 'number' ? version : 0,
-        }
-      })
-      .sort((a, b) => {
-        const pinDiff = Number(b.pinned) - Number(a.pinned)
-        if (pinDiff !== 0) return pinDiff
-        if (a.pinned && b.pinned) {
-          const pinnedAtDiff = String(b.pinnedAt ?? '').localeCompare(String(a.pinnedAt ?? ''))
-          if (pinnedAtDiff !== 0) return pinnedAtDiff
-        }
-        return String(b.createdAt).localeCompare(String(a.createdAt))
-      })
+    const conversations = conversationList(this.directoryRepo)
     const publicCatalog = this.records()
     // Source pins and resource manifests are available only in the scoped settings endpoint.
     publicCatalog.channels = publicCatalog.channels.map(channel => {
@@ -498,6 +473,9 @@ export class LocalBots {
       throw new WorkbenchError('INVALID_INPUT', '任务草稿过长或格式无效。')
     const view = this.conversation(fields.id)
     const conversation = view.conversation
+    if (conversation.contextMode === 'temporary' && (conversation.temporaryClosed ||
+        fields.composerReferences?.some(ref => ref.kind !== 'skill')))
+      throw new WorkbenchError('FORBIDDEN', '临时话题不可跨话题引用，已退出的记录只读。', 403)
     if (conversation.archived) throw new WorkbenchError('CONFLICT', '归档会话仅供查看。', 409)
     // FR-02.3: Block saving pre-invalidation round reference (including FR-13 prepared continuation) on Category B invalidated sessions!
     const sessRow = this.directoryRepo.find(BOT_SESSION_KIND, fields.id) as StoredConversationSession | null

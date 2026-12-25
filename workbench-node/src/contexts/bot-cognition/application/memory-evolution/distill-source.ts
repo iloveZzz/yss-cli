@@ -45,6 +45,7 @@ export function collectDistillSource(
     const conv = deps.directoryRepo.find('botConversation', id)
     if (!conv) throw new WorkbenchError('NOT_FOUND', '目标会话不存在。', 404)
     requireDocument(conv)
+    if (conv.contextMode === 'temporary') throw new WorkbenchError('FORBIDDEN', '临时话题不能用于记忆提炼。', 403)
     if (deps.contextSync.isConversationInvalidated(id))
       throw new WorkbenchError('CONFLICT', '话题已失效，不能再从中提炼记忆。', 409)
     if (deps.getCallbacks().isConversationBusy?.(id))
@@ -59,7 +60,7 @@ export function collectDistillSource(
     const pid = (conv.checkout as ModelRow | null)?.projectId
     const projectId = pid != null || channel ? requireProject(deps, pid, actor) : null
     if (!projectId && actor?.allowedProjectIds) throw new WorkbenchError('FORBIDDEN', '当前账号不可提炼未绑定工程的话题。', 403)
-    const allowPersonal = options?.memoryEnabled === true
+    const allowPersonal = options?.memoryCandidatesEnabled === true
     const allowProjectFact = !!projectId && actor?.hasProjectReportPermission !== false
     if (!allowPersonal && !allowProjectFact) {
       if (projectId) throw new WorkbenchError('FORBIDDEN', '当前账号缺少工程报告权限，无法提炼项目事实。', 403)
@@ -71,6 +72,7 @@ export function collectDistillSource(
       throw new WorkbenchError('CONFLICT', '会话仍有未结束轮次，请等待本轮结束。', 409)
     const receiver = resolvePreferredZeroToolRuntime(deps.runtimeLookup, { conversationId: id, assistantId })
     const material = conversationMaterial(deps, conv, jobs, projectId, assistantId, receiver)
+    if (!material.references.size) throw new WorkbenchError('CONFLICT', '当前话题没有获准提炼的输入，请先发送合规内容。', 409)
     material.digest = sha256(JSON.stringify([material.digest, options?.revision, options?.memoryEnabled,
       owner.settings, conv.runtime, conv.permission, conv.updatedAt]))
     return { allowPersonal, allowProjectFact, degradedPersonalOnly: !!projectId && !allowProjectFact,

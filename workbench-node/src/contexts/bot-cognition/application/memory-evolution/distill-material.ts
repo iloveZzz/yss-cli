@@ -55,6 +55,9 @@ export function conversationMaterial(
   deps: DistillServiceDeps, conversation: ModelRow, jobs: ModelRow[], projectId: string | null, assistantId: string | null,
   target: PreferredZeroToolRuntime | null = null,
 ): DistillMaterial {
+  // Replies and tool receipts can repeat material from a previously excluded turn.
+  // Only the approved user inputs shown in the solo preview may be distilled.
+  const inputsOnly = assistantId !== null
   const cid = String(conversation.id)
   const rounds = historicalTurns(jobs).filter(job => {
     const bot = row(job.bot)
@@ -86,15 +89,21 @@ export function conversationMaterial(
       omit()
       continue
     }
-    if (matterOf(job) !== matterId ||
+    if ((assistantId && row(job.bot).memoryCandidatesEnabled !== true) || matterOf(job) !== matterId ||
         !['completed', 'succeeded'].includes(String(job.status))) {
       omit()
       continue
     }
-    const reply = latestAnswer(deps.store, job)
+    const reply = inputsOnly ? '' : latestAnswer(deps.store, job)
     answerDigests.push(sha256(reply))
-    const answers = [...(changes.has(id) ? [] : roundAnswers(deps.store, id)), ...(decisions.get(id) ?? [])]
+    const answers = inputsOnly ? [] : [...(changes.has(id) ? [] : roundAnswers(deps.store, id)), ...(decisions.get(id) ?? [])]
     const item = describeTurn(job, number, deps.directoryRepo.find('botEvidence', id), () => reply, answers)
+    if (inputsOnly) {
+      if (!String(row(job.bot).prompt ?? '').trim()) { omit(); continue }
+      item.reply = ''
+      item.receipt = ''
+      item.hasFiles = false
+    }
     if (!cleanMaterial(item)) {
       blocked++
       omit()
@@ -104,7 +113,7 @@ export function conversationMaterial(
       omit()
       continue
     }
-    item.reply = excerpt(item.reply, 4000)
+    if (!inputsOnly) item.reply = excerpt(item.reply, 4000)
     kept.push(item)
   }
   const { transcript, coverage } = packHistory(kept, '', matterId)

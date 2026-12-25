@@ -281,6 +281,7 @@ watch(factsBundle, async bundle => {
 
 <template>
   <section class="min-w-0 space-y-3">
+    <RouterLink v-if="!readOnly && $route.name !== 'memory-context'" class="text-xs underline" :to="{path:'/memory-context',query:{conversation:$route.query.conversation}}">记忆与上下文</RouterLink>
     <p v-if="errorBanner" role="alert" class="text-sm text-destructive">{{ errorBanner }}</p>
     <p v-if="statusBanner" role="status" class="text-sm text-muted-foreground">{{ statusBanner }}</p>
     <Button v-if="!readOnly" size="sm" variant="outline" @click="maintenance = !maintenance">{{ maintenance ? '返回知识与记忆' : '记忆维护' }}</Button>

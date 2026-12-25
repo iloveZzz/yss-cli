@@ -1,4 +1,4 @@
-import { assigned } from '@/features/acceptance-board'
+import { actionable, assigned, executionIssue, hasPendingRequest } from '@/features/acceptance-board'
 import { observationResult } from '@/services/acceptance-board'
 import type { Work, Decision, Stage, BoardSnapshot, Proof } from '@/services/acceptance-board'
 import type { Clause, Evidence, Reader } from '@/services/spec-reader'
@@ -45,22 +45,42 @@ export function inbox(board: BoardSnapshot) {
       continue
     }
     for (const d of t.decisions)
-      if (assigned(d, board))
+      if (d.answer ? assigned(d, board) : actionable(t, d, board))
         out.push({ task: t, label: d.question, kind: d.review ? '业务验收' : '答复', done: !!d.answer, request: d })
-    if (t.owner !== board.actor || t.decisions.some((d) => !d.invalid && !d.receivedAt)) continue
-    if (t.stage === '待开始' || t.stage === '待确认' || t.blocked) {
+    const pending = hasPendingRequest(t)
+    const actualOwner = t.owner === board.actor
+    const manager = board.members.some((m) => m.id === board.actor && m.roles.includes('manage'))
+    const dispatch = t.stage === '待开始' && !!t.executor && t.executor !== 'human' && !t.blocked
+    if (dispatch && !pending && !t.unsynced && !t.hidden && manager) {
+      if (t.creator === board.actor && !t.remoteOrigin && t.canDispatch !== false)
+        out.push({ task: t, kind: '配置与派发', label: t.next, done: false })
+      else if (
+        actualOwner &&
+        (t.creator === board.actor || !board.members.some((m) => m.id === t.creator && m.roles.includes('manage')))
+      )
+        out.push({ task: t, kind: '核实交接', label: '核实原端、执行者和派发权限', done: false })
+    }
+    if (!actualOwner || !manager || t.unsynced || t.hidden) continue
+    if (
+      !dispatch && t.stage !== '已结束' &&
+      (t.blocked ||
+        (!pending && t.stage === '待开始') ||
+        (t.stage === '待确认' && (!pending || executionIssue(t) || t.unavailableReview)))
+    ) {
       const kind = t.blocked
         ? '范围核实'
         : t.stage === '待开始'
-          ? '配置与派发'
-          : t.next.includes('异常')
+          ? t.executor === 'human'
+            ? '人工处理'
+            : '配置与派发'
+          : executionIssue(t)
             ? '执行异常'
             : t.next.includes('补充')
               ? '补充'
               : '审阅'
       out.push({ task: t, kind, label: t.blocked || t.next, done: false })
     }
-    if (t.stage === '已结束' || (t.stage === '等待中' && t.attempts.some((a) => a.status === 'failed')))
+    if (t.stage === '已结束')
       out.push({ task: t, label: t.next, kind: t.result ?? '执行异常', done: true })
   }
   return out

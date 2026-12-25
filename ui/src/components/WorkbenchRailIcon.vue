@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  BookOpen, Bot, CircleDot, CircleUserRound, FileCheck, Folders, GitBranch, GitPullRequest, ListTodo,
+  BookOpen, Bot, Brain, CircleDot, CircleUserRound, FileCheck, Folders, GitBranch, GitPullRequest, ListTodo,
   MonitorCog, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Terminal,
 } from '@lucide/vue'
 
@@ -14,6 +14,7 @@ const symbols = {
   changes: GitPullRequest,
   issues: CircleDot,
   bot: Bot,
+  memory: Brain,
   settings: Settings,
   profile: CircleUserRound,
   open: PanelLeftOpen,

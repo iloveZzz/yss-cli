@@ -1126,6 +1126,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               :data-tone="trace.contextInjection.coldRebuildReason ? 'warn' : 'normal'"
               @click="openOverviewTab"
             >
+              <RouterLink v-if="isFullView && !trace.viewerAccess?.restricted" class="underline" :to="{ path: '/memory-context', query: { conversation: conversationId, at: jobId, tab: '上下文' } }">查看本轮上下文</RouterLink>
               <span v-if="trace.contextInjection.automaticContext">工作台自动整理 · 原话题接续</span>
               <span v-else>{{ trace.contextInjection.sessionResumed ? '原生续接' : '冷启动基线' }}</span>
               <strong v-if="trace.contextInjection.coldRebuildReason">· {{ trace.contextInjection.coldRebuildReason }}</strong>

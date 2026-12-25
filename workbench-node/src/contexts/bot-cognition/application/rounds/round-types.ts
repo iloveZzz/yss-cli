@@ -194,6 +194,8 @@ export interface ExecuteRoundParams {
   boundProjectId: string | null
   isChannel: boolean
   isFirstRunShaping?: boolean
+  contextMode?: import('./memory-selection.js').ContextMode
+  candidateEpoch?: number
   ignoredMemoryIds?: string[]
   transientContext?: boolean
   rawPrompt: string
@@ -295,7 +297,7 @@ export interface RoundRuntimeContext {
 }
 
 export function selectionKey(items: readonly ModelRow[]): string {
-  return JSON.stringify(items.map(item => [item.kind, item.id, item.kind === 'skill' || item.kind === 'history' ? item.fingerprint : null, item.kind === 'history' ? item.query : null]))
+  return JSON.stringify(items.map(item => [item.kind, item.id, item.kind === 'skill' || item.kind === 'history' ? item.fingerprint : null, item.kind === 'history' ? item.query : item.kind === 'ignore_memory' ? item.revision : null]))
 }
 
 export function resolveSelectedSkill(
@@ -313,7 +315,7 @@ export function resolveSelectedSkill(
     )
   }
   const skill = skills.find(
-    row => row.id === reference.id && row.fingerprint === reference.fingerprint && row.selectable,
+    row => row.id === reference.id && row.name === reference.name && row.fingerprint === reference.fingerprint && row.selectable,
   )
   if (!skill) {
     throw new WorkbenchError('CONFLICT', `技能「${reference.name}」的版本或可用范围已变化，请从草稿移除并重新选择。`, 409)

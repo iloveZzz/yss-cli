@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { FolderTree, Inbox, ListChecks } from '@lucide/vue'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -8,7 +8,6 @@ import AcceptanceBoard from './components/AcceptanceBoard.vue'
 
 const route = useRoute()
 const router = useRouter()
-const totals = ref<number[]>([])
 const tabs = [
   { value: 'team', label: '团队任务', icon: FolderTree },
   { value: 'scope', label: '需求进展', icon: ListChecks },
@@ -25,12 +24,12 @@ function selectView(value: string | number) {
 
 <template>
   <section v-if="!expired" class="task-page">
-    <AcceptanceBoard active :view="view" @counts="totals = $event">
-      <Tabs :model-value="view" activation-mode="manual" @update:model-value="selectView">
+    <AcceptanceBoard active :view="view" v-slot="{ totals, placeholder }">
+      <Tabs class="task-nav" :model-value="view" activation-mode="manual" @update:model-value="selectView">
         <TabsList class="task-tabs" aria-label="任务视图" moving-indicator>
-          <TabsTrigger v-for="(tab, i) in tabs" :key="tab.value" :value="tab.value">
+          <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
             <component :is="tab.icon" />{{ tab.label }}
-            <span v-if="(view === tab.value || tab.value === 'inbox') && totals[i] != null" class="total">{{ totals[i] }}</span>
+            <span class="total">{{ totals?.[tab.value] ?? placeholder }}</span>
           </TabsTrigger>
         </TabsList>
       </Tabs>
@@ -40,13 +39,24 @@ function selectView(value: string | number) {
 
 <style scoped>
 .task-page { display:flex; flex:1; flex-direction:column; min-width:0; min-height:min-content; gap:12px; }
+.task-nav { container-type:inline-size; }
 .task-tabs[data-slot] { max-width:100%; overflow:auto; scrollbar-width:none; padding:0; border-radius:0; height:auto; width:100%; gap:20px; justify-content:flex-start; background:none; border-bottom:1px solid var(--yss-colors-border); }
 .task-tabs :deep([data-slot=tabs-trigger]) { flex:none; background:none; box-shadow:none; border:0; border-radius:0; min-height:40px; padding-inline:3px; font-size:14px; }
-.total { padding:1px 5px; border-radius:5px; font-size:11px; color:var(--yss-color-primary-control-active); background:var(--yss-colors-primary-bg); }
+.total { font-variant-numeric:tabular-nums; padding:1px 5px; border-radius:5px; font-size:11px; color:var(--yss-color-primary-control-active); background:var(--yss-colors-primary-bg); }
 @media (width < 720px), (pointer: coarse) {
   .task-tabs :deep([data-slot=tabs-trigger]), .task-page :deep([data-slot=select-trigger]) { min-height:44px; }
 }
 @media (width < 720px) {
   .task-tabs[data-slot] { gap:8px; }
+}
+@container (width < 380px) {
+  .task-tabs[data-slot] { gap:4px; }
+  .task-tabs :deep([data-slot=tabs-trigger]) { gap:3px; font-size:13px; }
+}
+@container (width < 334px) {
+  .task-tabs :deep(svg) { display:none; }
+}
+@container (width < 284px) {
+  .task-tabs :deep([data-slot=tabs-trigger]) { flex:1; flex-direction:column; gap:1px; min-height:50px; }
 }
 </style>

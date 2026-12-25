@@ -27,6 +27,13 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
   const error = ref('')
   const readError = ref('')
   const epoch = ref(0)
+  const draftEpoch = ref(0)
+  // A transport failure hides the board. Restore page drafts only after rechecking access.
+  let draftAccess = ''
+  function accessKey(b: BoardSnapshot) {
+    return JSON.stringify([team(), b.identity, b.actor, b.members, b.projects, b.specs.map(s => [s.id, s.versions]),
+      b.channels.map(c => [c.id, c.team, c.sync, c.projects])])
+  }
   const uncertain = shallowRef<BoardCommand>()
   // Keep unrelated answers through a task refresh. They never leave this board instance.
   const replies = reactive<Record<string, { answer: string; reason: string }>>({})
@@ -60,6 +67,8 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
     reader.value = undefined
     spec.value = ''
     if (!keepRequest) {
+      draftAccess = ''
+      draftEpoch.value++
       uncertain.value = undefined
       for (const key of Object.keys(replies)) delete replies[key]
     }
@@ -72,6 +81,8 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
       uncertain.value = undefined
       error.value = ''
     }
+    const access = accessKey(snapshot)
+    if (draftAccess && draftAccess !== access) draftEpoch.value++
     const before = data.value
     if (
       before &&
@@ -118,6 +129,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
           : '原请求已变化或不可用，请重新核对。'
       }
     }
+    draftAccess = access
     data.value = snapshot
     if (recordOnly) return
     if (!snapshot.specs.some((s) => s.id === spec.value)) spec.value = snapshot.specs[0]?.id ?? ''
@@ -259,6 +271,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
     error,
     readError,
     epoch,
+    draftEpoch,
     refresh,
     run,
     uncertain,

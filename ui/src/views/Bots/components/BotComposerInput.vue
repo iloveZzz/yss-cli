@@ -101,7 +101,7 @@ const candidates = computed<Candidate[]>(() => {
   }
   if (isMention.value && source.value === 'ignore_memory') {
     return (props.memories ?? []).filter(row => !selected.has('ignore_memory:' + row.id)
-      && [row.text, row.topic, ...(row.aliases ?? [])].some(text => text?.toLocaleLowerCase().includes(query)))
+      && [row.title, row.text, row.topic, ...(row.aliases ?? []), ...(row.pathPrefixes ?? [])].some(text => text?.toLocaleLowerCase().includes(query)))
       .map(row => ({
         reference: ignoreReference(row), description: row.text,
         source: row.scope === 'project' ? '工程私用' : '本助手通用',

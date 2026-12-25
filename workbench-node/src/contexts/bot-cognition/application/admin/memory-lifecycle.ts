@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import { WorkbenchError } from '../../../../protocol.js'
-import { safeFields } from '../../domain/memory-policy.js'
+import { isActiveMemory, safeFields } from '../../domain/memory-policy.js'
 import { computeMemoryBudget } from '../../infrastructure/bot-memory-facts.js'
 import { countActiveSavedMemories, MAX_MEMORY_ENTRIES, type optionsChangeSchema, type StoredOptions, validateBotMemoryText } from './admin-types-and-options.js'
 
@@ -28,6 +28,7 @@ export function reviewMemories(options: StoredOptions, change: Review, assertPro
       (change.action === 'confirmMemory' && prev?.state !== 'candidate') ||
       (change.action === 'saveMemory' && prev && prev.state !== 'saved')) conflict('记忆状态已变更，请刷新并重新核对。')
     if (!prev && !/^[A-Za-z0-9-]{1,64}$/.test(id)) conflict('新增记忆标识无效。')
+    if (typeof prev?.projectId === 'string' && prev.projectId) assertProject(prev.projectId)
     if (batch && change.scope === 'archive') {
       retire(prev!, 'archived', now)
       suppressed.push(String(prev!.text))
@@ -43,12 +44,14 @@ export function reviewMemories(options: StoredOptions, change: Review, assertPro
       if (typeof projectId !== 'string' || !projectId) conflict('请指定记忆归属工程。')
       assertProject(projectId)
     } else if (change.projectId) conflict('通用偏好不能同时指定工程。')
-    if (prev?.state === 'saved' && (prev.scope !== scope || prev.projectId !== projectId)) invalidate = true
+    const moved = prev && (prev.scope !== scope || (prev.projectId ?? null) !== projectId)
+    if (prev?.state === 'saved' && moved) invalidate = true
     const targetId = batch ? null : change.supersedes ?? (prev?.state === 'candidate' ? prev.supersedes : null)
     if (prev?.intent && !targetId) conflict('请核对并选择要替代或遗忘的规则。')
     if (targetId) {
       const old = options.memories.find(m => m.id === targetId)
       if (!old || old === prev || old.state !== 'saved' || old.archived || old.locked ||
+        !isActiveMemory(old.pendingReplacement ? { ...old, reviewStatus: 'confirmed' } : old) ||
         old.scope !== scope || old.projectId !== projectId || old.supersededBy) conflict('目标规则已失效、已锁定或作用域不一致。')
       invalidate = true
       suppressed.push(String(old.text))
@@ -69,6 +72,7 @@ export function reviewMemories(options: StoredOptions, change: Review, assertPro
     const row: Memory = {
       ...prev, id, text, scope, projectId, archived: false, legacy: false, state: 'saved',
       category: (!batch && change.category) || prev?.category || 'preference',
+      title: (!batch && change.title) || prev?.title,
       topic: (!batch && change.topic) || prev?.topic || '默认',
       aliases: batch ? prev?.aliases : change.aliases ?? prev?.aliases,
       pathPrefixes: batch ? prev?.pathPrefixes : change.pathPrefixes ?? prev?.pathPrefixes,
@@ -79,11 +83,19 @@ export function reviewMemories(options: StoredOptions, change: Review, assertPro
       sourceRefs: [...Array.isArray(prev?.sourceRefs) ? prev.sourceRefs : [], ref],
       ...(targetId ? { supersedes: targetId } : {}),
     }
-    if (!batch && (change.sensitiveRetraction || prev?.state === 'saved' &&
-        (prev.scope !== scope || prev.projectId !== projectId))) {
+    // Reclassifying a project fact in a separate save must not make it portable.
+    if (prev?.projectOnly || [prev?.category, row.category].some(c => c === 'decision' || c === 'fact')) {
+      if (scope === 'assistant') conflict('工程决定和事实不能设为助手通用。')
+      row.projectOnly = true
+    }
+    if (moved || (!batch && change.sensitiveRetraction)) {
       row.aliases = []
       row.pathPrefixes = []
       row.sourceRefs = [ref]
+      delete row.conversationId
+      delete row.roundId
+      delete row.sourceExcerpt
+      delete row.keywords
       delete row.supersedes
     }
     delete row.intent

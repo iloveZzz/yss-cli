@@ -141,6 +141,8 @@ watch([() => props.assistantId, configurationProject, configurationDirectory, re
 }, { immediate: true })
 
 async function save(change: BotOptionsChange) {
+  if (change.action === 'memoryEnabled' && !change.enabled &&
+      !window.confirm('关闭读取会封闭该助手受影响的旧单聊，恢复读取不会解封。候选、共享事实和工作简报不变。确认关闭？')) return false
   if (props.readOnly || !data.value || busy.value || loading.value) return false
   const id = props.assistantId
   notice.value = ''
@@ -309,7 +311,13 @@ function cancelFolders() {
             <Brain :size="14" class="shrink-0 text-[#3e6ae1]" aria-hidden="true" />
             <Label :for="uid + '-enabled'" class="cursor-pointer font-medium">在后续单聊使用记忆</Label>
           </div>
-          <p v-if="!data.options.memoryEnabled" class="text-xs text-muted-foreground">已暂停读取个人记忆和新增候选，仍可在此维护。历史引用和近况设置不受影响。</p>
+          <p v-if="!data.options.memoryEnabled" class="text-xs text-muted-foreground">读取已关闭，仍可在此维护。候选、历史引用和简报独立生效。</p>
+          <div class="bot-inline-choice">
+            <Checkbox :id="uid + '-candidates'" :model-value="data.options.memoryCandidatesEnabled ?? data.options.memoryEnabled" :disabled="busy || loading"
+              @update:model-value="save({ action: 'memoryCandidatesEnabled', enabled: $event === true })" />
+            <Label :for="uid + '-candidates'">允许生成个人候选</Label>
+          </div>
+          <RouterLink class="text-xs underline" :to="{ path: '/memory-context', query: { conversation: $route.query.conversation, owner: assistantId, tab: '管理' } }">记忆与上下文</RouterLink>
           <div class="bot-inline-choice border-t border-border/50 pt-2">
             <Checkbox :id="uid + '-recent-work'" :model-value="data.options.recentWorkEnabled !== false" :disabled="busy || loading"
               @update:model-value="save({ action: 'recentWorkEnabled', enabled: $event === true })" />

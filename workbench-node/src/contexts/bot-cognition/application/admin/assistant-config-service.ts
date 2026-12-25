@@ -335,6 +335,10 @@ export class AssistantConfigService {
         }
         break
       }
+      case 'memoryCandidatesEnabled':
+        if (options.memoryCandidatesEnabled !== change.enabled) options.candidateEpoch++
+        options.memoryCandidatesEnabled = change.enabled
+        break
       case 'recentWorkEnabled':
         options.recentWorkEnabled = change.enabled
         break
@@ -399,8 +403,8 @@ export class AssistantConfigService {
         target.updatedAt = new Date().toISOString()
         memoryAction = 'archive'
         memorySummary = '归档个人记忆'
-        requireNewChatHint = true
-        personalSyncCategory = 'B'
+        // A removed baseline forces a clean rebuild, without sealing unrelated drafts.
+        personalSyncCategory = 'A'
         personalSyncReason = 'personal_memory_archive'
         memoryMutated = true
         break

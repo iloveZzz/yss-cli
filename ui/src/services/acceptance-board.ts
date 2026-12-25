@@ -1,7 +1,8 @@
 import { apiRequest } from './workbench'
 import type { BoardSnapshot, BoardCommand, BoardChannel, Proof } from '@yss/protocol/acceptance-board'
-export { boardPrompt, observationResult, supersedes } from '@yss/protocol/acceptance-board'
+export { candidatePrompt, attemptFinished, attemptHalted, repairCount, repairPrompt, reviewConflict, branchKey, boardPrompt, observationResult, supersedes } from '@yss/protocol/acceptance-board'
 export type {
+  Signoff,
   BoardAction,
   BoardCommand,
   BoardSnapshot,
@@ -15,6 +16,9 @@ export type {
 export type ChannelSettings = Pick<BoardChannel, 'projects' | 'sync' | 'team' | 'defaultBot'> & { channel: string }
 const path = (team: string) => '/api/acceptance-board' + (team ? '?team=' + encodeURIComponent(team) : '')
 export const readBoard = (team: string, signal?: AbortSignal) => apiRequest<BoardSnapshot>(path(team), { signal })
+export type ChannelProject = { project: string; repo: string }
+export const readChannelProjects = (team: string, channel: string, signal: AbortSignal) =>
+  apiRequest<{ identity: string; mapping?: ChannelProject[] }>(path(team) + '&intake=' + encodeURIComponent(channel), { signal })
 export const changeBoard = (team: string, identity: string, command: BoardCommand) =>
   apiRequest<BoardSnapshot & { task: string }>(path(team), { body: { identity, command } })
 export const setChannel = (team: string, identity: string, settings: ChannelSettings) =>

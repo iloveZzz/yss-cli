@@ -40,6 +40,15 @@ const initial = (mode: string) => ({ mode, q: '', status: '', filter: '', more: 
 const filters = reactive({ team: initial('层级'), scope: initial('列表'), inbox: initial('列表') })
 const f = computed(() => filters[tab.value])
 const onlySelected = ref(false)
+const selectedIds = computed(() => new Set(selected.value))
+function selectClauses(ids: string[], checked: boolean) {
+  const next = new Set(selectedIds.value)
+  for (const id of ids) {
+    if (checked) next.add(id)
+    else next.delete(id)
+  }
+  selected.value = [...next]
+}
 const toolbar = ref<HTMLElement>()
 const scroller = () => toolbar.value?.closest<HTMLElement>('.workbench-scroll')
 watch(
@@ -55,6 +64,9 @@ watch(selected, (items) => {
 const source = ref('')
 const group = ref('按交付任务')
 const fold = reactive(new Set<string>())
+const reviewFold = reactive(new Set<string>())
+const clauseFold = computed(() => onlySelected.value ? reviewFold : fold)
+watch(onlySelected, () => reviewFold.clear())
 function accessKey() {
   const b = props.board
   return JSON.stringify([
@@ -105,7 +117,10 @@ if (restore) {
     { once: true },
   )
 }
-const toggle = (id: string) => (fold.has(id) ? fold.delete(id) : fold.add(id))
+function toggle(id: string, folded = fold) {
+  if (folded.has(id)) folded.delete(id)
+  else folded.add(id)
+}
 const tasks = computed(() =>
   props.board.tasks.filter((t) =>
     source.value === '个人计划'
@@ -117,21 +132,21 @@ const filtered = computed(() =>
   tasks.value.filter(
     (t) =>
       (!props.project || t.projects.includes(props.project)) &&
-      (!f.value.filter || t.owner === f.value.filter) &&
-      match(t, f.value.q.trim(), props.board),
+      (!filters.team.filter || t.owner === filters.team.filter) &&
+      match(t, filters.team.q.trim(), props.board),
   ),
 )
 const acs = computed(() => (props.reader ? progress(props.board.tasks, props.reader) : []))
 const filteredAcs = computed(() =>
   acs.value.filter(({ c }) =>
     onlySelected.value
-      ? selected.value.includes(c.id)
-      : (!f.value.filter || c.frRefs?.includes(f.value.filter)) &&
-        [c.title, c.summary, c.id, ...(c.frRefs ?? [])].join(' ').toLowerCase().includes(f.value.q.trim().toLowerCase()),
+      ? selectedIds.value.has(c.id)
+      : (!filters.scope.filter || c.frRefs?.includes(filters.scope.filter)) &&
+        [c.title, c.summary, c.id, ...(c.frRefs ?? [])].join(' ').toLowerCase().includes(filters.scope.q.trim().toLowerCase()),
   ),
 )
 const related = computed(
-  () => new Set(acs.value.filter((x) => selected.value.includes(x.c.id)).flatMap((x) => x.work.map((t) => t.id))).size,
+  () => new Set(acs.value.filter((x) => selectedIds.value.has(x.c.id)).flatMap((x) => x.work.map((t) => t.id))).size,
 )
 const todos = computed(() => inbox(props.board))
 const filteredTodos = computed(() =>
@@ -151,12 +166,26 @@ const counts = computed(() =>
 )
 const states = computed(() => (tab.value === 'team' ? stages : tab.value === 'scope' ? coverage : ['待处理', '已处理']))
 const icons = [CircleDashed, CircleDot, Clock, FileQuestion, CheckCircle2]
-const accept = (s: string) => !f.value.status || f.value.status === s
+const scopeStatus = computed(() => onlySelected.value ? '' : filters.scope.status)
+const activeStatus = computed(() => tab.value === 'scope' ? scopeStatus.value : f.value.status)
+const accept = (s: string) => !activeStatus.value || activeStatus.value === s
+function filterStatus(status: string) {
+  if (tab.value === 'scope') onlySelected.value = false
+  f.value.status = status
+}
+// Each tab keeps its own filters. Inbox always counts all outstanding actions.
+const visibleTasks = computed(() => filtered.value.filter((t) => !filters.team.status || t.stage === filters.team.status))
+const visibleAcs = computed(() => filteredAcs.value.filter((i) => !scopeStatus.value || i.status === scopeStatus.value))
+const outside = computed(() => selectedIds.value.size - visibleAcs.value.filter(({ c }) => selectedIds.value.has(c.id)).length)
+const totals = computed(() => ({
+  team: visibleTasks.value.length,
+  scope: spec.value && !props.reader ? undefined : visibleAcs.value.length,
+  inbox: todos.value.filter((item) => !item.done).length,
+}))
 const kanban = computed(() => f.value.mode === '看板')
 const taskGroups = computed(() => {
-  const matches = filtered.value.filter((t) => accept(t.stage))
   const tree = f.value.mode === '层级'
-  const result = hierarchy(tasks.value, matches, f.value.q.trim() ? new Set() : fold, tree)
+  const result = hierarchy(tasks.value, visibleTasks.value, f.value.q.trim() ? new Set() : fold, tree)
   const groups = new Map<string, typeof result>()
   for (const item of result) {
     const t = tree ? tasks.value.find((t) => t.id === item.group)! : item.t
@@ -178,8 +207,8 @@ const taskGroups = computed(() => {
 })
 const acGroups = computed(() => {
   const groups = new Map<string, typeof acs.value>()
-  for (const row of filteredAcs.value.filter((i) => accept(i.status))) {
-    const key = kanban.value || removed(row.c) ? row.status : f.value.filter || row.fr || '待核实归属'
+  for (const row of visibleAcs.value) {
+    const key = kanban.value || removed(row.c) ? row.status : (!onlySelected.value && filters.scope.filter) || row.fr || '待核实归属'
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key)!.push(row)
   }
@@ -187,7 +216,11 @@ const acGroups = computed(() => {
     kanban.value
       ? coverage.indexOf(a) - coverage.indexOf(b)
       : Number(y.some((i) => i.status === '有在办')) - Number(x.some((i) => i.status === '有在办')),
-  )
+  ).map(([fr, items]) => {
+    const ids = items.filter(({ c }) => !removed(c)).map(({ c }) => c.id)
+    const checked = ids.filter((id) => selectedIds.value.has(id)).length
+    return { fr, items, ids, checked, linked: items.filter((x) => x.work.length).length }
+  })
 })
 const options = computed(() =>
   tab.value === 'team'
@@ -199,13 +232,37 @@ const options = computed(() =>
       ? [{ value: '', label: '全部需求' }, ...(props.reader?.frs.map((c) => ({ value: c.id, label: c.id + ' ' + c.title })) ?? [])]
       : [{ value: '', label: '全部类型' }, ...choices([...new Set(todos.value.map((i) => i.kind))])],
 )
+function todoTarget(kind: string, done: boolean) {
+  if (done) return
+  if (['配置与派发', '核实交接', '执行异常'].includes(kind)) return 'handoff'
+  if (['人工处理', '审阅'].includes(kind)) return 'delivery'
+}
+function coverageLabel(work: import('@/services/acceptance-board').Work[], clause:string) {
+  const seen = new Set<string>()
+  const passed = new Set<string>()
+  const signed = new Set<string>()
+  for (const t of work) {
+    for (const p of t.proofs) {
+      if (p.version !== t.scope?.version || !p.clauses.includes(clause) || !['联调','复验','实测'].includes(p.kind)) continue
+      seen.add(p.id)
+      if (p.result === 'passed') passed.add(p.id)
+    }
+    for (const d of t.decisions) {
+      if (d.review && d.review.version === t.scope?.version && d.review.clauses.includes(clause) &&
+          d.answer === '确认此分支' && !d.invalid) signed.add(d.id)
+    }
+  }
+  return [seen.size && '实测记录 ' + seen.size + '（通过 ' + passed.size + '）',
+    signed.size && '历史签收 ' + signed.size + ' 项'].filter(Boolean).join(' · ')
+}
 const hint = computed(() => ({ team: '搜任务、编号或技能', scope: '搜需求、验收或编号', inbox: '搜待办、任务或编号' })[tab.value])
 const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.number
 </script>
 <template>
+  <slot :totals="totals" />
   <div ref="toolbar" class="acb-tools" :class="{ more: f.more }">
     <div class="acb-search">
-      <Search /><Input v-model="f.q" :aria-label="hint" :placeholder="hint" @input="onlySelected = false" />
+      <Search /><Input v-model="f.q" :aria-label="hint" :placeholder="hint" @input="tab === 'scope' && (onlySelected = false)" />
     </div>
     <Button class="acb-filter" variant="outline" aria-label="筛选" :aria-expanded="f.more" @click="f.more = !f.more"
       ><SlidersHorizontal
@@ -216,7 +273,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       aria-label="分组"
       :options="choices(['按交付任务', '按规格与需求', '按工程', '按负责人', '按状态'])"
     />
-    <SingleSelect v-model="f.filter" aria-label="筛选范围" :options="options" />
+    <SingleSelect v-model="f.filter" aria-label="筛选范围" @update:model-value="tab === 'scope' && (onlySelected = false)" :options="options" />
     <SingleSelect
       v-if="tab === 'team'"
       v-model="source"
@@ -246,7 +303,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     </div>
   </div>
   <div class="acb-states">
-    <button v-for="(s, i) in ['', ...states]" :key="s" :aria-pressed="f.status === s" @click="f.status = s">
+    <button v-for="(s, i) in ['', ...states]" :key="s" :aria-pressed="activeStatus === s" @click="filterStatus(s)">
       <component
         :is="tab === 'team' ? icons[i - 1] : i === 1 ? CircleDot : i === 2 ? CircleDashed : CheckCircle2"
         v-if="i"
@@ -254,25 +311,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       />
       {{ s || '全部' }} <b>{{ counts.filter((v) => !s || s === v).length }}</b>
     </button>
-    <small>{{ tab === 'scope' ? '仅统计可见团队工作' : tab === 'team' ? '匹配 ' + counts.filter(accept).length + ' 项' : '' }}</small>
-  </div>
-  <div v-if="tab === 'scope' && selected.length" class="acb-selected acb-line">
-    <b>已选 {{ selected.length }} 条</b> ·
-    {{ selected.filter((id) => !filteredAcs.some((i) => i.c.id === id && accept(i.status))).length }} 条在筛选外 · 关联
-    {{ related }} 项
-    <button @click="onlySelected = !onlySelected">{{ onlySelected ? '返回筛选' : '查看已选' }}</button>
-    <button
-      @click="selected = []"
-    >
-      清空</button
-    ><span class="grow" />
-    <Button
-      v-for="mode in ['建个人计划', '准备 Bot 草稿', '交办任务']"
-      :key="mode"
-      :variant="mode === '交办任务' ? 'default' : 'outline'"
-      @click="emit('compose', mode)"
-      >{{ mode }}</Button
-    >
+    <small>{{ tab === 'scope' ? '仅统计可见团队工作' : tab === 'team' ? '匹配 ' + totals.team + ' 项' : '' }}</small>
   </div>
   <div v-if="!counts.filter(accept).length" class="acb-empty">
     <Inbox /><b>{{
@@ -341,22 +380,30 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       <div v-if="!kanban" class="acb-grid acb-ac acb-head">
         <span>需求 / 验收条件</span><span>工作状态</span><span>团队任务</span><span>进展与验收依据</span>
       </div>
-      <section v-for="[fr, items] in acGroups" :key="fr">
-        <button class="acb-group" @click="toggle(fr)">
-          <component :is="fold.has(fr) ? ChevronRight : ChevronDown" /><FileText class="accent" />{{ fr }}
-          {{ reader?.frs.find((c) => c.id === fr)?.title }} <small>{{ items.length }} 条</small
-          ><progress :value="items.filter((x) => x.work.length).length" :max="items.length" />{{
-            items.filter((x) => x.work.length).length
-          }}/{{ items.length }} 已关联
-        </button>
-        <template v-if="!fold.has(fr)">
-          <div v-for="{ c, work, status } in items" :key="c.id" class="acb-grid acb-ac acb-row">
+      <section v-for="{ fr, items, ids, checked, linked } in acGroups" :key="fr">
+        <div class="acb-group acb-scope-group">
+          <Checkbox
+            v-if="!kanban"
+            :aria-label="'全选 ' + fr + ' 当前筛选的验收条款'"
+            :disabled="!ids.length"
+            :model-value="!checked ? false : checked === ids.length ? true : 'indeterminate'"
+            @update:model-value="selectClauses(ids, $event === true)"
+          />
+          <button :aria-expanded="!clauseFold.has(fr)" @click="toggle(fr, clauseFold)">
+            <component :is="clauseFold.has(fr) ? ChevronRight : ChevronDown" /><FileText class="accent" />
+            <span>{{ fr }} {{ reader?.frs.find((c) => c.id === fr)?.title }}</span>
+            <small>{{ items.length }} 条</small>
+            <progress :value="linked" :max="items.length" />{{ linked }}/{{ items.length }} 已关联
+          </button>
+        </div>
+        <template v-if="!clauseFold.has(fr)">
+          <div v-for="{ c, work, status } in items" :key="c.id" class="acb-grid acb-ac acb-row" :class="{ 'is-selected': selectedIds.has(c.id) }">
             <div class="acb-line">
               <Checkbox
                 :aria-label="'选择 ' + c.id"
                 :disabled="!!removed(c)"
-                :model-value="selected.includes(c.id)"
-                @update:model-value="(v) => (selected = v ? [...selected, c.id] : selected.filter((i) => i !== c.id))"
+                :model-value="selectedIds.has(c.id)"
+                @update:model-value="selectClauses([c.id], $event === true)"
               />
               <button :data-clause="c.id" @click="emit('clause', c.id)">
                 <small>{{ c.id }}</small>　{{ c.title }}
@@ -368,7 +415,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
             >
             <span>{{ work.length ? work.length + ' 项' : '—' }}</span><span>{{
               work.find((t) => !t.result)?.next || work[0]?.next
-            }}</span
+            }}<small v-if="work.length">{{ coverageLabel(work,c.id) }}</small></span
             ><ChevronRight />
           </div>
         </template>
@@ -393,17 +440,36 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
                 :disabled="busy"
                 @update:model-value="emit('remind', task)"
               /><Inbox v-else />
-              <button @click="emit('open', task.id, request ? decisionKey(request) : undefined)">
+              <button @click="emit('open', task.id, request ? decisionKey(request) : todoTarget(kind, done))">
                 {{ label }}<small>#{{ task.number }} · {{ task.title }}</small>
               </button>
             </div>
             <span>{{ executor(task, board) }}</span><span>{{ kind }}</span
-            ><button class="accent" @click="emit('open', task.id, request ? decisionKey(request) : undefined)">
+            ><button class="accent" @click="emit('open', task.id, request ? decisionKey(request) : todoTarget(kind, done))">
               {{ done ? '查看任务' : request?.review ? '去验收' : request ? '去答复' : '去处理' }} <ChevronRight />
             </button>
           </div>
         </template>
       </section>
     </template>
+  </div>
+  <div v-if="tab === 'scope' && selected.length" class="acb-selected" role="group" aria-label="批量操作">
+    <div class="acb-selection-info">
+      <span role="status">
+        <b>已选 {{ selected.length }} 条</b>
+        <span v-if="outside">{{ outside }} 条在筛选外</span>
+        <span>关联 {{ related }} 项</span>
+      </span>
+      <Button variant="ghost" class="accent" @click="onlySelected = !onlySelected">{{ onlySelected ? '返回筛选' : '查看已选' }}</Button>
+      <Button variant="ghost" @click="selected = []">清空</Button>
+    </div>
+    <div class="acb-selection-actions">
+      <Button
+        v-for="mode in ['建个人计划', '准备 Bot 草稿', '交办任务']"
+        :key="mode"
+        :variant="mode === '交办任务' ? 'default' : 'outline'"
+        @click="emit('compose', mode)"
+      >{{ mode }}</Button>
+    </div>
   </div>
 </template>

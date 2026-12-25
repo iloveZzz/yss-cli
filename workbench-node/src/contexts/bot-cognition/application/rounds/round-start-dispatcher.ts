@@ -1,3 +1,4 @@
+import { contextMode } from './memory-selection.js'
 import { roundExtensions } from './round-extensions.js'
 import { targetPaths, offeredTargets } from '../../../../protocol/contracts/bot-turn-outcome.js'
 import { soloBrief } from './playbook.js'
@@ -30,8 +31,8 @@ import { fitTurn } from './context-budget.js'
 import { prepareReferences } from './turn-references.js'
 import { usedBaseline } from '../bot-context-sync.js'
 import { executeRound } from './round-runner.js'
-import { BOT_CATALOG_KIND, BOT_FIRST_RUN_SHAPING_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND, inferModelSupportsVision, resolveSelectedSkill, type RoundInternalOptions, type RoundRuntimeContext, type RoundWaiter } from './round-types.js'
-import { assertInheritedRecipient, resolveTurnContext } from './turn-context-assembler.js'
+import { BOT_CATALOG_KIND, BOT_FIRST_RUN_SHAPING_KIND, BOT_CONVERSATION_KIND, BOT_OPTIONS_KIND, inferModelSupportsVision, type RoundInternalOptions, type RoundRuntimeContext, type RoundWaiter } from './round-types.js'
+import { assertInheritedRecipient, resolveTurnContext, verifyTurnSources } from './turn-context-assembler.js'
 import { assembleTurnPromptAndSession } from './turn-prompt-builder.js'
 /** Accept and dispatch a normal Bot conversation turn (`POST /api/bots/:id/rounds`). */
 export async function startRound(
@@ -61,6 +62,10 @@ export async function startRound(
       if (raced) return replay(raced)
       const draft = prepareRoundDraft(ctx, convId, request, internal)
       const { conv, convVersion, channel, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages } = draft
+      const mode = contextMode(conv)
+      if (mode === 'temporary' && (conv.temporaryClosed || channel || internal?.matterId || isDelegationRun ||
+          pickedReferences.some(ref => ref.kind === 'history' || ref.kind === 'ignore_memory' || ref.kind === 'assistant')))
+        throw new WorkbenchError('FORBIDDEN', '临时话题只允许在本话题内继续，不可带入其他话题或记忆。', 403)
       if (internal?.directRetryOf && (channel || rounds.at(-1)?.id !== internal.directRetryOf))
         throw new WorkbenchError('CONCURRENT_CHANGE', '原话题已有新答复，请先核对。', 409)
       const continuation = asObject(rawDraft.continuation)
@@ -161,6 +166,8 @@ export async function startRound(
         throw new WorkbenchError('INVALID_INPUT', `请先为 ${hostName} 助手手动选择模型后再发送。`, 400)
       }
       const options = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
+      const candidates = mode !== 'temporary' && !channel && !internal?.matterId && !isDelegationRun &&
+        !isDelegationWakeup && options.memoryCandidatesEnabled
 
       if (inheritance && options.revision !== inheritance.optionsRevision) {
         throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对后发送。', 409)
@@ -460,6 +467,7 @@ export async function startRound(
         agentHost: host,
         projectId: checkoutSnapshot?.projectId ?? null,
         bot: {
+          contextMode: mode, memoryCandidatesEnabled: candidates,
           conversationId: convId,
           ...(conv.contextStart ? { contextStart: conv.contextStart } : {}),
           assistantId: parsed.assistantId,
@@ -544,21 +552,7 @@ export async function startRound(
         if (ctx.contextSync?.isConversationInvalidated(convId)) {
           throw new WorkbenchError('FORBIDDEN', '原会话因范围或敏感配置变更已失效，请新建干净会话继续。', 403)
         }
-        {
-          if (turnContext.boundProjectId && ctx.memoryFacts && turnContext.factRevision !==
-            ctx.memoryFacts.getInjectableFactsForProject(turnContext.boundProjectId).docRevision)
-            throw new WorkbenchError('CONCURRENT_CHANGE', '工程事实已变更，请重新核对后发送。', 409)
-          const latestOptions = parseBotAssistantOptions(ctx.directoryRepo.find(BOT_OPTIONS_KIND, parsed.assistantId))
-          if (latestOptions.revision !== options.revision) {
-            throw new WorkbenchError('CONCURRENT_CHANGE', '助手设置已变化，请重新核对权限和技能后发送。', 409)
-          }
-          if (writeClaim || turnContext.enabledSkills.length || turnContext.skillReferences.length) {
-            const liveSkills = turnContext.loadRoundSkills()
-            if (turnContext.enabledSkills.some(old=>!liveSkills.some(s=>s.available && s.enabled && s.id === old.id && s.fingerprint === old.fingerprint)))
-              throw new WorkbenchError('CONCURRENT_CHANGE','当前技能已变化，请核对后发送。',409)
-            for (const ref of turnContext.skillReferences) resolveSelectedSkill(ref, liveSkills)
-          }
-        }
+        verifyTurnSources(ctx, turnContext, mode, parsed.assistantId, options.revision, !!writeClaim)
         const { recordedReferences, historyBlock: references, bytes } = prepareReferences(ctx, convId, turnContext, pickedReferences,
           usesDesktopDraft && !channel && !message && !conv.delegationIsolated)
         const historyBlock = [references, opinions].filter(Boolean).join('\n')
@@ -582,7 +576,7 @@ export async function startRound(
             allowStatus: target === main && !!checkoutSnapshot && !channelMaterials && (!deliveryScope || permitsRoutedSummary(professional, internal.manageAudience, !!share)),
             onlyMain: !!parsed.channelProject || folderScope?.mode !== 'default',
           }) : undefined
-        const historySummary = ordinary && !channel && !isDelegationRun && !fromQueuedNote && !externalRequest &&
+        const historySummary = mode === 'auto' && !turnContext.ignoredMemoryIds.length && ordinary && !channel && !isDelegationRun && !fromQueuedNote && !externalRequest &&
           !isMobileClient && !share && !switchModel && folderScope?.mode === 'default' && !conv.delegationIsolated
           ? soloBrief(ctx,conv,rounds,trimmedPrompt) : undefined
         if (info?.digest) turnContext.staticBaselineDigest += ':channel:' + info.digest
@@ -669,7 +663,7 @@ export async function startRound(
           ],
         })
         ctx.onChanged?.()
-        if (!internal?.directRetryOf && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation) {
+        if (mode !== 'temporary' && !internal?.directRetryOf && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup && !internal?.matterContinuation) {
           ctx.autoTitle.schedule({
             conversationId: convId, host, model: actualModel, prompt: promptReadableSummary,
             selectedSkillNames: turnContext.selectedSkills.map(skill => skill.name),
@@ -697,7 +691,7 @@ export async function startRound(
           verifySubagentRecipient: !preview && !selection && !internal?.directRetryOf && !group && !fromQueuedNote && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
             !internal?.restrictMatters && !channel && !channelChild && !dedicated && !channelMaterials &&
             !isDelegationWakeup && extensions.hasValidCheckout ? checkRecipient : undefined,
-          allowDesktopMemory: !group && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
+          allowDesktopMemory: mode !== 'temporary' && !turnContext.ignoredMemoryIds.length && !group && !externalRequest && !isMobileClient && !internal?.mobileDeviceId &&
             !channel && !internal?.matterId &&
             !isDelegationRun && !isDelegationWakeup && !internal?.delegation && !internal?.matterContinuation,
           receivingSummary: !!internal?.delegationWakeup, receiptTransfer: internal?.delegationWakeup?.transfer,
@@ -713,6 +707,7 @@ export async function startRound(
           isChannel: Boolean(channel),
           isFirstRunShaping: assembled.isFirstRunShaping,
           ...(ordinary ? { operations: intent, projectAccess: interactive || undefined } : { projectAccess: isDirect ? internal?.workspaceAccess : undefined }),
+          contextMode: mode, candidateEpoch: candidates ? options.candidateEpoch : undefined,
           rawPrompt: trimmedPrompt,
           nativeResumed: assembled.sessionResumed,
           automaticContext: assembled.trace.automaticContext as ModelRow | undefined,

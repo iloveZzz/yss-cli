@@ -1,0 +1,137 @@
+import { WorkbenchError, sha256 } from '../../../../protocol.js'
+import type { BoardGrant, CandidateSummary } from '../../../../protocol/acceptance-board.js'
+import type { DelegationTaskRecord as Task } from '../../../../protocol/contracts/bot-delegation.js'
+import type { DelegationSharedState, DelegationLedger } from './delegation-types.js'
+import type { DelegationWorktrees } from './delegation-worktrees.js'
+import { digest, TREE, WRITE } from './worktree-records.js'
+
+type Grant = BoardGrant & {
+  key: string; project: string; used: number
+  current: () => Promise<boolean>
+}
+function stop(reason: string): never {
+  throw new WorkbenchError('CONFLICT', reason + '，请回原任务核实。', 409)
+}
+
+// Live permission never survives a restart. Only attempts, checks and writeback receipts do.
+export class BoardRuns {
+  private readonly grants = new Map<string, Grant>()
+  constructor(private state: DelegationSharedState, private ledger: DelegationLedger, private trees: DelegationWorktrees) {}
+
+  bind(job: string, grant: Grant) {
+    if (!this.grants.has(job)) this.grants.set(job, grant)
+    for (const id of this.grants.keys()) if (this.state.jobLedger.findJob(id)?.status !== 'running' && id !== job) this.grants.delete(id)
+  }
+
+  private grant(job: string) {
+    const row = this.state.jobLedger.findJob(job)
+    const grant = this.grants.get(job)
+    if (!grant) {
+      const prompt = (row?.bot as {prompt?: string} | undefined)?.prompt
+      if (prompt?.trim().startsWith('【隔离研发 ')) stop('隔离任务授权已失效')
+      return
+    }
+    if (this.state.closed || row?.status !== 'running') stop('原端已退出或中断')
+    const spec = this.state.ports?.verifiers?.listProjectVerifiers(grant.project).items.find(v => v.id === grant.verifier)
+    if (!spec?.enabled || spec.configDigest !== grant.config) stop('核验配置已变化')
+    if (spec.command.some(arg => grant.files.includes(arg.replace(/^\.\//, '')))) stop('检查脚本不允许作为本次修改目标')
+    return grant
+  }
+
+  // Called inside the existing acceptance transaction. A second tool call cannot
+  // create a new writable branch or impersonate a verifier-driven continuation.
+  accept(task: Task, automatic: boolean) {
+    const grant = this.grant(task.parentJobId)
+    if (!grant) {
+      if (this.ledger.getTask(task.id)?.boardRun || (task.worktreeId && task.effectivePermission !== 'readOnly' &&
+          this.ledger.getTask(task.worktreeId)?.boardRun)) stop('原隔离候选不能借其他消息续写')
+      return
+    }
+    if (!task.worktreeId || task.worktreeId !== task.id || task.homeDelegation || task.parentDelegationId ||
+        task.targetProjectId !== grant.project || task.calleeAssistantId !== grant.member ||
+        task.effectivePermission !== 'requestEdit' || task.executionMode !== 'sync_wait' ||
+        !this.ledger.verifyChannelTask(task)?.approvedCandidate || task.worktreeDependencies?.length ||
+        task.worktreeChecks?.some(c => c !== 'verifier:' + grant.verifier)) stop('请只同步委派给已授权的隔离执行者')
+    const prior = this.ledger.getTask(task.id)
+    const related = this.ledger.allTasks().filter(t => t.boardRun?.key === grant.key)
+    const used = Math.max(grant.used, related.reduce((n,t) => n + t.attemptCount - 1, 0))
+    if (used >= 3 || (prior ? !automatic || prior.parentJobId !== task.parentJobId ||
+        prior.boardRun?.checks.at(-1)?.status !== 'failed' || prior.boardRun.checks.length !== prior.attemptCount :
+        automatic || related.some(t => t.parentJobId === task.parentJobId))) stop('当前轮次不可重复派发或返修次数已用尽')
+    task.worktreeChecks = ['verifier:' + grant.verifier]
+    task.boardRun = prior?.boardRun ?? { key: grant.key, verifier: grant.verifier, config: grant.config, checks: [] }
+  }
+
+  async assertWrite(job: string, delegation: string | undefined, isolated: boolean, path?: string) {
+    const task = delegation ? this.ledger.requireTask(delegation) : undefined
+    const grant = this.grant(task?.parentJobId ?? job)
+    if (!grant && !task?.boardRun) return
+    if (!grant || !task?.boardRun || !isolated || !path || !grant.files.includes(path) ||
+        task.attempts.at(-1)?.jobId !== job || task.status !== 'running' ||
+        !this.ledger.verifyChannelTask(task)?.approvedCandidate || !await grant.current()) stop('文件或执行超出了隔离授权')
+    this.grant(task.parentJobId)
+  }
+
+  async run(first: Task, resume: (task: Task, prompt: string, id: string) => Promise<Task>, signal?: AbortSignal) {
+    let task = first
+    while (task.boardRun && task.status === 'completed') {
+      const grant = this.grant(task.parentJobId)
+      if (!grant || !await grant.current() || !this.ledger.verifyChannelTask(task)?.approvedCandidate) stop('原授权已变化')
+      const ids = [task.id]
+      const plan = await this.trees.preview(ids, true, signal, false, undefined, [grant.verifier])
+      if (plan.changes.some(c => !grant.files.includes(c.path))) stop('候选含有范围外文件')
+      const result = await this.trees.verify(ids, plan.digest, [], signal, [grant.verifier])
+      const check = result.results.find(c => c.id === 'verifier:' + grant.verifier && c.kind === 'automatic')
+      signal?.throwIfAborted()
+      const content = digest(plan.changes)
+      let repeatEvidence: string | undefined
+      if (check?.status === 'failed' && check.evidence && grant.used + task.attemptCount <= 3 &&
+          !task.boardRun.checks.some(c => c.content === content) && await grant.current()) {
+        this.grant(task.parentJobId)
+        const next = await this.trees.preview(ids, true, signal, false, undefined, [grant.verifier])
+        if (next.digest !== plan.digest) stop('复验期间基线或候选已变化')
+        const second = await this.trees.verify(ids, plan.digest, [], signal, [grant.verifier])
+        const failure = second.results.find(c => c.id === check.id && c.kind === 'automatic' && c.status === 'failed')
+        if (failure?.evidence !== check.evidence) repeatEvidence = failure?.evidence
+      }
+      if (!await grant.current()) stop('原任务已变化')
+      signal?.throwIfAborted()
+      const live = this.ledger.requireTask(task.id)
+      if (!live.boardRun || live.status !== 'completed' || live.attemptCount !== task.attemptCount ||
+          live.boardRun.checks.length !== task.attemptCount - 1 || !check || !check.evidence ||
+          !this.grant(task.parentJobId) || !this.ledger.verifyChannelTask(live)?.approvedCandidate) stop('缺少当前候选的有效检查凭证')
+      const status = check.status === 'passed' || check.status === 'failed' ? check.status : 'unavailable'
+      const repeated = live.boardRun.checks.some(c => c.content === content || c.digest === plan.digest)
+      live.boardRun.checks.push({ content, repeatEvidence, digest: plan.digest, head: plan.head, status, evidence: check.evidence, at: check.at })
+      this.ledger.saveTask(live)
+      if (status === 'passed') return live
+      if (status !== 'failed' || !repeatEvidence || repeated || grant.used + live.attemptCount > 3) stop('已达返修上限、失败未复现或候选未变化')
+      const prompt = [
+        '受管检查失败，凭证 ' + check.evidence + '。第 ' + (grant.used + live.attemptCount) + '/3 轮返修。',
+        '在原隔离工作树修改候选，仅允许修改 ' + grant.files.join('、') + '。先核对前提和原反例，依据新的原因修复并回读。',
+        '若没有新依据请交人工。禁止修改原工程。禁止提交、推送或发布。',
+      ].join('\n')
+      task = await resume(live, prompt, sha256(live.id + ':' + plan.digest + ':' + live.attemptCount))
+    }
+    return task
+  }
+
+  summary(job: string): CandidateSummary | undefined {
+    const tasks = this.ledger.allTasks()
+    const task = tasks.find(t => t.parentJobId === job && t.boardRun)
+    if (!task?.boardRun) return
+    const checks = task.boardRun.checks
+    const tree = this.state.directoryRepo.find(TREE, task.id)
+    const row = tree?.last && this.state.directoryRepo.find(WRITE, String(tree.last))
+    const reviewers = tasks.filter(t => t.worktreeId === task.id &&
+      t.rootConversationId === task.rootConversationId && t.calleeAssistantId !== task.calleeAssistantId &&
+      t.status === 'completed' && t.effectivePermission === 'readOnly' &&
+      t.worktreeReviewRevision && t.worktreeReviewRevision === tree?.revision)
+      .map(t => ({ name: t.calleeAssistantNameSnapshot, version: t.worktreeReviewVersion!, id: t.id }))
+    const written = !!row && typeof row === 'object' && 'status' in row && row.status === 'written' &&
+      'digest' in row && row.digest === checks.at(-1)?.digest
+    return { id: task.id, reviewers, rounds: task.attemptCount - 1, checks,
+      passed: checks.length === task.attemptCount && checks.at(-1)?.status === 'passed',
+      writtenAt: written && 'at' in row ? String(row.at) : undefined, written }
+  }
+}

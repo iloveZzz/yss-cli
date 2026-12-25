@@ -158,6 +158,27 @@
   background: var(--acb-tint);
   flex-wrap: wrap;
 }
+.acb-scope-group {
+  flex-wrap: nowrap;
+  padding-block: 0;
+}
+.acb-scope-group > button[aria-expanded] {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 38px;
+  padding-block: 7px;
+  align-items: center;
+  text-align: left;
+  gap: 5px 9px;
+}
+.acb-scope-group > button[aria-expanded] span {
+  overflow-wrap: anywhere;
+}
+.acb-table .acb-ac.is-selected {
+  background: color-mix(in srgb, var(--acb-accent) 5%, var(--acb-paper));
+}
 .acb-grid {
   display: grid;
   align-items: center;
@@ -172,7 +193,7 @@
   text-align: left;
   overflow-wrap: anywhere;
 }
-.acb-grid button:hover,
+.acb-grid button:not([data-slot='checkbox']):hover,
 .acb-scroll button:not([data-slot]):hover {
   color: var(--acb-accent);
 }
@@ -281,13 +302,97 @@
 .kanban .acb-title > :first-child {
   display: none;
 }
-.kanban .acb-title,
-.acb-selected {
+.kanban .acb-title {
   flex-wrap: wrap;
 }
 .acb-selected {
-  background: var(--yss-colors-primary-bg);
+  position: sticky;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 5;
+  align-self: center;
+  width: min(100%, 860px);
+  margin-block: auto max(12px, env(safe-area-inset-bottom));
+  flex: none;
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
   font-size: 12px;
+  background: var(--brand-color-bg-elevated);
+  box-shadow: 0 4px 22px rgb(0 0 0 / 12%), 0 1px 4px rgb(0 0 0 / 6%);
+  container-type: inline-size;
+}
+/* Keep the workbench scroll shortcut clear of the task actions. */
+@media (width < 1280px) {
+  .app-shell:has(.task-page .acb-selected) ~ .scroll-to-top:not(.scroll-to-top-local) {
+    inset-block-end: calc(98px + env(safe-area-inset-bottom));
+  }
+}
+@media (width < 960px) {
+  .app-shell:has(.task-page .acb-selected) ~ .scroll-to-top:not(.scroll-to-top-local) {
+    inset-block-end: calc(164px + env(safe-area-inset-bottom));
+  }
+  .app-shell:has(.task-page .acb-selected) ~ .scroll-to-top span {
+    display: none;
+  }
+}
+.acb-selection-info,
+.acb-selection-info [role='status'],
+.acb-selection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acb-selection-info [role='status'] {
+  color: var(--acb-muted);
+  gap: 2px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.acb-selection-info b {
+  color: var(--acb-accent);
+  font-size: 13px;
+}
+.acb-selection-actions {
+  margin-inline-start: auto;
+}
+@container (width < 610px) {
+  .acb-selection-actions,
+  .acb-selection-info {
+    width: 100%;
+    gap: 4px;
+  }
+  .acb-selection-info [role='status'] {
+    flex: 1;
+    gap: 3px 7px;
+  }
+  .acb-selected button {
+    min-height: 38px;
+    padding-inline: 4px;
+  }
+  .acb-selection-actions button {
+    flex: 1 0 auto;
+  }
+}
+@container (width < 250px) {
+  .acb-selection-actions button {
+    padding-inline: 2px;
+    font-size: 11px;
+  }
+}
+.task-page:has(.acb-selected) :is(.acb-ac, .acb-scope-group) button {
+  scroll-margin-block-end: 84px;
+}
+@media (width < 820px) {
+  .acb-scope-group {
+    padding-inline: 12px;
+  }
+  .acb-scope-group > button[aria-expanded] {
+    min-height: 44px;
+  }
+  .task-page:has(.acb-selected) :is(.acb-ac, .acb-scope-group) button {
+    scroll-margin-block-end: 152px;
+  }
 }
 .acb-empty {
   display: grid;
@@ -507,3 +612,105 @@
   background: color-mix(in srgb, var(--acb-accent) 5%, var(--acb-paper));
 }
 .acb-sheet [data-request] { scroll-margin-block: 12px; }
+
+/* Only columns in a horizontal row should share remaining space. */
+.acb-sheet .intake {
+  gap: 16px;
+  outline: none;
+}
+.acb-scroll.intake > label:not(.acb-line),
+.acb-scroll.intake .intake-scope > label {
+  flex: none;
+}
+.intake .acb-line > label:not(.acb-line) {
+  flex: 1 1 130px;
+}
+.intake .intake-steps {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--acb-muted);
+}
+.intake-purpose {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--acb-tint);
+  border-radius: 9px;
+}
+.acb-scroll .intake-purpose button {
+  text-align: center;
+  flex: 1;
+  min-height: 30px;
+  border-radius: 7px;
+}
+.intake-purpose [aria-pressed='true'] {
+  color: var(--acb-accent);
+  background: var(--acb-paper);
+  box-shadow: 0 1px 3px #0001;
+  font-weight: 600;
+}
+.intake-scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  border: 1px solid var(--acb-line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--acb-tint) 50%, var(--acb-paper));
+}
+.intake-toggle, .intake-main {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 7px;
+  min-height: 24px;
+}
+.intake-toggle { margin-right: auto; }
+.intake-toggle span { color: var(--acb-muted); font-size: 12px; }
+.intake-toggle .turned { transform: rotate(90deg); }
+.intake-rows {
+  max-height: min(235px, 32vh);
+  overflow: auto;
+}
+.intake-rows label {
+  flex-wrap: nowrap;
+  padding: 8px 0;
+  border-top: 1px solid var(--acb-line);
+}
+.intake-rows small { display: block; }
+.acb-sheet .intake textarea {
+  min-height: 36px;
+  max-height: 30vh;
+  padding: 8px 10px;
+  line-height: 1.5;
+}
+.acb-sheet .intake textarea[rows='2'] { min-height: 60px; }
+.acb-scroll .intake-preview summary {
+  padding: 7px 0;
+  color: var(--acb-muted);
+}
+.intake-preview textarea { margin-top: 8px; }
+.acb-scroll .intake-projects {
+  gap: 6px 16px;
+  flex-flow: row wrap;
+}
+.intake-projects legend { margin-bottom: 6px; }
+.intake-review { display: grid; gap: 5px; }
+.intake-review strong { font-size: 16px; margin-bottom: 7px; }
+.intake-info {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 20px;
+  padding-block: 14px;
+  border-block: 1px solid var(--acb-line);
+}
+.intake-info dt { color: var(--acb-muted); }
+.acb-sheet .intake-error { color: var(--destructive); }
+.acb-sheet .intake-footer { gap: 8px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+.acb-sheet .intake-footer small { overflow-wrap: anywhere; }
+@media (width < 480px) {
+  .acb-sheet .intake-footer { padding-inline: 12px; }
+  .intake-footer .acb-line { gap: 5px; }
+  .acb-sheet .intake-footer button { padding-inline: 9px; }
+  .intake .intake-rows label { min-height: 44px; }
+}

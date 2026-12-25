@@ -68,7 +68,7 @@ const reading = computed(() => status.value ? displayReading(status.value, phase
 const automatic = computed(() => usage.value?.automaticContext ??
   (!props.memberName && !props.hasActiveRound && usage.value ? props.view.contextSession?.automaticContext : undefined))
 const source = computed(() => props.view.conversation.handoffSource)
-const canHandoff = computed(() => !props.readOnly && props.view.rounds.length > 0 && !props.view.contextSession?.invalidatedNeedsFresh)
+const canHandoff = computed(() => props.view.conversation.contextMode !== 'temporary' && !props.readOnly && props.view.rounds.length > 0 && !props.view.contextSession?.invalidatedNeedsFresh)
 const drafting = computed(() => props.handoffBusy || props.view.handoffDraft?.status === 'handoffDrafting')
 const occupancy = computed(() => occupancyOf(reading.value))
 const warning = computed(() => {
@@ -102,6 +102,7 @@ const label = computed(() => [memberLabel.value, '上下文', summary.value].fil
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" :side-offset="10" aria-label="上下文与交接" class="bot-context-popover" :data-tone="tone">
+      <RouterLink v-if="!readOnly && !memberName" class="text-xs underline" :to="{ path: '/memory-context', query: { conversation: view.conversation.id, tab: '上下文' } }" @click="open = false">查看上下文 · 下一轮{{ view.conversation.contextMode === 'lean' ? '精简' : view.conversation.contextMode === 'temporary' ? '临时' : '自动' }}</RouterLink>
       <section class="bot-context-metric" aria-label="上下文占用" tabindex="0">
         <div class="bot-context-metric-heading">
           <span class="bot-context-metric-icon"><component :is="icon" :size="17" aria-hidden="true" /></span>

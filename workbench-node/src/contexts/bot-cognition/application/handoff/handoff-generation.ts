@@ -119,6 +119,7 @@ export function startGeneration(
   if (conv.archived === true) {
     throw new WorkbenchError('CONFLICT', '已归档会话仅可回看，无法发起交接摘要。', 409)
   }
+  if (conv?.contextMode === 'temporary') throw new WorkbenchError('FORBIDDEN', '临时话题不能整理交接。', 403)
   if (ctx.invalidated(cid)) {
     throw new WorkbenchError(
       'FORBIDDEN',

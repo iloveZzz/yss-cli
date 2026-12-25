@@ -1227,7 +1227,7 @@ export class BotConversationalSetupService {
           id: aid,
           payload: {
             revision: 0,
-            memoryEnabled: op.scenarioId !== 'channel-coordinator',
+            memoryEnabled: op.scenarioId !== 'channel-coordinator', memoryCandidatesEnabled: op.scenarioId !== 'channel-coordinator',
             memories: [],
             guiControl,
             permission: op.permission ?? 'fullAccess',

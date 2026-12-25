@@ -19,7 +19,7 @@ function effective(m: Validity, now = Date.now()): boolean {
 
 export function safeFields(m: Row): boolean {
   try {
-    for (const value of [m.text, m.topic, m.sourceExcerpt,
+    for (const value of [m.text, m.title, m.topic, m.sourceExcerpt,
       ...(Array.isArray(m.sourceRefs) ? m.sourceRefs.map(ref => ref?.excerpt) : []), ...[m.aliases, m.pathPrefixes].flatMap(a => Array.isArray(a) ? a : [])]) {
       if (typeof value === 'string' && value.includes('日志原文')) return false
       if (typeof value === 'string') assertNoMemorySecrets('memory-field', value)

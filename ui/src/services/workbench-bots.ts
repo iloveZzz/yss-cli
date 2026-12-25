@@ -94,7 +94,7 @@ export type BotComposerReference =
   | { kind: 'assistant'; id: string; name: string }
   | { kind: 'skill'; id: string; name: string; fingerprint: string }
   | { kind: 'history'; id: string; name: string; fingerprint: string; query: string }
-  | { kind: 'ignore_memory'; id: string; name: string }
+  | { kind: 'ignore_memory'; revision?: number; id: string; name: string }
 export function composerReferenceLabel(ref: BotComposerReference) {
   if (ref.kind === 'ignore_memory' && ref.name === '本轮忽略个人记忆') return ref.name + ' #' + ref.id.slice(0, 8)
   const prefixes = { assistant: '@', skill: '$', history: '@历史 · ', ignore_memory: '本轮忽略 · ' }
@@ -146,7 +146,12 @@ export interface BotDraft {
   images?: UserImageAttachment[]
 }
 export interface BotDeliveryItem { label: string; state: 'delivered' | 'partial' | 'incomplete' | 'notRun' | 'unverified'; detail: string }
+export type ContextMode = 'auto' | 'lean' | 'temporary'
 export interface ConversationSummary {
+  contextMode?: ContextMode
+  temporaryOrigin?: string
+  temporaryClosed?: boolean
+  projectId?: string | null
   id: string
   ownerId: string
   title: string
@@ -354,9 +359,12 @@ export interface BotDirectoryScope {
 export type BotMemoryScope = 'assistant' | 'project'
 export type BotMemoryCategory = 'preference' | 'rule' | 'decision' | 'correction' | 'fact'
 export interface BotMemorySource {
+  title?: string
   kind: string; id: string; conversationId?: string; roundId?: string; excerpt?: string
 }
 export interface BotMemory {
+  projectOnly?: boolean
+  title?: string
   validFrom?: string
   validUntil?: string
   lastVerifiedAt?: string
@@ -397,7 +405,7 @@ export interface BotSkill extends BotSkillChoice {
   suppressedByWorkbench?: boolean
 }
 export interface BotOptions {
-  revision: number; memoryEnabled: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean; includeBundleSkills?: boolean
+  revision: number; memoryEnabled: boolean; memoryCandidatesEnabled?: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean; includeBundleSkills?: boolean
   projectBinding?: BotProjectBinding
   guiControl?: AssistantGuiControlConfig
   delegation?: AssistantDelegationPolicy
@@ -440,10 +448,11 @@ export interface BotConfiguration {
   activeMemoryCount?: number; maxMemoryEntries?: number; suppressionCount?: number
 }
 export type BotOptionsChange =
+  | { action: 'memoryCandidatesEnabled'; enabled: boolean }
   | { action: 'memoryEnabled'; enabled: boolean }
   | { action: 'recentWorkEnabled'; enabled: boolean }
   | { action: 'saveMemory' | 'confirmMemory'; scope: BotMemoryScope; projectId: string | null; category: BotMemoryCategory; supersedes?: string
-      id: string; text: string; topic?: string; pinned?: boolean; aliases?: string[]; pathPrefixes?: string[]; sensitiveRetraction?: boolean }
+      id: string; title?: string; text: string; topic?: string; pinned?: boolean; aliases?: string[]; pathPrefixes?: string[]; sensitiveRetraction?: boolean }
   | { action: 'lockMemory'; id: string; locked: boolean }
   | { action: 'clearMemorySuppressions' }
   | { action: 'restoreMemory'; id: string }
@@ -521,7 +530,7 @@ export interface BotRound extends JobRecord {
     status: 'unknown' | 'accepted' | 'consumed' | 'unused' | 'rejected'
   }>
   replyExcerpt?: string
-  bot: { fileOutcome?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotFileOutcome
+  bot: { contextMode?: ContextMode; memoryCandidatesEnabled?: boolean; fileOutcome?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotFileOutcome
     turnPolicy?: import('@yss/protocol/contracts/bot-turn-outcome.js').BotTurnPolicy
     fromQueuedNote?: boolean; directRetryOf?: string; contextStart?: string; continuation?: ChannelOrigin; intakeId?: string; retryOf?: string; routingScope?: string; topicAudience?: { visibility: 'direct' | 'channel' }; routeReason?: string
     approvedOpinions?: { root: string; roundIds: string[] }
@@ -742,6 +751,8 @@ export interface BotTrace {
   contextUsage?: BotTraceContextUsageSnapshot | null
   contextUsageTimeline?: BotTraceContextUsageSnapshot[]
   contextInjection?: {
+    contextMode?: ContextMode
+    ignoredMemoryIds?: string[]
     sessionResumed: boolean
     coldRebuildReason: string | null
     deltaSummary: string[]

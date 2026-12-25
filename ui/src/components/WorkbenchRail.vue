@@ -37,6 +37,7 @@ const navigation = [
   { path: '/wiki', label: '知识库', icon: 'wiki' },
   { path: '/tasks', label: '任务', icon: 'tasks' },
   { path: '/bots', label: 'Bot 工作区', icon: 'bot' },
+  { path: '/memory-context', label: '记忆与上下文', icon: 'memory' },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const activeIndex = computed(() => navigation.findIndex(item => indicateCurrent(item.path)))
@@ -132,7 +133,8 @@ function restoreMenuFocus(event: Event) {
       <ControlTooltip v-for="item in navigation" :key="item.path" :label="badgeLabel(item.path, item.label)" side="right" :disabled="!collapsed">
         <Button variant="ghost" as-child>
           <RouterLink
-            :to="item.path"
+            :to="(item.icon === 'memory' && route.path === '/bots') || (item.icon === 'bot' && route.path === '/memory-context')
+              ? { path: item.path, query: { conversation: route.query.origin || route.query.conversation } } : item.path"
             class="rail-link"
             :aria-label="badgeLabel(item.path, item.label)"
             :aria-current="indicateCurrent(item.path)"

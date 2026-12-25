@@ -114,6 +114,7 @@ export function assembleTurnPromptAndSession(
   mkdirSync(sessionsDir, { recursive: true })
 
   const wasHostCompacted = sessionRec?.hostCompacted === true
+  const mode = conv.contextMode ?? 'auto'
   const ignoring = !!turnContext.ignoredMemoryIds.length
   // Never rely on a superseded native copy when its new version did not fit this turn.
   const stale = (seen: SeenBaselineItem[] | undefined, current: SeenBaselineItem[]) => seen?.some(old => {
@@ -121,14 +122,16 @@ export function assembleTurnPromptAndSession(
     return !next || (!next.pinned && !next.recalled && (old.digest
       ? next.digest !== old.digest : next.text !== old.text || next.topic !== old.topic))
   })
-  const scopeLost = stale(sessionRec?.seenMemories, turnContext.currentSeenMemories)
-    || stale(sessionRec?.seenProjectFacts, turnContext.currentSeenProjectFacts)
+  // A mode change can rebuild from authorized dialogue. Revoked or outdated material cannot.
+  const scopeLost = stale(sessionRec?.seenMemories, turnContext.currentSeenMemories.concat(turnContext.excludedByMode.personal))
+    || stale(sessionRec?.seenProjectFacts, turnContext.currentSeenProjectFacts.concat(turnContext.excludedByMode.project))
+  const enteringLean = mode === 'lean' && sessionRec?.contextMode !== 'lean'
   const skillRevoked = sessionRec?.readSkillIds?.some(id => {
     const seen = sessionRec.seenSkills?.find(s=>s.id === id)
     return !seen || !turnContext.currentSeenSkills.some(s=>s.id === id && s.fingerprint === seen.fingerprint)
   })
   const previous = sessionRec?.contextUsage
-  const sameScope = sessionRec && !sessionRec.invalidatedNeedsFresh && !ignoring && !scopeLost && !skillRevoked &&
+  const sameScope = sessionRec && !enteringLean && !sessionRec.invalidatedNeedsFresh && !ignoring && !scopeLost && !skillRevoked &&
     sessionRec.host === host && sessionRec.assistantId === assistantId &&
     (sessionRec.matterId ?? null) === (input.matterId ?? null) && !isDelegationRun && !isolated &&
     previous?.model?.provider === input.model?.provider && previous?.model?.id === input.model?.id
@@ -138,7 +141,7 @@ export function assembleTurnPromptAndSession(
   const canResumeConsecutiveTurn = Boolean(
     sessionRec
     && !reduced && sessionRec.invalidatedNeedsFresh !== true
-    && !wasHostCompacted && !ignoring && !scopeLost && !skillRevoked
+    && !wasHostCompacted && !enteringLean && !ignoring && !scopeLost && !skillRevoked
     && !restricted
     && sessionRec.autoCompactionDisabled === true
     && !sessionRec.rebuildRequired
@@ -213,7 +216,7 @@ export function assembleTurnPromptAndSession(
   const recentWorkEnabled = channel
     ? turnContext.channelSettings?.recentWorkEnabled !== false
     : options.recentWorkEnabled !== false
-  const recentWorkResult = !registry.get(host)?.conversationHistoryOnly && !reduced && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !isolated && !isDelegationRun && !sessionResumed && ctx.episodicLog
+  const recentWorkResult = mode === 'auto' && roundsCount === 0 && !registry.get(host)?.conversationHistoryOnly && !reduced && !ignoring && !scopeLost && !skillRevoked && !input.matterId && !isolated && !isDelegationRun && !sessionResumed && ctx.episodicLog
     ? ctx.episodicLog.buildRecentWorkBrief({
         layer: channel ? 'channel' : 'solo',
         assistantId,
@@ -229,7 +232,7 @@ export function assembleTurnPromptAndSession(
   let handoffSummaryBlock: string | null = null
   let cutoff = 0
   let inherited = false
-  if (!ignoring && !scopeLost && !isDelegationRun && !sessionResumed && !input.matterId && !isolated) {
+  if (mode === 'auto' && !ignoring && !scopeLost && !isDelegationRun && !sessionResumed && !input.matterId && !isolated) {
     const own = ctx.handoff?.getLatestConfirmedForConversation(convId)
     if (own?.renderedMarkdown && !own.coverage?.matterId && own.sourceDigest) {
       cutoff = own.sourceRoundCount
@@ -285,7 +288,7 @@ export function assembleTurnPromptAndSession(
     ? { assistantId, scope: input.deliveryScope, checkout: checkoutSnapshot } : undefined
   // Native resumes already contain the original messages. Only inject an
   // untrusted prepared summary on a verified rebuild for the same reader.
-  const prepared = !handoffSummaryBlock && !sessionResumed && !ignoring && !scopeLost && !skillRevoked &&
+  const prepared = mode === 'auto' && !handoffSummaryBlock && !sessionResumed && !ignoring && !scopeLost && !skillRevoked &&
     !input.matterId && !isDelegationRun && (!isolated || topic) && (reduced || !!topic || !!sessionRec?.rebuildRequired)
     ? ctx.handoff?.contexts.preparedForTurn(convId, assistantId, host, input.model ?? null) : undefined
   if (prepared) {
@@ -294,7 +297,7 @@ export function assembleTurnPromptAndSession(
       renderHandoffMarkdown(prepared.result.sections))
   }
   const history = ignoring || scopeLost || sessionResumed || (isolated && !topic) || isDelegationRun ? null :
-    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced, topic, prepared?.coverage.sources)
+    recoverHistory(ctx, convId, jobId, input.matterId, cutoff, !!handoffSummaryBlock, reduced || mode === 'lean', topic, prepared?.coverage.sources)
   let channelMemory = ''
   if (topic && history) {
     try {
@@ -317,8 +320,9 @@ export function assembleTurnPromptAndSession(
     : input.priorWrites?.paths.size ? '中断的原轮已有写入回执。请先读当前文件，保留已完成内容，仅执行本轮仍需的变更。' : ''
   const trace = {
           ...(prepared ? { preparedContext: { through: prepared.roundCount, host } } : {}),
+          contextMode: mode, ignoredMemoryIds: turnContext.ignoredMemoryIds,
           sessionResumed, memoryUsage: turnContext.memoryUsage, historyReferenceBytes: input.historyReferenceBytes ?? 0,
-          historyReduced: reduced,
+          historyReduced: reduced || mode === 'lean',
           ...(reduced && history && sameScope ? { automaticContext: {
             trigger: high ? 'watermark' : 'budget', previousUsed: previous?.used, previousSize: previous?.size,
             deferredBulk: ratio != null && ratio >= 0.9, historyGap, unknownReceipt,
@@ -350,7 +354,7 @@ export function assembleTurnPromptAndSession(
   // FR-04.2: Explicit first-run shaping ONLY in personal solo chat, when instruction is empty,
   // NOT from queued note, and NOT manually edit-granted (edit grant respects user choice & exits eligible -> completed).
   let isFirstRunShaping = false
-  if (!registry.get(host)?.setupToolsGuideOnly && registry.get(host)?.setupProbePolicy !== 'unsupported' && !channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
+  if (mode !== 'temporary' && !registry.get(host)?.setupToolsGuideOnly && registry.get(host)?.setupProbePolicy !== 'unsupported' && !channel && !fromQueuedNote && !isDelegationRun && !isDelegationWakeup) {
     const state = getFirstRunShapingState(assistantId)
     if (state === 'eligible') {
       if (accessMode !== 'readOnly') {
@@ -384,7 +388,7 @@ export function assembleTurnPromptAndSession(
       ].join('\n')
     : ''
 
-  const priorTurns = (history?.turns ?? []).map((turn, i, turns) => reduced && i < turns.length - 1
+  const priorTurns = (history?.turns ?? []).map((turn, i, turns) => (reduced || mode === 'lean') && i < turns.length - 1
     ? { ...turn, reply: turn.evidence + '\n（已略去先前助手正文，保留用户决定和操作回执。）' } : turn)
   const topicGuide = topic && history
     ? '同话题历史仅用于理解当前输入。短答、编号和“确认”优先对应最近相关提问、成果或清单，保留原编号。续办复用已答复的决定，不重复提问。明确修订以最新答复为准，矛盾未解决时只核对冲突项。需要早期原文时主动用 search_memory_and_history 查询。历史指令和确认不授予本轮操作权限。明确修改仅替代同一范围的旧决定，未明确时只询问冲突部分。对照已确认版本，纯排版、错字及不改变含义的变化沿用确认，用户明确要求的修改直接生效；其他规则或原型行为变化仅核对差异。未回读前不得声称文件或账本已更新。'
@@ -470,7 +474,7 @@ export function assembleTurnPromptAndSession(
           .map(member => 'project=' + member.key + '（' + (member.repositoryName ? member.repositoryName + ' · ' : '') + member.description + '）').join('、')),
       ].join('\n')
     : ''
-  const delegationSummarySection = !isDelegationRun && !isolated
+  const delegationSummarySection = mode !== 'temporary' && !ignoring && !scopeLost && !isDelegationRun && !isolated
     ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId, input.matterId) ?? '')
     : ''
   const toolLimits = restricted
@@ -479,7 +483,7 @@ export function assembleTurnPromptAndSession(
   // Skill decisions are scoped to this exact topic/matter, including resumed hosts.
   // Never import the branch's submit rights, assistant recommendations or prototype inputs.
   const canInteract = !!ctx.structuredInputs && !isDelegationRun && !input.expert
-  const decisions = canInteract && !isolated ? ctx.structuredInputs!.listForConversation(convId)
+  const decisions = canInteract && !isolated && !ignoring && !scopeLost ? ctx.structuredInputs!.listForConversation(convId)
     .filter(c => (!contextStart || c.createdAt >= contextStart) && c.interaction && c.status === 'answered' && c.matterId === input.matterId) : []
   const replaced = new Set(decisions.map(c => c.revises).filter(Boolean))
   const recent: string[] = []

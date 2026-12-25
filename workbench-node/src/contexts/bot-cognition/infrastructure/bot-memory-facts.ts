@@ -42,7 +42,7 @@ export function hasCurrentFactSource(store: WorkbenchStore, fact: StoredProjectF
     const id = fact.sourceConversationId
     const conv = store.extensionById('botConversation', id)
     const catalog = store.extensionById('botCatalog', 'main')
-    if (!current(conv) || (conv.checkout as ModelRow | null)?.projectId !== pid ||
+    if (!current(conv) || conv.contextMode === 'temporary' || (conv.checkout as ModelRow | null)?.projectId !== pid ||
         store.extensionById('botConversationSession', id)?.invalidatedNeedsFresh === true) return false
     const owners = [catalog?.assistants, catalog?.channels].flatMap(list => Array.isArray(list) ? list : [])
     if (!owners.some(o => o?.id === conv.ownerId && !o.archived)) return false

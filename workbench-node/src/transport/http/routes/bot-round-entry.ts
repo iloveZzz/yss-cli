@@ -21,3 +21,19 @@ export function roundEntry(ctx: BotsRoutesContext, request: Request) {
     mobileDeviceName: view.deviceName,
   }
 }
+
+export type BoardDispatch = (request: Request) => Promise<undefined | {
+  preview: boolean
+  repair: boolean
+  release: () => boolean
+  record: (job: string) => void
+}>
+
+export async function boardTurn(request: Request, prompt: unknown, prepare?: BoardDispatch) {
+  if (typeof prompt === 'string' && /^【(?:隔离研发|持续研发|只读交办)/.test(prompt.trim()) && (!prepare || prompt !== request.body?.prompt))
+    throw new WorkbenchError('FORBIDDEN', '请从有权管理的原工作台派发。', 403)
+  const record = await prepare?.(request)
+  const policy = record?.preview ? { action: 'preview' } :
+    record?.repair ? { action: 'edit', permission: 'requestEdit' } : undefined
+  return { record, policy }
+}

@@ -1,3 +1,4 @@
+import { BoardRuns } from './board-runs.js'
 import { conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import {
   DELEGATION_STATUS_LABELS,
@@ -52,6 +53,7 @@ type Request = {
   caller: DelegationCallerContext
   input: Initial | FollowUp
   kind: 'initial' | 'follow_up' | 'retry'
+  automatic?: boolean
   retryBatchId?: string
 }
 type Prepared = Request & {
@@ -67,11 +69,12 @@ type Acceptance = {
 }
 
 export class DelegationDispatcher {
+  readonly boardRuns: BoardRuns
   constructor(
     private readonly state: DelegationSharedState,
     private readonly ledger: DelegationLedger,
     private readonly executor: DelegationExecutor,
-  ) {}
+  ) { this.boardRuns = new BoardRuns(state, ledger, executor.trees) }
 
   private resolveTargetProject(
     caller: DelegationCallerContext,
@@ -592,6 +595,7 @@ export class DelegationDispatcher {
         reason: 'DELEGATION_WRITE_LOCK_DEADLOCK_RISK',
       })
     }
+    this.boardRuns.accept(task, !!prepared.automatic)
     if (writable) task.queuedReason = task.worktreeId ? '等待隔离工作树名额' : '等待工程写锁就绪'
     const prompt = buildDelegatedTaskPrompt(task, kind, current.prompt, guardrails.maxDepth)
     const batch = this.batchFor(prepared, task, now)
@@ -649,8 +653,17 @@ export class DelegationDispatcher {
   private async fromTool(request: Request, signal?: AbortSignal): Promise<string> {
     const [{ task, start }] = await this.accept([request], signal)
     if (request.input.executionMode === 'sync_wait') {
-      const result = isDelegationTerminal(task.status) ? task
+      let result = isDelegationTerminal(task.status) ? task
         : await this.executor.waitForTaskTerminal(task.id, Date.parse(task.deadlineAt) - Date.now(), signal)
+      if (result.boardRun && start) {
+        result = await this.boardRuns.run(result, async (prior, prompt, requestId) => {
+          const [{task: next}] = await this.accept([{
+            caller: request.caller, kind: 'follow_up', automatic: true,
+            input: { delegationId: prior.id, requestId, prompt, executionMode: 'sync_wait', joinPolicy: 'all' },
+          }], signal)
+          return this.executor.waitForTaskTerminal(next.id, Date.parse(next.deadlineAt) - Date.now(), signal)
+        }, signal)
+      }
       this.ledger.verifyChannelTask(result)
       this.ledger.matterPolicy(result.matterId)?.authorize(result, 'read')
       return formatReceiptForCaller(result)

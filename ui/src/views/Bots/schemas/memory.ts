@@ -7,7 +7,8 @@ export const categories: Record<BotMemoryCategory, string> = {
 }
 
 export function activeMemory(row: BotMemory) {
-  return row.state === 'saved' && row.reviewStatus === 'confirmed' && !row.archived && !row.supersededBy
+  return row.state === 'saved' && row.reviewStatus === 'confirmed' &&
+    (!row.validFrom || Date.parse(row.validFrom) <= Date.now()) && (!row.validUntil || Date.parse(row.validUntil) > Date.now()) && !row.archived && !row.supersededBy
     && (!row.lifecycleStatus || row.lifecycleStatus === 'active')
 }
 
@@ -32,7 +33,7 @@ export function resolveScope(choice: string, projects: MemoryProject[]): { scope
   return project ? { scope: 'project', projectId: project.id } : null
 }
 
-export function memoryDraft(options: BotOptions, row?: BotMemory, projectId?: string, exceeded = false) {
+export function memoryDraft(options: Pick<BotOptions, 'revision' | 'projectBinding'>, row?: BotMemory, projectId?: string, exceeded = false) {
   const project = row ? row.projectId : projectId ?? (options.projectBinding?.enabled ? options.projectBinding.projectId : null)
   return {
     id: row?.id ?? crypto.randomUUID(),
@@ -40,8 +41,9 @@ export function memoryDraft(options: BotOptions, row?: BotMemory, projectId?: st
     scopeChoice: row?.scope === 'assistant' ? 'assistant' : project ? 'project:' + project : '',
     category: row?.category ?? 'preference',
     supersedes: row?.state === 'candidate' ? row.supersedes ?? '' : '',
+    title: row?.title ?? row?.text.split('\n')[0]?.slice(0, 64) ?? '',
     text: row?.text ?? '',
-    topic: row?.topic?.trim() || '默认',
+    topic: row?.topic?.trim() || '',
     aliases: row?.aliases?.join(', ') ?? '',
     pathPrefixes: row?.pathPrefixes?.join(', ') ?? '',
     pinned: row ? row.pinned !== false : !exceeded,

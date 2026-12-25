@@ -1,3 +1,4 @@
+import { authorizeMemoryEdit, memoryCommand } from './bot-memory-context.js'
 import { registerBotAvatarActivity } from './bot-avatar-activity.js'
 import { matterRights } from './bot-matters.js'
 import {mobileSelections} from '../mobile-marks.js'
@@ -6,7 +7,7 @@ import {authorizationScope,assistantFeatures} from '../mobile-assistants.js'
 import { mobileCardIdentity } from '../mobile-card.js'
 import { checkProjectAccess, creationAccess, interactiveWorkspaceAccess } from '../project-access.js'
 import { extractActor } from './bot-handoff.js'
-import { roundEntry } from './bot-round-entry.js'
+import { boardTurn, type BoardDispatch, roundEntry } from './bot-round-entry.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
@@ -64,7 +65,7 @@ const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
 </html>`
 
 export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContext,
-  board?: (req:Request)=>Promise<undefined|{preview:boolean;release:()=>boolean;record:(job:string)=>void}>): void {
+  board?: BoardDispatch): void {
   const workspaceAccess = (request: Request) => interactiveWorkspaceAccess(ctx, request)
   const external = ctx.botExternalRequests
   app.use('/api/bot-cli', (request, _response, next) => {
@@ -273,12 +274,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         403,
       )
     }
-    if (/memory/i.test(String(bodyObj.action))) {
-      const actor = extractActor(request)
-      if ((view?.kind !== 'owner' && view?.kind !== 'local') || actor.delegatedBy || !actor.hasProjectReportPermission)
-        throw new WorkbenchError('FORBIDDEN', '仅本人可在本机维护个人记忆。', 403)
-      if (typeof bodyObj.projectId === 'string') await checkProjectAccess(ctx, request, bodyObj.projectId, 'write')
-    }
+    if (/memory/i.test(String(bodyObj.action)) || bodyObj.action === 'recentWorkEnabled')
+      await authorizeMemoryEdit(ctx, request, bodyObj, canManageBots(request))
     if (bodyObj.action === 'folders' && typeof bodyObj.projectId === 'string') {
       const access = workspaceAccess(request)
       if (!access) throw new WorkbenchError('FORBIDDEN', '仅本人可在本机维护文件夹。', 403)
@@ -543,6 +540,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     }
     if ((bodyObj.action === 'removeChatRound' || bodyObj.action === 'clearChatHistory') && !canManageBots(request))
       throw new WorkbenchError('FORBIDDEN', '请在本机工作台清理聊天记录。', 403)
+    if (bodyObj.action === 'memoryContext' || bodyObj.action === 'changeContext')
+      return memoryCommand(ctx, request, bodyObj, canManageBots(request))
     const isDraft = bodyObj.action === 'saveDraft'
     requireBotDetail(request)
     if (bodyObj.action === 'clearChatHistory' && ctx.botRounds.isConversationBusy(opaqueId.parse(bodyObj.id)))
@@ -714,8 +713,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       if (result.accepted) return forEntry(request, result.accepted)
       body = result.body
     }
-    const record = canManageBots(request) && board ? await board(request) : undefined
-    if (record?.preview) body = { ...body, turnPolicy:{ action:'preview' } }
+    const { record, policy } = await boardTurn(request, body?.prompt, canManageBots(request) ? board : undefined)
+    if (policy) body = { ...body, turnPolicy: policy }
     const job = await ctx.botRounds.start(request.params.id, body, {
       ...roundEntry(ctx,request),
       homeOwner: localOwner(request),

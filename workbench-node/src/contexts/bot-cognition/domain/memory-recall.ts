@@ -18,7 +18,12 @@ export function recallTopics<T extends Ranked>(candidates: readonly T[], prompt:
   })).sort((a, b) => b.score - a.score || b.verified.localeCompare(a.verified) ||
     String(a.item.id).localeCompare(String(b.item.id)) || String(a.item.source).localeCompare(String(b.item.source)))
   const selected: typeof scored = []
+  const skipped = new Map<T, string>()
   const omittedReasons: string[] = []
+  function omit(item: T, reason: string) {
+    skipped.set(item, reason)
+    omittedReasons.push(reason)
+  }
   const unique = new Set<string>()
   let bytes = 0
   for (const hit of scored) {
@@ -26,18 +31,18 @@ export function recallTopics<T extends Ranked>(candidates: readonly T[], prompt:
     // override the conditions of the actual text. Never splice a partial rule.
     const clauses=hit.item.text.split(/[，。；;\n]/u)
     if (clauses.some(part=>contrastReason(prompt,part) || missingScope(prompt,part))) {
-      omittedReasons.push('适用条件不符或不完整')
+      omit(hit.item, '适用条件不符或不完整')
       continue
     }
     const key = hit.item.text.trim().normalize('NFKC').replace(/\s+/g, ' ')
-    if (unique.has(key)) omittedReasons.push('重复内容')
-    else if (selected.length >= 8) omittedReasons.push('达到 8 条上限')
-    else if (bytes + hit.bytes > dynamicLimit) omittedReasons.push('超出动态记忆字节预算')
+    if (unique.has(key)) omit(hit.item, '重复内容')
+    else if (selected.length >= 8) omit(hit.item, '达到 8 条上限')
+    else if (bytes + hit.bytes > dynamicLimit) omit(hit.item, '超出动态记忆字节预算')
     else {
       unique.add(key)
       selected.push(hit)
       bytes += hit.bytes
     }
   }
-  return { selected, usage: { bytes, omitted: omittedReasons.length, omittedReasons, limitBytes: dynamicLimit } }
+  return { selected, skipped, usage: { bytes, omitted: omittedReasons.length, omittedReasons, limitBytes: dynamicLimit } }
 }

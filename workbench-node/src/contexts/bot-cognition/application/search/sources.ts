@@ -112,7 +112,7 @@ export class SearchSources {
     this.catalog()
     for (const item of this.directory.list('botChatVisibility')) this.hiddenRounds.add(String(item.id))
     for (const conv of this.directory.list('botConversation')) {
-      if (conv.delegationIsolated) continue
+      if (conv.delegationIsolated || conv.contextMode === 'temporary') continue
       this.conversations.set(String(conv.id), conv)
       this.session(String(conv.id))
     }
@@ -144,7 +144,7 @@ export class SearchSources {
     for (const id of this.dirty.get('botConversation') ?? []) {
       const old = this.conversations.get(id)
       const conv = this.directory.find('botConversation', id)
-      if (!conv || conv.delegationIsolated) this.conversations.delete(id)
+      if (!conv || conv.delegationIsolated || conv.contextMode === 'temporary') this.conversations.delete(id)
       else this.conversations.set(id, conv)
       if (old?.title === conv?.title && old?.ownerId === conv?.ownerId && old?.delegationIsolated === conv?.delegationIsolated) continue
       const jobs = this.jobs.listJobsByConversationId?.(id) ??
@@ -183,11 +183,12 @@ export class SearchSources {
   private job(id: string, job: ModelRow | null | undefined) {
     const conv = this.conversations.get(String(row(job?.bot).conversationId))
     const channel = this.channels.has(String(conv?.ownerId))
-    this.current!.replace('job:' + id, job && !this.hiddenRounds.has(id) ? roundDocument(this.store, job, conv, channel) : [])
+    this.current!.replace('job:' + id, job && conv && !this.hiddenRounds.has(id) ? roundDocument(this.store, job, conv, channel) : [])
   }
 
   private cards() {
-    const records = this.directory.list('botStructuredInput').filter(card => !this.hiddenRounds.has(String(card.jobId)))
+    const records = this.directory.list('botStructuredInput').filter(card =>
+      this.conversations.has(String(card.conversationId)) && !this.hiddenRounds.has(String(card.jobId)))
     this.cardJobs.clear()
     for (const record of records) this.cardJobs.add(String(record.jobId))
     this.current!.replace('decisions', decisionDocuments(records, this.current!))

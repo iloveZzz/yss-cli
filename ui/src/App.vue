@@ -549,7 +549,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         @open-command-palette="commandPaletteOpen = true"
       />
       <WorkbenchRail
-        v-if="!conversationWorkspace"
+        v-if="!conversationWorkspace || route.name === 'memory-context'"
         :collapsed="railCollapsed"
         :can-toggle="canExpandRail"
         :show-refresh="!isHome"
@@ -712,6 +712,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
   min-block-size: 0;
   overflow: hidden;
 }
+.app-shell:has(.mc-root) > .pi-main { margin-inline-start: var(--workbench-rail-width); }
 .app-shell > .main > .page-footer {
   flex: none;
   margin-block-start: 8px;

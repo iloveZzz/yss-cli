@@ -29,7 +29,7 @@ const memory = computed(() => {
   if (props.channel) return '频道不使用私有记忆'
   const options = props.config?.options
   if (!options?.memoryEnabled) return '已暂停'
-  return '已启用 · ' + options.memories.filter(row => row.state === 'saved').length + ' 条'
+  return '已保存 ' + options.memories.filter(row => row.state === 'saved' && row.lifecycleStatus !== 'forgotten').length + ' 条 · 以本轮选入为准'
 })
 </script>
 

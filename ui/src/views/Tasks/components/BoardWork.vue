@@ -5,9 +5,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
+import SignoffScope from './SignoffScope.vue'
+import { scopeIssue } from '../schemas/signoff'
+import { attemptFinished, attemptHalted, branchKey, reviewConflict, type Signoff, supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
 import { readSpec, type Reader } from '@/services/spec-reader'
-import { BoardReply, BoardStatus, actionable, canManage, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
+import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
 import { person, executor, choices, fromEvidence } from '../schemas/board'
 const props = defineProps<{ board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
@@ -60,7 +62,7 @@ function displayRevision(d: Decision) {
   if (!d.review) return d.revision
   return (
     t.value.decisions
-      .filter((row) => row.review?.branch === d.review?.branch && row.review?.version === d.review?.version)
+      .filter((row) => row.review && d.review && branchKey(row.review) === branchKey(d.review) && row.review.version === d.review.version)
       .indexOf(d) + 1
   )
 }
@@ -69,6 +71,21 @@ const question = ref('')
 const forward = ref(false)
 const options = ref('')
 const branch = ref('')
+const agreement = ref<Signoff[]>([])
+const agreementIssue = computed(() => scopeIssue(agreement.value,t.value.scope?.clauses ?? []))
+const confirmedCount = computed(() => t.value.signoffs?.filter(i => t.value.confirmed?.includes(branchKey(i))).length ?? 0)
+const activeAttempt = computed(() => t.value.attempts.find(a => !attemptFinished(a.status)))
+const canFinish = computed(() => {
+  const task = t.value
+  if (task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
+  return !task.needsAcceptance ||
+    (task.stage === '待确认' && !!task.signoffs?.length && confirmedCount.value === task.signoffs.length)
+})
+const statusOptions = computed(() => {
+  const active = activeAttempt.value
+  if (active) return attemptHalted(active.status) ? ['取消'] : ['等待中', '取消']
+  return ['进行中', '等待中', '待确认', ...(canFinish.value ? ['成功'] : []), '取消', '未达成']
+})
 const supplement = ref('')
 const uncovered = ref('')
 const candidate = ref('')
@@ -118,17 +135,19 @@ const proofs = computed(() =>
     b.at.localeCompare(a.at),
   ),
 )
-const eligible = computed(() =>
-  proofs.value.filter(
-    (p) =>
-      p.result === 'passed' &&
-      ['实测', '联调', '复验'].includes(p.kind) &&
-      p.version === t.value.scope?.version &&
-      !source.value?.evidence.some((record) => supersedes(record, p)) &&
-      !proofs.value.some((other) => supersedes(other, p)),
-  ),
-)
-const target = computed(() => eligible.value.find((p) => p.id === branch.value))
+const eligible = computed(() => proofs.value.flatMap(p => {
+  if (p.result !== 'passed' || !['实测', '联调', '复验'].includes(p.kind) || p.version !== t.value.scope?.version) return []
+  const items = t.value.signoffs && !ended.value ? t.value.signoffs :
+    [ {branch:p.scenario,clauses:p.clauses}, ...(p.clauses.length > 1 ? p.clauses.map(id => ({branch:p.scenario, clauses:[id]})) : []) ]
+  return items.flatMap(item => {
+    const part = { ...p, clauses:item.clauses }
+    if (item.branch !== p.scenario || !item.clauses.every(id => p.clauses.includes(id)) ||
+        t.value.decisions.some(d => d.answer === '确认此分支' && d.review?.proof === p.id && branchKey(d.review) === branchKey(item)) ||
+        source.value?.evidence.some(r => supersedes(r,part)) || proofs.value.some(r => supersedes(r,part))) return []
+    return [{ ...part, key:JSON.stringify([p.id,branchKey(item)]) }]
+  })
+}))
+const target = computed(() => eligible.value.find((p) => p.key === branch.value))
 const reviewers = computed(() =>
   props.board.members.filter((m) => m.roles.includes('accept')).map((m) => ({ value: m.id, label: m.id })),
 )
@@ -139,18 +158,8 @@ const choicesForBot = computed(
   () =>
     channel.value?.members.map((m) => {
       const missing =
-        t.value.responsibility === '独立审查'
-          ? props.board.tasks.some(
-              (w) =>
-                w.parent === t.value.parent &&
-                w.responsibility === '实现' &&
-                (w.executor === m.id || w.attempts.some((r) => r.bot === m.id)),
-            )
-            ? '本轮实现者'
-            : !m.skills.includes('code-review')
-              ? '缺少 code-review'
-              : ''
-          : ''
+        reviewConflict(props.board.tasks,t.value,m.id) ? '实现与独立审查冲突' :
+          t.value.responsibility === '独立审查' && !m.skills.includes('code-review') ? '缺少 code-review' : ''
       const why =
         missing ||
         (!m.available ? m.blocked || '运行时或委派不可用' : !props.team && !t.value.projects.includes(m.project) ? '工程不匹配' : '')
@@ -190,6 +199,7 @@ function sendReview() {
       kind: 'submit',
       to: reviewer.value,
       proof: target.value.id,
+      clauses: target.value.clauses,
       branch: target.value.scenario,
       uncovered: uncovered.value,
       supplement: supplement.value,
@@ -219,6 +229,27 @@ function sendReview() {
     </BoardStatus>
     <div v-if="stale" role="alert">工作已更新，请核对当前内容。<Button variant="outline" @click="emit('reload')">重新核对</Button></div>
     <fieldset :disabled="busy || stale">
+      <div v-if="manage && t.needsAcceptance && t.scope" class="acb-box">
+        <template v-if="t.signoffs">
+          <b>业务签收 · {{ t.blocked ? '当前范围待核实' : confirmedCount + ' / ' + t.signoffs.length }}</b>
+          <small v-if="!ended && canFinish">签收已齐，请核对交付，在「交付与状态」中选择成功。</small>
+          <small v-else-if="!ended && t.signoffs.length > 1">同一验收条件的各个场景须使用同一受测组合。更换组合后需重新核实。</small>
+          <div v-for="item in t.signoffs" :key="branchKey(item)" class="acb-line">
+            <span :class="{accent:t.confirmed?.includes(branchKey(item))}">{{ t.confirmed?.includes(branchKey(item)) ? '已签收' : '待核实' }}</span>
+            {{ item.branch }} · {{ item.clauses.join('、') }}
+          </div>
+        </template>
+        <template v-else>
+          <b>签收范围未明确</b>
+          <small>{{ ended ? '保留原结论，仅已记录的意见可查。' : '工作可继续，成功结案前由负责人补明范围。已有有效签收会保留。' }}</small>
+          <details v-if="!ended && t.owner === board.actor && !t.blocked">
+            <summary>补明签收范围</summary>
+            <SignoffScope v-model="agreement" :clauses="t.scope.clauses"/>
+            <small>{{ agreementIssue || '如已全部签收，确认后将结束任务。' }}</small>
+            <Button :disabled="!!agreementIssue" @click="run({kind:'defineSignoffs', signoffs:agreement})">确认约定范围</Button>
+          </details>
+        </template>
+      </div>
       <div v-if="manage && t.unavailableReview" class="acb-box">
         <b>送验材料暂不可核实</b>
         <p>请检查原件和查看权限，或撤回本次送验后重新提交。</p>
@@ -275,18 +306,23 @@ function sendReview() {
             <small>{{
               choicesForBot.find((m) => m.value === candidate)?.description || '仅关联执行者，派发时重新核对原话题和权限。'
             }}</small>
+            <small v-if="t.canDispatch === false && t.executor && t.executor !== 'human' && t.stage === '待开始'">
+              当前无法派发，请核实原端、工程范围、执行者状态与委派权限。
+            </small>
             <Input v-model="handoff" aria-label="交接说明" placeholder="交接说明、退出依据与剩余工作" />
             <Button
-              v-if="last?.status === 'interrupted'"
+              v-if="last?.status === 'interrupted' && t.creator === board.actor"
               :disabled="!handoff.trim()"
               @click="run({ kind: 'verifyExit', job: last.job, reason: handoff })"
               >已核实退出和原结果</Button
             >
-            <Button :disabled="!candidate || !handoff.trim()" @click="run({ kind: 'assign', executor: candidate, reason: handoff })"
+            <small v-if="last?.status === 'interrupted' && t.creator !== board.actor">请由发起人在原工作台核实退出。</small>
+            <small v-if="last?.status === 'recoveryRequired'">请先在原工作台处理待恢复作业。</small>
+            <Button :disabled="!candidate || !handoff.trim() || !!activeAttempt || hasPendingRequest(t)" @click="run({ kind: 'assign', executor: candidate, reason: handoff })"
               >确认关联</Button
             >
             <Button
-              v-if="t.executor && t.executor !== 'human' && channel && !t.remoteOrigin"
+              v-if="t.executor && t.executor !== 'human' && channel && !t.remoteOrigin && t.creator === board.actor && t.stage === '待开始' && t.canDispatch !== false"
               :disabled="!!t.blocked"
               @click="emit('bot', 'dispatch')"
               >核对本次授权，前往原频道 <ArrowRight
@@ -315,11 +351,11 @@ function sendReview() {
               v-model="reviewAction"
               aria-label="目标状态"
               placeholder="选择状态"
-              :options="choices(['进行中', '等待中', '待确认', '成功', '取消', '未达成'])"
+              :options="choices(statusOptions)"
             />
             <Textarea v-model="reason" aria-label="状态说明" placeholder="下一步、交接成果或结束原因" />
             <Button
-              :disabled="!reason.trim() || !reviewAction"
+              :disabled="!reason.trim() || !statusOptions.includes(reviewAction)"
               @click="
                 run(
                   ['进行中', '等待中', '待确认'].includes(reviewAction)
@@ -405,7 +441,7 @@ function sendReview() {
               v-model="branch"
               aria-label="实测分支"
               placeholder="选择实测分支"
-              :options="eligible.map((p) => ({ value: p.id, label: p.scenario + ' · ' + p.combination }))"
+              :options="eligible.map((p) => ({ value: p.key, label: p.scenario + ' · ' + p.clauses.join('、') + ' · ' + p.combination }))"
             />
             <SingleSelect v-model="reviewer" aria-label="业务验收人" placeholder="指定业务验收人" :options="reviewers" />
             <Input v-model="uncovered" aria-label="未覆盖项" placeholder="未覆盖项" />
@@ -455,6 +491,7 @@ function sendReview() {
           <b>{{ a.actor }} · {{ a.status }}</b
           >{{ a.at }} · {{ a.permission }}
           <small v-for="s in a.skills" :key="s">{{ s }}</small>
+          <small v-if="a.candidate">隔离候选 · 返修 {{ a.candidate.rounds }} 轮 · {{ a.candidate.written ? '有写回回执' : a.candidate.passed ? '检查通过，待核对' : '检查待核实' }}</small>
           <small>技能执行须查原始回执</small>
           <button v-if="a.conversation && !a.cleared" class="accent" @click="emit('bot', 'record', a)">
             定位原轮次 · {{ a.job.slice(0, 10) }}
@@ -465,13 +502,13 @@ function sendReview() {
           {{ log.by }} · {{ log.label }} <small>{{ log.at }} {{ log.scope?.version }}</small>
         </p>
       </details>
-      <template v-if="ended && manage && last?.status === 'interrupted'">
+      <template v-if="ended && manage && t.creator === board.actor && last?.status === 'interrupted'">
         <Input v-model="handoff" aria-label="退出依据" placeholder="退出依据与剩余工作" />
         <Button :disabled="!handoff.trim()" @click="run({ kind: 'verifyExit', job: last.job, reason: handoff })"
           >已核实退出和原结果</Button
         >
       </template>
-      <Button v-if="ended && manage" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
+      <Button v-if="ended && manage" :disabled="!!activeAttempt" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
         >续办原目标</Button
       >
       <Button

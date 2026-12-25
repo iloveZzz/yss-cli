@@ -2,7 +2,7 @@ import type { InjectionKey } from 'vue'
 import type { BotMemory } from '@/services/workbench-bots'
 
 export function ignoreReference(row: BotMemory) {
-  return { kind: 'ignore_memory' as const, id: row.id, name: (row.topic || '默认').slice(0, 64) + ' #' + row.id.slice(0, 8) }
+  return { kind: 'ignore_memory' as const, revision: row.revision ?? 1, id: row.id, name: (row.topic || '默认').slice(0, 64) + ' #' + row.id.slice(0, 8) }
 }
 
 export const memoryActionsKey: InjectionKey<{

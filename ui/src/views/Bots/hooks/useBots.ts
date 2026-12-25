@@ -256,7 +256,8 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     ].filter(Boolean).join('，')
   })
   // The opt-in lives only in this composer, never in a persisted draft or a retry.
-  watch([routeKey, channelProject, resolvedRecipient, writeSummary, () => editor.value?.previewOnly, () => JSON.stringify(
+  watch([routeKey, channelProject, resolvedRecipient, writeSummary,
+    () => editor.value?.text.trim().startsWith('【隔离研发') ? editor.value.text : '', () => editor.value?.previewOnly, () => JSON.stringify(
     [resolvedRecipient.value, ...callableMembers.value].map(id => id && [id, lookup(id)?.deliveryTag]))],
   () => { approveWrites.value = false }, { flush: 'sync' })
   const dispatchRoute = computed<ChannelRoutePreview | undefined>(() => {
@@ -1194,6 +1195,12 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   const seenReplies = useStorage<Record<string, number>>('yss.bot.seenReplies', {})
   const favorites = useStorage<string[]>('yss.bot.favorites', [])
 
+  function discardTemporaryDraft(id: string) {
+    delete editors[id]
+    draftStore.clear(id)
+    writeLocal(localDraftKey(id), undefined)
+  }
+
   async function removeDeletedConversations(ids: string[], owners: string[]) {
     const deleted = new Set(ids)
     const removed = new Set(owners)
@@ -1514,7 +1521,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   }
 
   void refreshCatalog()
-  return { acknowledgeSupplement, infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
+  return { discardTemporaryDraft, acknowledgeSupplement, infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
     switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
     inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,

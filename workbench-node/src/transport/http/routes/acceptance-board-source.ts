@@ -1,4 +1,4 @@
-import { isAdoptionProduct, observationResult } from '../../../protocol/acceptance-board.js'
+import { attemptFinished, attemptHalted, isAdoptionProduct, observationResult } from '../../../protocol/acceptance-board.js'
 import type { Request } from 'express'
 import { sha256 } from '../../../protocol.js'
 import type {
@@ -126,6 +126,7 @@ export function channels(ctx: Context, board: LocalBoard, allowed: Set<string>) 
       {
         id: String(c.id),
         name: text(settings.name),
+        coordinator: current.hostId,
         conversation: String(conv.id),
         members,
         projects: rule?.projects.filter((p) => allowed.has(p)) ?? [],
@@ -151,6 +152,7 @@ export function original(ctx: Context, conversation: string, job: string, channe
     actor: text(bot.assistantName),
     projects: row.projectId ? [String(row.projectId)] : [],
     status: String(row.status),
+    repairClause: /^【(?:隔离研发|持续研发) [\w.:-]+ [\w.:-]+ \d+ ([\w.:-]+)】/.exec(text(bot.prompt).trim())?.[1],
     permission: text(bot.accessMode) || '未知',
     delegation: text(fields(bot.delegation).delegationId) || undefined,
     skills: rows(skills.sources).map(
@@ -161,6 +163,12 @@ export function original(ctx: Context, conversation: string, job: string, channe
         ' · ' +
         text(s.version).slice(0, 12),
     ),
+  }
+  if (text(bot.prompt).startsWith('【隔离研发 ')) {
+    const summary = ctx.botDelegation.boardRuns.summary(job)
+    attempt.repairRounds = summary?.rounds ?? 0
+    if (summary) attempt.delegation = summary.id
+    if (attempt.status === 'completed' && !summary?.passed) attempt.status = 'failed'
   }
   return { attempt, prompt: text(bot.prompt) }
 }
@@ -260,8 +268,8 @@ export function refreshLocal(ctx: Context, board: LocalBoard, local: BoardContex
       const { attempt, prompt } = live
       if (
         attempt.status !== prev.status &&
-        !['interrupted', 'completed', 'failed', 'canceled'].includes(prev.status) &&
-        ((!task.blocked && t.stage !== '已结束') || ['completed', 'failed', 'canceled', 'interrupted'].includes(attempt.status))
+        prev.status !== 'interrupted' && !attemptFinished(prev.status) &&
+        ((!task.blocked && t.stage !== '已结束') || attemptHalted(attempt.status))
       ) {
         applyBoard(local, board, {
           task: t.id,

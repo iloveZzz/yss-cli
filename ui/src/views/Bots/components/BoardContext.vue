@@ -19,9 +19,10 @@ import { ArrowLeft, ArrowUpRight, BookOpen, FolderTree, ClipboardList, X } from 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import SingleSelect from '@/components/SingleSelect.vue'
+import BoardCandidate from './BoardCandidate.vue'
 import BoardAttempt from './BoardAttempt.vue'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
-import { boardCombinations, boardPrompt, type Attempt, type Work } from '@/services/acceptance-board'
+import { repairCount, repairPrompt, boardCombinations, boardPrompt, type Attempt, type Work } from '@/services/acceptance-board'
 import { readSpec, type Reader } from '@/services/spec-reader'
 import { apiRequest } from '@/services/workbench'
 import type { BotRound } from '@/services/workbench-bots'
@@ -47,6 +48,7 @@ const belongs = (w: Work) =>
   w.attempts.some(
     (r) => r.conversation === props.conversation && !r.cleared && props.rounds.some((j) => j.id === r.job && j.bot.assistantId === r.bot),
   )
+const repairAC = ref('')
 const dispatch = computed(
   () =>
     !props.archived &&
@@ -90,7 +92,25 @@ const panel = ref('')
 const job = ref('')
 const selected = computed(() => (job.value ? attempts.value.find((a) => a.job === job.value) : attempts.value.at(-1)))
 const round = computed(() => props.rounds.find(r => r.id === selected.value?.job && r.bot.assistantId === selected.value?.bot))
-const records = computed(() => family.value.flatMap((w) => w.proofs.map((p) => ({ p, w }))).sort((a, b) => Date.parse(b.p.at) - Date.parse(a.p.at)))
+const records = computed(() => {
+  const rows = family.value.flatMap(w => w.proofs.map(p => ({ p, w })))
+  const scope = task.value?.scope
+  const linked = new Set(task.value?.links.filter(l => l.active).map(l => l.finding))
+  for (const { p } of rows) linked.delete(p.id)
+  // Follow only explicit, visible references. Never import another task's entire history.
+  if (scope && linked.size) {
+    const external = new Map<string, (typeof rows)[number] | null>()
+    for (const w of board.value?.tasks ?? []) {
+      if (w.scope?.spec !== scope.spec || w.scope.version !== scope.version || w.hidden) continue
+      for (const p of w.proofs) {
+        if (p.version !== scope.version || !linked.has(p.id)) continue
+        external.set(p.id, external.has(p.id) ? null : { p, w })
+      }
+    }
+    for (const row of external.values()) if (row) rows.push(row)
+  }
+  return rows.sort((a, b) => Date.parse(b.p.at) - Date.parse(a.p.at))
+})
 const combination = ref('')
 const combinations = computed(() => boardCombinations(records.value.map(({ p }) => p)))
 const current = computed(() => combination.value.trim() || combinations.value[0])
@@ -175,7 +195,13 @@ let initial = true
 watch(board, (b, before) => {
   if (!b || (before && before.identity !== b.identity)) {
     close(true)
-    trip.value = undefined
+    // A route change clears the old snapshot before the new one arrives. Retain
+    // only the expected return address until the next access check.
+    const saved = trip.value
+    const navigating = initial && !b && saved && (saved.returning
+      ? reference.value === saved.id && route.query.inspect === 'research'
+      : reference.value === saved.target && route.query.round === saved.round && route.query.inspect === 'record')
+    if (!navigating || readError.value) trip.value = undefined
     choice.value = ''
     if (!b) return
   }
@@ -222,6 +248,7 @@ watch(
     choice.value = combination.value = message.value = ''
     close(true)
     initial = true
+    repairAC.value = ''
     if (board.value) clear()
     void refresh()
   },
@@ -246,7 +273,14 @@ function openDetail(request: string) {
 }
 let returnFocus: unknown = window.history.state?.recordFocus
 function focusDetail(event: Event) {
-  if (typeof returnFocus !== 'string') return
+  if (typeof returnFocus !== 'string') {
+    const title = document.querySelector<HTMLElement>('.work-inspect .record-title')
+    if (panel.value === 'record' && title) {
+      event.preventDefault()
+      title.focus({ preventScroll: true })
+    }
+    return
+  }
   const element = document.querySelector<HTMLElement>('.work-inspect [data-detail="' + CSS.escape(returnFocus) + '"]')
   returnFocus = undefined
   if (!element) return
@@ -295,7 +329,7 @@ async function locate(w: Work, a?: Attempt) {
     return
   }
   if (props.pane === 'skill' && a.conversation !== props.conversation && !window.confirm('切换话题会重置当前技能参数，继续定位？')) return
-  if (!board.value) return
+  if (!board.value || detail.value?.w.id !== w.id || detail.value.p.job !== a.job) return
   const prior = {
     identity: board.value.identity,
     id: task.value.id,
@@ -356,11 +390,24 @@ async function correct(finding: string, job: string, product: string, active: bo
     <template v-if="dispatch && task.id === reference && !task.remoteOrigin && task.stage === '待开始'">
       <span
         >{{ execution?.name || '待核对助手' }} · {{ scopeLabel }} · {{ task.scope?.version.slice(0, 12) || '工程维护' }} ·
-        {{ execution?.skills.join('、') || '未指定技能' }} · 仅本轮只读，交付后停止</span
+        {{ execution?.skills.join('、') || '未指定技能' }} · 默认只读，交付后停止</span
       >
       <Button variant="outline" :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available" @click="fill">{{
         draft.trim() ? '请先处理原草稿' : '准备只读交办，发送前核对'
       }}</Button>
+      <details v-if="task.canDispatch && task.responsibility === '实现' && task.scope?.clauses.length">
+        <summary>委托持续研发</summary>
+        <p>选择验收条件后，可选择隔离研发或单轮逐次审批。</p>
+        <SingleSelect v-model="repairAC" aria-label="本次研发范围" placeholder="选择验收条件"
+          :options="task.scope.clauses.map(id => ({value:id,label:id + ' · 已用 ' + repairCount(task!,id) + '/3 轮'}))" />
+        <small v-if="repairCount(task,repairAC) >= 3">返修次数已用尽，请转人工核实。</small>
+        <BoardCandidate v-else :task="task" :team="team" :clause="repairAC"
+          :channel="board?.channels.find(c => c.id === owner)" :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available"
+          @draft="(ids, text) => emit('draft', ids, text)" />
+        <Button v-if="repairAC && repairCount(task,repairAC) < 3" variant="outline"
+          :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available || !repairPrompt(team,task,repairAC)"
+          @click="emit('draft',[task.executor],repairPrompt(team,task,repairAC))">单轮研发 · 逐次审批</Button>
+      </details>
     </template>
     <small v-if="message">{{ message }}</small>
     <Sheet
@@ -374,7 +421,7 @@ async function correct(finding: string, job: string, product: string, active: bo
       <SheetContent class="work-inspect" @open-auto-focus="focusDetail" @close-auto-focus="focusOriginal" :show-close-button="false" :layer-z-index="mobileTools ? 51 : undefined" @escape-key-down.prevent="clause ? clearClause() : preview ? (preview = '') : close()">
         <SheetHeader class="record-header">
           <div class="record-bar">
-            <SheetTitle class="record-title">
+            <SheetTitle class="record-title" tabindex="-1">
               <ClipboardList v-if="panel === 'record'" :size="18" /><BookOpen v-else :size="18" />
               {{ panel === 'record' ? '工作记录' : '调研与成果' }} <span>#{{ task.number }}</span>
             </SheetTitle>
@@ -401,7 +448,8 @@ async function correct(finding: string, job: string, product: string, active: bo
           :busy="writing || !!uncertain" :replies="replies" @draft="(key, value) => replies[key] = value"
           @answer="action => run(action, task)" @detail="openDetail" @locate="locateInput"
         />
-        <div v-if="task.scope" class="actions">
+        <div v-if="task.scope" class="actions" :class="{ 'record-clauses': panel === 'record' }">
+          <span v-if="panel === 'record'">验收条件</span>
           <button v-for="id in task.scope.clauses" :key="id" @click="readClause(id)">{{ id }}</button>
         </div>
         <template v-if="clause">
@@ -506,7 +554,7 @@ async function correct(finding: string, job: string, product: string, active: bo
   text-align: left;
 }
 :global(.work-inspect[data-slot='sheet-content']) {
-  width: min(100vw, 480px);
+  width: min(100vw, 510px);
   max-width: 100vw;
   --record-inset: 20px;
   padding: 0 var(--record-inset) 20px;
@@ -516,6 +564,15 @@ async function correct(finding: string, job: string, product: string, active: bo
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
+.record-clauses { gap: 5px 7px; color: var(--brand-color-text-secondary); }
+.record-clauses button {
+  min-height: 26px;
+  padding: 2px 8px;
+  background: var(--yss-colors-primary-bg);
+  border-radius: 5px;
+  font-size: 12px;
+}
+.record-clauses button:hover { text-decoration: underline; }
 .record-header {
   position: sticky;
   top: 0;
@@ -531,19 +588,20 @@ async function correct(finding: string, job: string, product: string, active: bo
   align-items: center;
   gap: 6px;
 }
-.record-bar { min-height: 42px; margin-right: -9px; gap: 2px; }
-.record-title { margin-right: auto; font-size: 16px; font-weight: 650; }
+.record-bar { min-height: 46px; margin-right: -6px; gap: 2px; }
+.record-title { outline: none; margin-right: auto; font-size: 16px; font-weight: 650; }
 .record-title svg { color: var(--yss-color-primary-control-active); }
 .record-title span, .record-links { color: var(--brand-color-text-secondary); font-size: 12px; font-weight: 450; }
 .record-title span { font-size: 14px; font-variant-numeric: tabular-nums; }
 .record-links { flex-wrap: wrap; }
 .record-links > span { margin-right: auto; }
-.record-links [data-slot='button']:last-child { margin-right: -8px; color: var(--yss-color-primary-control-active); }
+.record-links [data-slot='button']:last-child { margin-right: -5px; color: var(--yss-color-primary-control-active); }
 .record-back, .record-links [data-slot='button'] { gap: 4px; }
 .record-bar :deep(svg), .record-links :deep(svg) { flex: none; }
 @media (width < 720px) {
   :global(.work-inspect[data-slot='sheet-content']) { --record-inset: 15px; }
-  .record-bar { min-height: 48px; }
+  .record-bar { min-height: 54px; }
+  .record-clauses button { min-height: 34px; }
   .record-close { min-width: 44px; min-height: 44px; }
   .record-links { margin-top: -5px; }
 }
