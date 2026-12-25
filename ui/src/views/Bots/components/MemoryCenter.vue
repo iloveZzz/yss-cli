@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowUp, Bot, Brain, Gauge, Layers, Plus, ScanSearch, SlidersHorizontal, X } from '@lucide/vue'
+import { ArrowRight, ArrowUp, Bot, Brain, Check, Gauge, Layers, Plus, ScanSearch, SlidersHorizontal, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
+import { SwitchRoot, SwitchThumb } from 'reka-ui'
+import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -25,7 +26,7 @@ import './memory-center.css'
 
 const props = defineProps<{
   catalog: BotCatalog; view?: BotConversationView; draft?: BotDraft; canSend: boolean; blocked: boolean
-  message?: string; distilling: boolean; distillMessage: string
+  message?: string; topicPending?: boolean; distilling: boolean; distillMessage: string
   switchMode: (mode: ContextMode | 'exit' | 'fresh', discard: boolean) => Promise<void>
 }>()
 const emit = defineEmits<{ refresh: []; draft: [value:string]; references: [refs:BotComposerReference[]]
@@ -51,7 +52,8 @@ const channel = computed(() => props.catalog.catalog.channels.some(c => c.id ===
 const matching = computed(() => props.catalog.conversations.filter(c => c.ownerId === owner.value && (c.projectId ?? '') === project.value))
 const topics = computed(() => matching.value.filter(c => !c.archived && !c.temporaryClosed).map(c => ({value:c.id,label:c.title})))
 const records = computed(() => matching.value.filter(c => c.temporaryClosed).map(c => ({value:c.id,label:'临时话题 · ' + new Date(c.createdAt).toLocaleString() + ' · ' + c.id.slice(0,4)})))
-const view = computed(() => matching.value.some(c => c.id === route.query.conversation) &&
+const topicInScope = computed(() => matching.value.some(c => c.id === route.query.conversation))
+const view = computed(() => topicInScope.value &&
   props.view?.conversation.id === route.query.conversation && props.view?.conversation.ownerId === owner.value &&
   (props.view.conversation.checkout?.projectId ?? '') === project.value && !props.view.conversation.unavailableProject
   ? props.view : undefined)
@@ -61,6 +63,13 @@ const temp = computed(() => mode.value === 'temporary')
 const sealed = computed(() => view.value?.contextSession?.invalidatedNeedsFresh)
 const available = computed(() => conv.value && !conv.value.archived && !sealed.value && !conv.value.delegationIsolated && !channel.value)
 const {data,error,notice,busy,loading,save,reload,retryable} = useMemoryScope(() => scope.value, () => emit('refresh'))
+const saved = computed(() => notice.value === '已保存')
+watch(saved, (visible, _, cleanup) => {
+  if (!visible) return
+  const timer = window.setTimeout(() => { notice.value = '' }, 2200)
+  cleanup(() => window.clearTimeout(timer))
+})
+const feedback = computed(() => error.value || (!saved.value && notice.value) || (view.value && props.message))
 const options = computed(() => data.value?.options)
 const all = computed(() => entries(data.value))
 const pending = computed(() => all.value.filter(e => e.status === '待确认').length)
@@ -173,6 +182,7 @@ function ignore(e: Entry, replace = false) {
 }
 function remove(id:string) { emit('references', refs.value.filter(r => r.kind !== 'ignore_memory' || r.id !== id)) }
 function toggle(key: typeof actions[number]['key'], enabled:boolean) {
+  if (busy.value || loading.value) return
   if (key === 'memoryEnabled' && !enabled) dialog.value = '关闭个人记忆读取？'
   else void save({ action:key, enabled })
 }
@@ -186,37 +196,43 @@ function model() {
 <template>
   <div class="mc-root">
     <header class="mc-line">
-      <h1>记忆与上下文</h1>
-      <div class="mc-row">
-        <SingleSelect v-model="project" aria-label="工程" :disabled="busy || temp" :options="[{value:'',label:'未绑定工程'}, ...projects]" />
-        <SingleSelect v-model="owner" aria-label="助手" :disabled="busy || temp" :options="owners" placeholder="选择助手" />
+      <div class="mc-heading">
+        <h1>记忆与上下文</h1>
+        <span class="mc-feedback" role="status">
+          <span v-if="busy">保存中…</span>
+          <span v-else-if="saved && !error" class="mc-good"><Check :size="14" />已保存</span>
+        </span>
+      </div>
+      <div class="mc-pickers">
+        <SingleSelect v-model="project" content-class="mc-picker-menu" aria-label="工程" :disabled="busy || temp" :options="[{value:'',label:'未绑定工程'}, ...projects]" />
+        <SingleSelect v-model="owner" content-class="mc-picker-menu" aria-label="助手" :disabled="busy || temp" :options="owners" placeholder="选择助手" />
       </div>
     </header>
     <div class="mc-line mc-tabs">
-      <Tabs v-model="tab"><TabsList>
+      <Tabs v-model="tab"><TabsList moving-indicator class="segmented-tabs" aria-label="记忆与上下文">
         <TabsTrigger v-for="(label,i) in tabs" :key="label" :value="label"><component :is="[Brain,Layers,SlidersHorizontal][i]" :size="16" />{{ label }}</TabsTrigger>
       </TabsList></Tabs>
-      <Button v-if="tab === '记忆' && options" size="sm" :disabled="busy" @click="edit()"><Plus />新增记忆</Button>
-      <Button v-else-if="tab === '管理'" variant="outline" size="sm" @click="library()">返回记忆库</Button>
+      <div class="mc-tab-action">
+        <Button v-if="tab === '记忆' && options" size="sm" :disabled="busy" @click="edit()"><Plus />新增记忆</Button>
+        <Button v-else-if="tab === '管理'" variant="outline" size="sm" @click="library()">返回记忆库</Button>
+      </div>
     </div>
-    <div v-if="error || notice || (view && message)" class="mc-note mc-row" role="status">
-      {{ error || notice || message }}
-      <Button v-if="error" variant="outline" size="sm" @click="reload(true)">重新读取</Button>
-      <Button v-if="notice === '已归档'" variant="outline" size="sm" :disabled="busy" @click="save({action:'undoMemory'})">撤销</Button>
+    <div v-if="!identity || !scope.ownerId" class="mc-empty mc-workspace">
+      <p>请先选择可用助手和工程。</p>
+      <Button as-child variant="outline" size="sm"><RouterLink to="/bots">前往 Bot 工作区 <ArrowRight /></RouterLink></Button>
     </div>
-    <p v-if="!identity || !scope.ownerId" class="mc-empty">请先选择可用助手和工程。<RouterLink to="/bots">前往 Bot 工作区</RouterLink></p>
-    <p v-else-if="loading && !data" role="status" class="mc-empty">正在加载当前范围…</p>
-    <template v-if="data">
+    <LoadingSkeleton v-else-if="loading && !data" :variant="tab === '记忆' ? 'table' : 'form'" label="正在加载当前范围" />
+    <div v-else-if="data" :key="tab" class="mc-body">
       <MemoryLibrary v-if="tab === '记忆'" :key="owner + ':' + project + ':' + selectionVersion" :data="data" :entries="all" :applicable="applicable"
         :lean="mode === 'lean'" :ignored="ignored.map(r=>r.id)" :project="projectName" :checkable="canCheck" :busy="busy"
         :selected="selected" :initial-filter="filter" @edit="edit" @save="save" @archive="target=$event;dialog='归档记忆'"
         @project="manage" @counts="dialog='如何计算'" @check="dialog='试一试'" @source="choose" />
       <template v-else-if="tab === '上下文'">
-        <div class="mc-line">
-          <div class="mc-row"><Bot :size="16" />
-            <SingleSelect v-if="!channel && !temp" :model-value="conv?.id" :options="topics" aria-label="选择话题" placeholder="选择话题" @update:model-value="choose($event)" />
+        <div class="mc-line mc-context-tools">
+          <div class="mc-row mc-topics"><Bot :size="16" />
+            <SingleSelect v-if="!channel && !temp" class="mc-topic" content-class="mc-picker-menu" :model-value="conv?.id" :options="topics" aria-label="选择话题" placeholder="选择话题" @update:model-value="choose($event)" />
             <strong v-else>{{ conv?.title || identity?.label }}</strong>
-            <SingleSelect v-if="records.length && (!temp || conv?.temporaryClosed)" :model-value="conv?.temporaryClosed ? conv.id : ''" :options="records" aria-label="回看临时记录" placeholder="回看临时记录" @update:model-value="choose($event)" />
+            <SingleSelect class="mc-topic" content-class="mc-picker-menu" v-if="records.length && (!temp || conv?.temporaryClosed)" :model-value="conv?.temporaryClosed ? conv.id : ''" :options="records" aria-label="回看临时记录" placeholder="回看临时记录" @update:model-value="choose($event)" />
           </div>
           <Button v-if="temp" variant="outline" size="sm" :disabled="locked" @click="conv?.temporaryClosed ? choose(conv.temporaryOrigin!) : context('exit')">返回原话题</Button>
           <Popover v-else-if="available" v-model:open="menu">
@@ -228,7 +244,11 @@ function model() {
           </Popover>
         </div>
         <p v-if="channel" class="mc-note">频道仅展示获准的工程共享资料，不使用个人记忆。</p>
-        <p v-else-if="!view" class="mc-empty">请选择当前范围的话题。<RouterLink to="/bots">前往 Bot 工作区</RouterLink></p>
+        <LoadingSkeleton v-else-if="!view && topicPending && topicInScope" variant="detail" label="正在读取话题" />
+        <div v-else-if="!view" class="mc-empty mc-workspace">
+          <p>{{ topics.length ? '请选择当前范围的话题。' : '当前范围暂无可选话题。' }}</p>
+          <Button as-child variant="outline" size="sm"><RouterLink to="/bots">前往 Bot 工作区 <ArrowRight /></RouterLink></Button>
+        </div>
         <div v-else class="mc-grid">
           <MemoryRound :view="view" :entries="all" :applicable="applicable || []" :blocked="locked" @show="library" @ignore="ignore" @denied="reload()" />
           <section v-if="conv?.temporaryClosed" class="mc-panel">
@@ -271,15 +291,24 @@ function model() {
         </div>
       </template>
       <div v-else-if="options && data.budget" class="mc-grid mc-management">
-        <section class="mc-panel">
-          <strong>{{ identity?.label }} · 个人记忆</strong>
-          <small>适用于本助手在各工程的普通单聊。临时话题始终关闭两项。</small>
-          <label v-for="action in actions" :key="action.key" class="mc-policy">
-            <Checkbox :model-value="options[action.key] === true" :disabled="busy || loading" @update:model-value="toggle(action.key,$event===true)" />
-            <span><strong>{{ action.label }}</strong><small>{{ action.hint }}</small></span>
-          </label>
-          <div class="mc-note">{{ options.memoryEnabled ? '允许读取' : '不读取已有记忆' }} · {{ options.memoryCandidatesEnabled ? '可生成待确认建议' : '不生成候选' }}</div>
-          <Button size="sm" variant="outline" @click="tab='上下文'">查看话题状态 ›</Button>
+        <section class="mc-panel mc-preferences">
+          <div>
+            <strong>{{ identity?.label }} · 个人记忆</strong>
+            <small>适用于本助手在各工程的普通单聊。临时话题不读取个人记忆，也不生成候选。</small>
+          </div>
+          <div>
+            <label v-for="action in actions" :key="action.key" class="mc-policy">
+              <span><strong>{{ action.label }}</strong><small>{{ action.hint }}</small></span>
+              <SwitchRoot class="mc-switch" :aria-label="action.label" :aria-disabled="busy || loading"
+                :model-value="options[action.key] === true" @update:model-value="toggle(action.key, $event === true)">
+                <SwitchThumb />
+              </SwitchRoot>
+            </label>
+          </div>
+          <div class="mc-line">
+            <small>{{ options.memoryEnabled ? '允许读取' : '不读取已有记忆' }} · {{ options.memoryCandidatesEnabled ? '可生成待确认建议' : '不生成候选' }}</small>
+            <Button size="sm" variant="outline" @click="tab='上下文'">查看话题状态 <ArrowRight /></Button>
+          </div>
         </section>
         <section class="mc-panel">
           <div class="mc-line"><strong>个人记忆容量</strong><button class="mc-link" @click="dialog='如何计算'">如何计算</button></div>
@@ -299,17 +328,22 @@ function model() {
           <hr /><strong>按需使用 AI</strong>
           <small>{{ !writing || !available ? '当前话题不允许提炼个人候选。' : !sources.length ? '还没有获准提炼的已发送输入。' : '运行前可核对来源，候选须确认才生效。' }}</small>
           <Button size="sm" variant="outline" :disabled="!writing || !available || !sources.length || locked || distilling" @click="dialog='核对提炼来源'">{{ distilling ? '正在提炼…' : '从对话提炼 · 调用模型' }}</Button>
-          <p role="status">{{ distillMessage }}</p>
+          <p v-if="distillMessage" role="status">{{ distillMessage }}</p>
           <BotMemoryTidyDrawer v-if="options.memoryEnabled" scope="personal" :owner-id="owner" :projects="catalog.projects" @applied="reload()" />
         </section>
       </div>
       <p v-else class="mc-note">频道仅可查看当前工程共享资料。</p>
-    </template>
+    </div>
+    <div v-if="feedback" class="mc-note mc-row mc-notice" role="status">
+      {{ feedback }}
+      <Button v-if="error" variant="outline" size="sm" @click="reload(true)">重新读取</Button>
+      <Button v-if="notice === '已归档'" variant="outline" size="sm" :disabled="busy" @click="save({action:'undoMemory'})">撤销</Button>
+    </div>
     <Dialog :open="!!dialog" @update:open="value => { if (!value) dialog='' }">
       <DialogContent class="mc-dialog" :class="dialog === '工程资料与治理' ? 'sm:max-w-4xl' : 'sm:max-w-xl'">
         <DialogTitle>{{ dialog }}</DialogTitle>
         <DialogDescription class="sr-only">核对当前助手、工程和话题的记忆与上下文</DialogDescription>
-        <p v-if="notice" role="alert">{{ notice }}</p>
+        <p v-if="notice && !saved" role="alert">{{ notice }}</p>
         <MemoryCheck v-if="['检查草稿','试一试'].includes(dialog) && canCheck && conv && options && data"
           :id="conv.id" :scope="scope" :version="conv.version" :revision="options.revision" :fact-revision="data.factRevision"
           :draft="draft?.text || ''" :references="refs" :entries="all" :locked="locked" @view="library" @ignore="ignore" @refresh="reload()" />

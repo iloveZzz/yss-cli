@@ -380,7 +380,13 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       <div v-if="!kanban" class="acb-grid acb-ac acb-head">
         <span>需求 / 验收条件</span><span>工作状态</span><span>团队任务</span><span>进展与验收依据</span>
       </div>
-      <section v-for="{ fr, items, ids, checked, linked } in acGroups" :key="fr">
+      <section
+        v-for="{ fr, items, ids, checked, linked } in acGroups"
+        :key="fr"
+        :class="{ 'acb-scope-tree': !kanban }"
+        role="group"
+        :aria-label="fr"
+      >
         <div class="acb-group acb-scope-group">
           <Checkbox
             v-if="!kanban"
@@ -390,10 +396,13 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
             @update:model-value="selectClauses(ids, $event === true)"
           />
           <button :aria-expanded="!clauseFold.has(fr)" @click="toggle(fr, clauseFold)">
-            <component :is="clauseFold.has(fr) ? ChevronRight : ChevronDown" /><FileText class="accent" />
-            <span>{{ fr }} {{ reader?.frs.find((c) => c.id === fr)?.title }}</span>
-            <small>{{ items.length }} 条</small>
-            <progress :value="linked" :max="items.length" />{{ linked }}/{{ items.length }} 已关联
+            <span class="acb-scope-name">
+              <component :is="clauseFold.has(fr) ? ChevronRight : ChevronDown" /><FileText class="accent" />
+              <span>{{ fr }} {{ reader?.frs.find((c) => c.id === fr)?.title }}</span>
+            </span>
+            <small class="acb-scope-count">
+              <progress aria-hidden="true" :value="linked" :max="items.length" />{{ linked }}/{{ items.length }} 已关联
+            </small>
           </button>
         </div>
         <template v-if="!clauseFold.has(fr)">
@@ -406,8 +415,11 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
                 @update:model-value="selectClauses([c.id], $event === true)"
               />
               <button :data-clause="c.id" @click="emit('clause', c.id)">
-                <small>{{ c.id }}</small>　{{ c.title }}
-                <small v-if="(c.frRefs?.length ?? 0) > 1">另 {{ c.frRefs!.length - 1 }} 项需求</small>
+                <small>{{ c.id }}</small>
+                <span>
+                  {{ c.title }}
+                  <small v-if="(c.frRefs?.length ?? 0) > 1">另 {{ c.frRefs!.length - 1 }} 项需求</small>
+                </span>
               </button>
             </div>
             <span

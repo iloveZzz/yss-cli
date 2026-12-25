@@ -3,6 +3,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Brain, FileText } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { errorMessage } from '@/services/workbench'
 import { getBotTrace, type BotConversationView, type BotTrace } from '@/services/workbench-bots'
@@ -64,7 +65,7 @@ watch([round, () => job.value?.status, refresh, () => props.view.contextSession?
     <div class="mc-line"><strong>使用明细</strong><SingleSelect v-if="choices.length" v-model="round" aria-label="选择轮次" :options="choices" /></div>
     <p v-if="view.contextSession?.invalidatedNeedsFresh" class="mc-note">此话题已封闭，请新建干净话题。原执行回执可在 Bot 里核对。</p>
     <p v-else-if="!job" class="mc-note">本话题尚无已发送记录。</p>
-    <p v-else-if="pending" role="status">正在读取本轮记录…</p>
+    <LoadingSkeleton v-else-if="pending" variant="detail" label="正在读取本轮记录" />
     <p v-else-if="error" role="alert">{{ error }} <Button variant="outline" size="sm" @click="refresh++">重试</Button></p>
     <template v-else>
       <div class="mc-line"><strong>末次占用 · {{ reading?.ratio != null ? Math.round(reading.ratio * 100) + '%' : '未采集' }}</strong>

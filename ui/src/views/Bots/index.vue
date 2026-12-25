@@ -4056,10 +4056,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
       :can-send="canSend && canChange && hasTask && !hasPendingUploads && !hasFailedUploads && !editor?.reviewDraft &&
         !needsProject && !needsExplicitModel && !imageDispatchBlock && !!recipient && !!availability?.available && !receiving"
       :blocked="!!active || hasReceipt || !!optimisticRound || operation || !!switchingTo"
+      :topic-pending="!!switchingTo || (!!selected && !conversationReady && !conversationReadError)"
       :message="errors[selected] || conversationReadError" :switch-mode="switchContext" :distilling="distillBusy"
       :distill-message="distillError || distillNotice" @refresh="refreshConfiguration" @draft="state.changeDraft"
       @references="state.changeTaskDetails({composerReferences:$event})" @handoff="handleGenerateHandoff" @send="send" @distill="handleLearnDistill" />
-    <p v-else role="status" class="p-6">{{ catalogError || '正在读取助手…' }}</p>
+    <p v-else-if="catalogError" role="alert" class="p-6">{{ catalogError }}</p>
+    <LoadingSkeleton v-else class="p-6" variant="detail" label="正在读取助手" />
     <BotHandoffPanel v-if="handoffOpen && view && conv && !dshReadOnlyView && !channelOwner" :key="conv.id"
       v-model:open="handoffOpen" :facts-only="handoffFactsOnly" :view="view" :target-id="recipient?.id"
       :limited="!!runtime && !isExecutableAgentHost(runtime.host)" :active="!!active || hasReceipt" :save-draft="state.saveDraft"
