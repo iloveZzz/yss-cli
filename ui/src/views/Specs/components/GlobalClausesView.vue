@@ -201,11 +201,11 @@ defineExpose({ refresh, loading })
                   <MarkdownReading v-if="row.summary && row.summary !== row.title" class="clause-description"
                     mode="disclosure" :source="row.summary" :preview-source="clausePreview(row)"
                     :headers="row.headers" :label="row.id + ' 条款'" />
-                  <span class="clause-origin-inline row-sub">{{ row.specTitle }} · {{ row.projectName }}</span>
+                  <span class="clause-origin-inline row-sub">{{ row.specTitle }} · {{ row.projectName }}{{ row.specVersion ? " · " + row.specVersion.slice(0,10) : "" }}</span>
                 </TableCell>
                 <TableCell class="clause-origin whitespace-normal wrap-anywhere">
                   {{ row.specTitle }}
-                  <span class="row-sub">{{ row.projectName }}</span>
+                  <span class="row-sub">{{ row.projectName }}<span v-if="row.specVersion" :title="row.specVersion"> · {{ row.specVersion.slice(0,10) }}</span></span>
                 </TableCell>
               </TableRow>
             </TableBody>

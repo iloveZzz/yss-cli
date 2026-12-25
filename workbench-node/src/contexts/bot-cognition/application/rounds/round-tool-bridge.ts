@@ -142,20 +142,12 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
         (runtime.thinkingLevel ?? null) !== params.thinkingLevel)) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '本轮接手助手的模型已变化，请重新核对。', 409)
     }
-    if (params.host === 'opencode' && (!assistant || !conversation || conversation.archived === true ||
-        (params.channelId && (!channel || !Array.isArray(memberIds) || !memberIds.includes(assistantId))) ||
-        ctx.contextSync?.isConversationInvalidated(convId) || controller.signal.aborted || ctx.isClosing())) {
-      throw new WorkbenchError('CONCURRENT_CHANGE', '会话或接手成员已失效，请重新核对。', 409)
-    }
     return { assistant, channel, memberIds, conversation }
   }
 
   const product = await channelHome(ctx, params, verifyRecipient)
   const verifyWriteScope = async (path?: string, committing = false, pushing = false) => {
     const checkGuidance = () => {
-      if ([...ctx.activeJobs?.get(jobId)?.openCodeGuidance?.values() ?? []].some(item => item.status !== 'consumed')) {
-        throw new WorkbenchError('CONFLICT', '轮中引导尚未处理。请先核对最新指令，再决定是否修改文件。', 409)
-      }
       checkInteractionWrite()
       if (!committing && gitTools?.writingBlocked)
         throw new WorkbenchError('CONFLICT','本轮提交已开始，请在新一轮继续修改。',409)
@@ -307,7 +299,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     assistantId,
     assistantName: params.assistantName ?? assistantId,
     projectId: params.boundProjectId,
-    channelId: params.channelId,
+    channelId: params.delegation?.sourceChannel ?? params.channelId,
     rootConversationId: params.delegation?.rootConversationId ?? convId,
     rootConversationTitle: params.delegation?.rootConversationTitle ?? params.convTitle,
     rootJobId: params.delegation?.rootJobId ?? jobId,
@@ -320,7 +312,9 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
       ? params.boundProjectId
       : (params.delegation?.holdsProjectWriteLock ?? null) },
   }
-  const canDispatch = params.channelCall ? params.channelCall !== 'member' && !!adapter?.channelCollaboration?.delegate
+  const memberRelay = params.channelCall === 'member' && !!params.delegation?.sourceChannel &&
+    params.delegation.effectivePermission === 'readOnly' && !params.delegation.treeRoot && !params.delegation.matterInvitationId
+  const canDispatch = params.channelCall ? (params.channelCall !== 'member' || memberRelay) && !!adapter?.channelCollaboration?.delegate
     : !params.isChannel && !adapter?.ordinaryOnly
   const originalTools = !params.limitToPreview && canDispatch && delegation && (!params.fromQueuedNote || params.accessMode !== 'readOnly') && !params.fromExternalRequest
     ? delegation.createToolBridge(caller) ?? undefined : undefined
@@ -467,7 +461,6 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
         payload: { projectId, path, reason, uncertain: false }, createdAt: new Date().toISOString() }] })
     },
     host: params.host,
-    textToolErrorCodes: params.host === 'opencode' || params.host === 'mcode',
     allowFileTools: hasCheckout && !params.home,
     verifyToolResult: params.channelCall ? verifyRecipient : undefined,
     verifyToolAccess: params.channelCall ? async () => {
@@ -486,7 +479,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     } : undefined,
     resultBatch, getContextWatermark,
     ...hooks,
-    ...(!params.automatedMatter && !params.channelMaterials && !params.matterExpert && (params.host !== 'opencode' || (hasCheckout && !scopeBlocked)) ? wordTools : {}),
+    ...(!params.automatedMatter && !params.channelMaterials && !params.matterExpert ? wordTools : {}),
     gitTools,
     ...(product?.tools ? {channelHomeTools: product.tools} : {}),
     ...(fileIntent || product ? {canWritePath: (path:string) => allowed(path) && allowedWrite(path) && !gitTools?.writingBlocked} : {}),
@@ -532,8 +525,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
               }, signal)
               if (answer.trim()) {
                 clarificationNeeded = false
-                // Clarifying a history gap does not change OpenCode's existing directory grant.
-                needsFreshApproval = params.host !== 'opencode' || params.accessMode !== 'fullAccess'
+                needsFreshApproval = true
                 restrict(answer)
               }
               throw new WorkbenchError('CONFLICT', '尚未执行。请先核对此答复并调整方案：' + answer, 409)
@@ -785,7 +777,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     nextModelRequest: resultBatch.nextRequest,
     checkWrites: () => checkWrittenFiles(params, () => verifyScope(false)),
     checkDelivery: product?.checkDelivery,
-    verifyRecipient: params.channelCall || product?.tools || params.host === 'opencode' ? verifyRecipient : undefined,
+    verifyRecipient: params.channelCall || product?.tools ? verifyRecipient : undefined,
     wasQuestionDisconnected: () => questionDisconnected,
     releaseApprovalClaim: () => {
       approvals.release()

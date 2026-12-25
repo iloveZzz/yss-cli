@@ -1,0 +1,362 @@
+.pulse,
+.pulse button,
+.quickmsgs,
+.todoitem,
+.todoitem > button,
+.pulse button span,
+.flag {
+  display: flex;
+  align-items: center;
+}
+.pulse {
+  margin: 12px var(--pad) 0;
+  padding: 5px 8px;
+  gap: 8px;
+  background: #f4f7fb;
+  border: 1px solid #e9eef5;
+  border-radius: 10px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.pulse button {
+  gap: 7px;
+  font-size: 13px;
+  height: 30px;
+  min-height: 28px;
+  padding: 0 10px;
+  color: var(--dim);
+}
+.pulse strong {
+  font-size: 15px;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pulse button[aria-pressed='true'],
+.quickmsgs button[aria-pressed='true'] {
+  color: var(--blue);
+  background: #e3ecff;
+}
+.pulse button.offline {
+  color: #a75911;
+}
+.pulse button:last-child {
+  font-size: 12px;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8995a9;
+}
+.d1 {
+  background: #4674e5;
+}
+.d2 {
+  background: #cc8120;
+}
+.d3 {
+  background: #9568cf;
+}
+.d4 {
+  background: #299274;
+}
+.flag {
+  width: max-content;
+  font-size: 12px;
+  padding: 2px 7px;
+  line-height: 19px;
+  border-radius: 6px;
+  background: #f2f4f8;
+  color: var(--dim);
+}
+.f1 {
+  background: #edf3ff;
+  color: #265bc4;
+}
+.f2 {
+  background: #fff3df;
+  color: #95550a;
+}
+.f3 {
+  background: #f4eeff;
+  color: #7544b6;
+}
+.f4 {
+  background: #eaf7f1;
+  color: #21775e;
+}
+.hierarchy .ownercol span,
+.hierarchy .skillcol span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hierarchy .ownercol small {
+  color: var(--dim);
+  font-size: 12px;
+}
+.hierarchy .skillcol span {
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 21px;
+  letter-spacing: 0;
+  color: var(--dim);
+  padding-right: 14px;
+}
+.hierarchy .ownercol {
+  padding-right: 9px;
+}
+.hierarchy .treeline {
+  min-height: 46px;
+}
+.hierarchy .treeaction {
+  padding-bottom: 8px;
+}
+@media (min-width: 1120px) {
+  .hierarchy {
+    --columns: minmax(0, 1fr) 23% 10% 16% 8% 60px;
+    --indent: 20px;
+  }
+}
+@media (min-width: 1120px) and (max-width: 1320px) {
+  .hierarchy {
+    --columns: minmax(0, 1fr) 19% 10% 16% 8% 58px;
+    --indent: 17px;
+  }
+}
+@media (min-width: 781px) and (max-width: 1119px) {
+  .hierarchy {
+    --columns: minmax(0, 1fr) 13% 19% 11% 58px;
+  }
+}
+.taskboard {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.taskboard .lane3 {
+  background: #f6f3fb;
+}
+.taskboard .lane4 {
+  background: #eff7f4;
+}
+.taskboard .task .meta {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.taskboard .task .person {
+  flex-wrap: wrap;
+}
+.taskboard .lane .task {
+  overflow-wrap: anywhere;
+}
+.todos {
+  padding: 0 var(--pad) 32px;
+}
+.todos section h3 {
+  font-size: 14px;
+  background: #f4f6fa;
+  border-radius: 6px;
+  padding: 10px 13px;
+  margin: 0 0 3px;
+  color: var(--ink);
+}
+.todos section {
+  padding-bottom: 22px;
+}
+.todoitem {
+  border-bottom: 1px solid var(--line);
+  padding: 0 12px;
+  gap: 7px;
+}
+.todoitem > button:not([role='checkbox']) {
+  padding: 10px 6px;
+  min-width: 0;
+  flex: 1;
+  height: auto;
+  gap: 10px;
+  white-space: normal;
+  text-align: left;
+  font-size: 14px;
+}
+.todoitem small {
+  display: block;
+  color: var(--dim);
+  font-size: 12.5px;
+  font-weight: 400;
+  margin-top: 2px;
+}
+.todoitem > button > small {
+  flex-shrink: 0;
+}
+.todoitem > svg {
+  width: 17px;
+}
+.drawerbody textarea {
+  font: inherit;
+  display: block;
+  padding: 11px 12px;
+  line-height: 1.6;
+  width: 100%;
+  max-width: 100%;
+  background: white;
+  border-radius: 8px;
+  border: 1px solid #cfd7e5;
+  color: inherit;
+  resize: vertical;
+}
+.drawerbody textarea:focus {
+  outline: 2px solid #7897ec;
+}
+.drawerbody .wideaction {
+  width: 100%;
+  margin-top: 16px;
+}
+.quickmsgs {
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.quickmsgs button {
+  padding: 0 9px;
+  font-size: 12px;
+  min-height: 30px;
+}
+.meta15 {
+  font-size: 12px;
+  color: var(--dim);
+  padding: 8px 0 2px;
+  overflow-wrap: anywhere;
+}
+.actionlist p {
+  font-size: 13px;
+  margin: 6px 0;
+}
+.drawerbody .setupbox [data-slot='select-trigger'] {
+  width: 100%;
+}
+@media (max-width: 1250px) {
+  .taskboard {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .pulse {
+    gap: 1px;
+  }
+  .pulse button {
+    padding: 0 7px;
+  }
+}
+@media (max-width: 900px) {
+  .taskboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pulse button {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .pulse strong {
+    font-size: 13px;
+  }
+  .pulse {
+    margin-top: 8px;
+  }
+}
+@media (max-width: 780px) {
+  .flag {
+    font-size: 11px;
+    padding: 1px 5px;
+  }
+  .pulse .grow {
+    display: none;
+  }
+  .pulse {
+    padding: 4px;
+  }
+  .chrome .viewas .seg button {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+  .chrome > button.small {
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
+  .heading .settings {
+    padding: 0 6px;
+  }
+  .heading .primary {
+    font-size: 12px;
+    padding: 0 8px;
+  }
+  .heading > div:first-child {
+    min-width: 115px;
+  }
+  .pulse button:last-child {
+    font-size: 11px;
+  }
+  .pulse .dot {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .taskboard {
+    grid-template-columns: 1fr;
+  }
+  .pulse button {
+    font-size: 11px;
+    min-height: 23px;
+    height: 23px;
+    padding: 0 4px;
+  }
+  .pulse {
+    justify-content: space-around;
+  }
+  .todoitem {
+    padding: 0 4px;
+  }
+  .chrome .viewas {
+    gap: 0;
+  }
+  .chrome {
+    gap: 3px;
+  }
+  .context {
+    font-size: 11px;
+  }
+  .tabs button {
+    font-size: 13px;
+  }
+  .heading .primary svg {
+    display: none;
+  }
+}
+@media (min-width: 781px) and (max-width: 890px) {
+  .hierarchy {
+    --columns: minmax(0, 1fr) 15% 12% 58px;
+  }
+}
+.hierarchy .skillcol span {
+  font-family: inherit;
+}
+@media (max-width: 780px) {
+  .node .nodebtn {
+    min-width: 0;
+  }
+  .hierarchy .treeline {
+    min-height: 41px;
+  }
+}
+.checksummary {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 7px 10px;
+  font-size: 13px;
+  background: #f4f7fa;
+  padding: 12px 15px;
+  border-radius: 8px;
+  margin-top: 14px;
+}
+.checksummary b {
+  font-weight: 500;
+  color: var(--dim);
+}

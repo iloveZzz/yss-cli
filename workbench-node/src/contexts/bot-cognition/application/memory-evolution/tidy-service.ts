@@ -171,7 +171,6 @@ export class BotTidyService {
     const flightKey = scope + ':' + ownerId
     if (this.inFlightTidy.has(flightKey)) throw new WorkbenchError('CONFLICT', '正在体检中，请勿重复发起。', 409)
     const target = this.target(scope, ownerId)
-    if (target?.host === 'mcode') requireAnalysisHost(target, 'memory-tidy', scope === 'personal')
     const snapshot = tidySnapshot(this.deps, scope, ownerId, actor)
     const now = new Date().toISOString()
     const planId = newId()

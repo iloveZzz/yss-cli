@@ -238,6 +238,7 @@ yss workbench clauses --root . --dimension ac --q "$keyword" --limit 50 --json
 ```
 
 - `query` 可用重复的 `--project` 和 `--spec` 筛选，用 `--activity active|inactive|all` 选择登记范围，`--source-problems` 查找来源异常。单份个人规格用 `--spec-id` 或 `--source` 二选一。路径相对 `--root`，省略工程根时使用当前 Git 根。指定根查询找不到匹配工程时返回错误，避免扩大查询范围。
+- 支持原文线索的服务另返回 `mentions` 和 `mentionCoverage`。前者按原文位置列出完整编号、材料版本和可读摘录。只查本稿、登记交互说明和能确认归属的直引报告。线索、页面索引和明确排除项不计作实测。`partial` 表示仅查到部分材料，旧服务缺字段时仍可查原有证据。场景、操作和观察分别看 `scenario`、`action` 和 `observation`。
 - `spec-reader` 的 `result` 给出可读的 `text`、`version`、`frs`、`acs`、`evidence` 和 `notices`。按原件核对来源、版本、条款、条件、实际观察与限制。`spec-source` 单独查文本与摘要。`clauses` 按单份个人或团队规格（`--team-spec-id`）查询原有条款，或按 `--dimension fr|ac` 检索列表，`--offset` 与 `--limit` 分页。
 - 旧收藏中的进度筛选不影响查询。旧规格流程、问题答复、状态建议、轮次上报及相关历史命令已停用，旧写入直接拒绝。独立的作业查询、停止、错误处理和安全控制仍按各自授权运行。
 
@@ -268,45 +269,11 @@ yss workbench bot stop --request-id export-case-02 --json
 
 `status` 分别返回受理状态和作业状态，等待到期见 `waitExpired`，待答复问题见 `pendingInputIds`。`result` 返回公开答复、文件证据及按作业关联的正式验收回执。答复不完整时，`replyIncompleteReason` 给出原因。已留存的单条活动超过长度上限时为 `activityTextTruncated`。文件证据未采集完整时，`evidence.changeCount` 为 `null`。查询成功的退出码表明查询操作成功，业务结果应读取答复及原验收回执。`stop` 后用 `status` 核对实际终态。
 
-#### 使用 MiniMax Code 助手
+#### 切换已下线的助手运行时
 
-在 Apple 芯片 Mac 的工作台中打开助手设置，选择 **MiniMax Code**。首版适配本机已安装的 `mcode 0.8.8`。使用 Magpie 等第三方服务无需登录 MiniMax 官方账号。在 Magpie 中为 MiniMax Code 启用模型后，点击「重新检测」，选择接收任务的服务与模型（例如 `Magpie` 下的 `group~yss`），确认后保存。
+工作台支持 Pi 和 DeepSeek Harness（DSH）。原来使用 MiniMax Code 或 OpenCode 的助手保留历史记录，暂停执行。系统不会把任务自动转交给其他运行时。
 
-YSS 可从工作台主机的 `~/.minimax/config.yaml` 识别使用标准本机配置的 Magpie，以及无需密钥的本机回环网关。同名服务优先采用 YSS 专用配置。其他需要密钥的服务和官方模型请按「查看安装和专用配置指引」单独配置。可用「测试连接」发送固定内容，可能消耗服务额度。请勿将密钥写进任务正文。
-
-使用上面的 `bot run` 命令指定该助手即可。单聊续办沿用原接收方。服务地址、账号或模型变化时，请核对专用配置，需要切换时另开会话。只使用 YSS 受控工具，完全访问也仅能修改授权范围内的文件。需要确认的文件修改回到工作台原问题卡处理。首版不提供终端、桌面和浏览器操控、Home 跨仓、跨 Bot 委派及自动交付。
-
-#### 使用 OpenCode 助手
-
-在执行工作台的 Apple 芯片 Mac 上按 [OpenCode 官方说明](https://opencode.ai/docs/) 安装 2.5.1。工作台优先寻找 `~/.opencode/bin/opencode`，也支持通过工作台进程的 `YSS_OPENCODE_EXECUTABLE` 指定绝对路径。当前版本需要 macOS 的 `sandbox-exec`，无法建立隔离时会停止。助手设置选择 **OpenCode → 重新检测**。免登录目录仅展示本版已配置兼容路线且本机 OpenCode 仍列出的模型。免登录消息和所选材料也会发送至 `opencode.ai`。
-
-YSS 不读取个人终端的登录、插件、工程配置或环境密钥。要使用已授权的 OpenCode 服务或自配 OpenAI 兼容服务，在「安装与专用配置」显示的工作台数据目录下编辑 `opencode/providers.json`。文件归执行用户所有，权限设为 `600`，不要把它加入项目或发到对话。以下为格式示例，使用前删除不用的服务，替换示例值。
-
-```json
-{
-  "free": true,
-  "providers": [
-    {
-      "name": "Team",
-      "apiKey": "替换为专用的OpenCode密钥",
-      "models": [{ "id": "team-model-id" }]
-    },
-    {
-      "name": "Local",
-      "baseURL": "http://127.0.0.1:8080/v1",
-      "models": [{ "id": "local-vision", "image": true, "imageLimits": { "maxPerMessage": 4, "minEdge": 16, "maxAspectRatio": 100 }, "levels": ["low", "high"] }]
-    }
-  ]
-}
-```
-
-- `free` 默认为 `true`，设为 `false` 隐藏免登录选项。`name` 使用不同的非敏感账号别名，最长 28 个字符，限英文字母、数字、下划线和短横线，首字符为字母或数字。保留 `OpenCode-Free` 给免登录服务。
-- 省略 `baseURL` 时使用 OpenCode 官方 OpenAI 兼容接口，需专用 `apiKey`。自配服务使用 HTTPS 或本机回环 HTTP 地址，工作台在地址末尾追加 `/chat/completions`，按服务要求设置 `apiKey`。只支持流式对话接口，服务需支持工具调用。不能在地址里嵌入凭据或查询参数。
-- 仅在服务明确支持时声明 `image` 和 `levels`。未声明图片能力时只能发文字。档位须与服务支持的推理强度一致，省略时使用模型默认。目录识别只代表完成配置，实际授权及模型响应以试连为准。
-- 图片模型可按服务要求填写 `imageLimits`。示例中的 `maxPerMessage` 表示单条最多 4 张，`minEdge` 表示短边至少 16 像素，`maxAspectRatio` 表示长边最多是短边的 100 倍。未设置时仍受工作台本身的限制。
-- 保存文件后重新检测，核对服务来源、模型和档位。测试连接仅发送固定测试消息，可能消耗额度。首轮受理后单聊沿用原目标。更换密钥、地址或模型后要重新选择并新开话题。请勿在会话中发送密钥。
-- 手工新建的普通 OpenCode 助手默认「完全访问」。工作台和 CLI 均可直接读写已绑定工程允许目录及子目录内的普通文件，无需首次或逐文件确认。受保护文件和目录外路径仍不可写。主动降为「先询问」时才需回工作台确认本轮写入，降为「仅工作区」后只读。
-- 上述 `bot run` 命令同样适用，CLI 只提交文字。工作台支持带图、轮中引导、原轮问答和批准。每轮从工作台当前获准的记录恢复上下文，不重放历史原图。完全访问也只开放 YSS 受控文件操作，不提供原生终端、插件、设备操控、跨仓、委派或自动交付。
+在助手设置中选择 Pi 或 DSH，按提示选择模型。已有个人话题可在运行设置的「运行详情」中手动切换。先处理排队消息、未结束的协作和交接，再确认使用新上下文。原消息仍可查看，新会话不会自动带入旧对话、交接摘要或临时授权。
 
 ### 离线核对原件和仓库决定
 

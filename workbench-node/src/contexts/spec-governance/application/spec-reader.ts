@@ -3,7 +3,7 @@ import { readdirSync } from 'node:fs'
 import { z } from 'zod'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { sha256 } from '../../../protocol.js'
-import { evidenceStages, type SpecEvidence, type SpecReader } from '../../../protocol/spec-reader.js'
+import { evidenceStages, unobserved, excludedClauses, type SpecEvidence, type SpecReader } from '../../../protocol/spec-reader.js'
 import type { ModelRow } from '../../../store.js'
 import { documentTitle } from '../domain/spec-governance-helpers.js'
 import { historicalArtifactFile } from '../infrastructure/local-artifacts.js'
@@ -59,7 +59,13 @@ function statements(view: SpecReader, body: string, source: string, reverse: boo
         continue
       }
       if (reverse && !attributable(parsed.data)) continue
-      const fact = { ...record, source: label ? source + ' · ' + label : source, action: record.action ?? scenario,
+      if (record.stages.includes('verification') && unobserved(record.observation)) {
+        record.stages = record.stages.filter(stage => stage !== 'verification')
+        if (!record.stages.length) record.stages = ['spec']
+      }
+      const omitted = excludedClauses([scenario, record.observation, record.limits].join(' '))
+      record.clauses = record.clauses.filter(id => !omitted.has(id))
+      const fact = { ...record, source: label ? source + ' · ' + label : source, scenario,
         kind: kind ? '原件标注 · ' + kind : '原件记载' }
       if (/^(业务决定|条款决定|整稿决定|原决定|decision)$/.test(kind ?? '')) {
         const missing = [!record.actor && '决定人', !record.at && '时间', !record.version && '适用版本',
@@ -147,11 +153,15 @@ export function citations(view: SpecReader, workbench: Workbench, root: string, 
       if (entry.targetType === 'local' && entry.target && !entry.target.endsWith('/')) paths.add(entry.target)
     }
     if (!meta && /<!--\s*yss-spec/.test(body)) throw new Error()
-  } catch { view.notices.push('规格元数据无法完整读取，正文仍可阅读。') }
+  } catch {
+    if (view.mentions) view.mentionCoverage = 'partial'
+    view.notices.push('规格元数据无法完整读取，正文仍可阅读。')
+  }
   for (const path of linkedPaths(view.sourcePath!, body)) {
     if (!path.startsWith('.')) paths.add(path)
   }
   readPrimaryEvidence(view, links)
+  if (view.mentions && paths.size > 100) view.mentionCoverage = 'partial'
   if (paths.size > 100) view.notices.push('本次只核对前 100 个本地引用，其余请在原文查看。')
   for (const path of [...paths].slice(0, 100)) {
     if (path === view.sourcePath || path.split('/').some(s => s.startsWith('.'))) continue
@@ -174,6 +184,7 @@ export function citations(view: SpecReader, workbench: Workbench, root: string, 
         observe(path, undefined, prototype)
       }
     } catch {
+      if (view.mentions && /\.(md|markdown)$/i.test(path)) view.mentionCoverage = 'partial'
       observe?.(path, 'unreadable')
       if (!view.notices.includes('无法读取引用 · ' + path)) view.notices.push('无法读取引用 · ' + path)
     }
@@ -315,6 +326,8 @@ export function localReader(workbench: Workbench, specId: string, allowed: Set<s
     Object.assign(view, readClauses(source.text))
   } catch { view.notices.push('主规格原文暂不可读。') }
   if (!withEvidence) return view
+  view.mentions = []
+  view.mentionCoverage = view.text ? 'complete' : 'partial'
   let questions: ReturnType<typeof citations>
   if (view.text) {
     view.evidence.push({ id: 'text:' + view.version, stages: ['spec'], kind: '规格正文',

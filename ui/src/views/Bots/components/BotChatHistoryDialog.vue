@@ -89,7 +89,7 @@ defineExpose({ clear, remove, showTraces: () => { listOpen.value = true } })
       <DialogHeader>
         <DialogTitle>{{ cleared ? '清空当前话题聊天记录？' : '移除本轮对话？' }}</DialogTitle>
         <DialogDescription v-if="cleared">
-          将清空「{{ view.conversation.title }}」的聊天记录并重置助手上下文。其他话题、工程文件、执行追踪和回执会保留。
+          将清空「{{ view.conversation.title }}」的聊天记录并重置助手上下文。其他话题、工程文件、执行追踪和回执会保留。已独立授权的任务摘要、采用记录和成果会保留，不能从中恢复聊天。
         </DialogDescription>
         <DialogDescription v-else>
           本轮提问、回复和关联卡片将从聊天、搜索和近期结果中移除。助手仍可沿用本轮上下文，执行追踪和回执会保留。

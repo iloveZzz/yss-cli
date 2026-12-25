@@ -4,7 +4,8 @@ import { useElementSize } from '@vueuse/core'
 import { ArrowLeft, ChevronDown, ChevronRight, LibraryBig, Link2, ListFilter, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import type { Reader, Evidence, ReaderResource } from '@/services/spec-reader'
+import { directoryEntry, locations, forQuestion } from '../schemas/mentions'
+import type { Reader, Evidence, ReaderResource, SourceMention } from '@/services/spec-reader'
 import { categories, forClause, groupOf, keys, kindOf, match, questions, shortVersion, symbolFor, titleOf, type Group, type Question } from '../schemas/playbook'
 import EvidenceDetail from './EvidenceDetail.vue'
 import EvidenceSheet from './EvidenceSheet.vue'
@@ -16,7 +17,7 @@ const props = defineProps<{
   doc: Reader; question?: Question; clause: string; backClause: string; fact: string; team: boolean; active: boolean
 }>()
 const emit = defineEmits<{
-  filter: [question?: Question]; clear: []; back: []; source: []; open: [id?: string]
+  locate: [row: SourceMention]; filter: [question?: Question]; clear: []; back: []; source: []; open: [id?: string]
   resource: [path: string]; preview: [item: ReaderResource]; clause: [id: string]
 }>()
 const root = ref<HTMLElement>()
@@ -28,8 +29,10 @@ const narrow = computed(() => width.value > 0 && width.value < 750)
 const single = ref(!!props.fact)
 const query = ref('')
 const keyword = computed(() => query.value.trim().toLowerCase())
+const clues = computed(() => locations(props.doc,props.clause).filter(m => forQuestion(m,props.question)))
 const scope = computed(() => {
   const rows = props.doc.evidence.filter(row => !props.clause || row.clauses.includes(props.clause))
+  rows.push(...clues.value.map(m => directoryEntry(m,props.clause)))
   if (!props.clause || props.question !== 'agreement') return rows
   const clause = [...props.doc.frs, ...props.doc.acs].find(row => row.id === props.clause)
   if (!clause) return rows
@@ -50,7 +53,7 @@ const multiple = computed(() => links.value.filter(link => link.kind === sample.
 const showLinks = computed(() => props.question === 'prototype' && (sample.value || attachments.value.length))
 const selected = computed(() => props.question && questions[props.question])
 const groups = computed(() => {
-  const allowed: readonly Group[] = selected.value?.groups ?? categories
+  const allowed: readonly Group[] = selected.value ? [...selected.value.groups, '原文线索'] : categories
   const byGroup = new Map<Group,Evidence[]>()
   for (const row of scope.value) {
     const name = groupOf(row)
@@ -61,7 +64,9 @@ const groups = computed(() => {
   return allowed.map(name => ({ name, rows:byGroup.get(name) ?? [] })).filter(group => group.rows.length)
 })
 const rows = computed(() => groups.value.flatMap(g => g.rows))
+const clueCount = computed(() => rows.value.filter(item => groupOf(item) === '原文线索').length)
 const current = computed(() => rows.value.find(item => item.id === props.fact) ?? rows.value[0])
+const currentClue = computed(() => clues.value.find(m => m.id === current.value?.id))
 const compare = computed(() => {
   const item = current.value
   if (!item || groupOf(item) !== '实测记录') return []
@@ -70,8 +75,13 @@ const compare = computed(() => {
     (item.related?.includes(row.id) || row.related?.includes(item.id) ||
      row.clauses.some(id => item.clauses.includes(id))))
 })
-const expanded = ref<Group[]>([])
 const sheet = shallowRef<{ row: Evidence; compare:boolean; origin: HTMLElement | null }>()
+const comparisonClause = computed(() => {
+  const row = sheet.value?.row
+  if (!row || groupOf(row) !== '业务决定' || !props.clause || !row.clauses.includes(props.clause)) return
+  return [...props.doc.frs,...props.doc.acs].find(c => c.id === props.clause)
+})
+const expanded = ref<Group[]>([])
 function openSheet(row: Evidence, compare = false) {
   sheet.value = { row, compare, origin: document.activeElement as HTMLElement | null }
 }
@@ -110,17 +120,19 @@ function clear() {
   emit('clear')
   nextTick(() => search.value?.focus())
 }
-watch([() => props.clause, () => props.question], () => { query.value = '' })
 watch([() => props.question, () => props.clause, keyword], () => {
-  single.value = false
-  expanded.value = props.question || keyword.value ? [...categories] : []
+  single.value = !!props.fact && current.value?.id === props.fact && !keyword.value
+  expanded.value = props.question || keyword.value ? [...categories] : props.clause ? ['原文线索'] : []
+  if (props.fact && current.value?.id === props.fact && !expanded.value.includes(groupOf(current.value))) {
+    toggle(groupOf(current.value),true)
+  }
   if (index.value) index.value.scrollTop = 0
 }, { immediate:true })
 watch([() => props.fact, () => props.active], ([id, active]) => {
   if (!id || !active) return
   const row = scope.value.find(item => item.id === id)
   if (!row) return
-  if (!match(row,keyword.value)) query.value = ''
+  if (!match(row,keyword.value)) return
   if (!expanded.value.includes(groupOf(row))) toggle(groupOf(row),true)
   single.value = id !== keyboardTarget
   keyboardTarget = ''
@@ -130,7 +142,7 @@ watch(() => current.value?.id, () => { if (detail.value) detail.value.scrollTop 
 watch([() => props.doc, () => props.active, current, () => props.clause], () => { sheet.value = undefined }, { flush:'sync' })
 function searchFor(value: string) {
   query.value = value
-  if (props.fact) emit('open')
+  if (props.fact && !rows.value.some(row => row.id === props.fact)) emit('open')
 }
 </script>
 
@@ -152,12 +164,18 @@ function searchFor(value: string) {
           </button>
           <button type="button" :class="{ chosen: !selected }" @click="emit('filter')"><LibraryBig />全部证据</button>
           <template v-if="selected"><ChevronRight /><h2>{{ selected.label }}</h2></template>
-          <span class="count" role="status">{{ rows.length }} 条</span>
+          <span class="count" role="status">{{ rows.length - clueCount }} 条记录<span v-if="clueCount"> · {{ clueCount }} 处线索</span></span>
         </div>
         <ReaderSearch ref="search" :model-value="query" placeholder="查找证据、出处或条款" :active="active && !sheet" @update:model-value="searchFor" />
       </header>
       <p v-if="question === 'agreement' && !hasDecision" class="border-b px-5 py-2 text-xs text-muted-foreground" role="status">
         当前可查范围内没有决定记录。正文记载仅供核对。
+      </p>
+      <p v-if="doc.mentionCoverage === 'partial' || !doc.mentions || (clueCount && rows.length === clueCount)"
+        class="border-b px-5 py-2 text-xs text-muted-foreground" role="status">
+        <span v-if="clueCount && rows.length === clueCount">仅找到原文线索，未计作实测。</span>
+        <span v-if="doc.mentionCoverage === 'partial'">本次只查到部分材料，请核对来源提示。</span>
+        <span v-else-if="!doc.mentions">当前读取服务未提供原文线索。</span>
       </p>
       <div v-if="showLinks" class="available">
         <div><Link2 :size="17" />
@@ -182,7 +200,8 @@ function searchFor(value: string) {
                 <span class="reader-icon" :data-tone="categories.indexOf(group.name) % 5"><component :is="symbolFor(row)" /></span>
                 <span class="min-w-0">
                   <b>{{ titleOf(row) }}</b>
-                  <small class="truncate">{{ [group.name === '实测记录' ? kindOf(row) : '', shortVersion(row.version).slice(0,28), row.at?.slice(0,10)].filter(Boolean).join(' · ') }}</small>
+                  <small v-if="group.name === '原文线索'" class="truncate">{{ row.action }} · {{ row.source.split(' · ').at(-1) }}</small>
+                  <small v-else class="truncate">{{ [group.name === '实测记录' ? kindOf(row) : '', shortVersion(row.version).slice(0,28), row.at?.slice(0,10)].filter(Boolean).join(' · ') }}</small>
                 </span>
                 <ChevronRight v-if="current.id===row.id" class="ml-auto shrink-0" :size="14" />
               </button>
@@ -191,19 +210,20 @@ function searchFor(value: string) {
         </nav>
         <article v-show="!narrow || single" ref="detail" tabindex="-1" class="reader-article" aria-label="证据详情">
           <Button v-if="narrow" variant="outline" class="mb-4" @click="directory"><ArrowLeft />证据目录</Button>
-          <EvidenceDetail :key="current.id" :item="current" :doc="doc" :clause="clause" :team="team"
+          <EvidenceDetail :key="current.id" :mention="currentClue" @locate="emit('locate',$event)" :item="current" :doc="doc" :clause="clause" :team="team"
             :links="showLinks ? [] : links" :comparable="compare.length>0" @sheet="openSheet" @resource="emit('resource',$event)" @source="emit('source')"
             @clause="emit('clause',$event)" @preview="emit('preview',$event)" />
         </article>
       </div>
       <div v-else class="reader-empty" role="status">
         <img :src="empty" alt="" width="70" />
-        <b>{{ keyword ? '当前范围内未找到匹配记录' : question === 'prototype' ? '暂无演示记录' : '在当前可查范围内未找到记录' }}</b>
+        <b>{{ doc.mentionCoverage === 'partial' ? '已读材料中没有匹配记录' : keyword ? '当前范围内未找到匹配记录' : question === 'prototype' ? '暂无演示记录' : '在当前可查范围内未找到记录' }}</b>
         <button v-if="keyword" type="button" class="reader-link" @click="searchFor('')">清空查找</button>
         <Button v-else-if="question === 'agreement' && clause" variant="outline" @click="emit('clause',clause)">查看当前条款</Button>
       </div>
     </section>
     <EvidenceSheet v-if="sheet && active" :item="sheet.row" :spec-id="doc.specId" :team="team"
+      :current-clause="comparisonClause" :current-version="doc.version"
       :options="sheet.compare ? compare : undefined" @close="closeSheet" />
   </div>
 </template>

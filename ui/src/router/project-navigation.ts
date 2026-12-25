@@ -1,6 +1,6 @@
 import type { LocationQueryValue, RouteLocationNormalized, RouteLocationRaw } from 'vue-router'
 
-const projectSections = ['/workbench', '/projects', '/specs', '/wiki', '/merge-requests', '/issues'] as const
+const projectSections = ['/workbench', '/projects', '/specs', '/wiki', '/tasks', '/repositories'] as const
 type ProjectSection = typeof projectSections[number]
 
 export function projectSection(route: RouteLocationNormalized): ProjectSection | undefined {
@@ -22,4 +22,8 @@ export function projectDestination(section: ProjectSection, projectId: string): 
   if (section === '/projects') return { path: '/projects/' + encodeURIComponent(projectId) }
   if (section === '/wiki') return projectWiki(projectId)
   return { path: section, query: { project: projectId } }
+}
+
+export function associateSpecLocation(projectId: string) {
+  return { path: '/projects/' + encodeURIComponent(projectId), query: { associate: '1' } }
 }

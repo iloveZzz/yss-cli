@@ -1,0 +1,698 @@
+{
+  "fr": {
+    "FR-MUI-01": "工作台与业务查询",
+    "FR-MUI-02": "客户、标签与关联记录",
+    "FR-MUI-03": "普通新增联系人",
+    "FR-MUI-04": "消息与通知偏好",
+    "FR-MUI-05": "我的、工作状态与设置",
+    "FR-MUI-06": "患者名单、快捷操作与只读档案",
+    "FR-MUI-07": "就诊与单次邀请",
+    "FR-MUI-08": "内部跟进",
+    "FR-MUI-09": "跟进提醒",
+    "FR-MUI-10": "销售机会",
+    "FR-MUI-11": "共同交互与异常",
+    "FR-MUI-12": "员工身份和数据可见性"
+  },
+  "acs": [
+    {
+      "id": "AC-MUI-01",
+      "title": "首页范围与在办就诊搜索",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-07"
+      ],
+      "line": 445,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-02",
+      "title": "按姓名和手机查联系人",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02"
+      ],
+      "line": 448,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-03",
+      "title": "建档校验和重复提示",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-03"
+      ],
+      "line": 452,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-04",
+      "title": "未读筛选与原计划返回",
+      "fr": [
+        "FR-MUI-04",
+        "FR-MUI-09"
+      ],
+      "line": 460,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-05",
+      "title": "工作状态与外观",
+      "fr": [
+        "FR-MUI-05",
+        "FR-MUI-11"
+      ],
+      "line": 461,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-06",
+      "title": "患者只读查询与绑定边界",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-07"
+      ],
+      "line": 464,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-07",
+      "title": "就诊邀请撤销和隔离",
+      "fr": [
+        "FR-MUI-07"
+      ],
+      "line": 465,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-08",
+      "title": "跟进来源与计数变化",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-07",
+        "FR-MUI-08"
+      ],
+      "line": 466,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-09",
+      "title": "提醒改期与完成",
+      "fr": [
+        "FR-MUI-04",
+        "FR-MUI-09"
+      ],
+      "line": 469,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-10",
+      "title": "机会查询与关联跟进",
+      "fr": [
+        "FR-MUI-08",
+        "FR-MUI-10"
+      ],
+      "line": 471,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-11",
+      "title": "触控与无障碍反馈",
+      "fr": [
+        "FR-MUI-11"
+      ],
+      "line": 473,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-12",
+      "title": "员工访问失效与换号隔离",
+      "fr": [
+        "FR-MUI-12"
+      ],
+      "line": 444,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-13",
+      "title": "导航尺寸与按压反馈",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-11"
+      ],
+      "line": 447,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-14",
+      "title": "标签互斥、呼叫与企微沟通",
+      "fr": [
+        "FR-MUI-02"
+      ],
+      "line": 451,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-15",
+      "title": "新增权限和保存恢复",
+      "fr": [
+        "FR-MUI-03",
+        "FR-MUI-11"
+      ],
+      "line": 453,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-16",
+      "title": "来源、电话与类型配置",
+      "fr": [
+        "FR-MUI-03"
+      ],
+      "line": 454,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-17",
+      "title": "输入、富文本只读、受控附件与放弃保护",
+      "fr": [
+        "FR-MUI-08",
+        "FR-MUI-09",
+        "FR-MUI-11"
+      ],
+      "line": 467,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-18",
+      "title": "保存回执与恢复",
+      "fr": [
+        "FR-MUI-08",
+        "FR-MUI-09",
+        "FR-MUI-11"
+      ],
+      "line": 468,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-19",
+      "title": "提醒权限、冲突与回执",
+      "fr": [
+        "FR-MUI-09",
+        "FR-MUI-11"
+      ],
+      "line": 470,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-20",
+      "title": "营销关闭与资源池边界",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-09",
+        "FR-MUI-10",
+        "FR-MUI-12"
+      ],
+      "line": 472,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-21",
+      "title": "精简首屏并按日完成提醒",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-04",
+        "FR-MUI-09"
+      ],
+      "line": 479,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-22",
+      "title": "【已裁剪/延后】区分当前和待选看板",
+      "fr": [
+        "FR-MUI-01"
+      ],
+      "line": 480,
+      "excluded": true
+    },
+    {
+      "id": "AC-MUI-23",
+      "title": "【已裁剪/延后】看板简报与机会数量",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-10"
+      ],
+      "line": 481,
+      "excluded": true
+    },
+    {
+      "id": "AC-MUI-24",
+      "title": "【已裁剪/延后】工作总览时间与分类",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-08"
+      ],
+      "line": 482,
+      "excluded": true
+    },
+    {
+      "id": "AC-MUI-25",
+      "title": "【已裁剪/延后】简报日期与列表范围",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-08",
+        "FR-MUI-10"
+      ],
+      "line": 483,
+      "excluded": true
+    },
+    {
+      "id": "AC-MUI-26",
+      "title": "【已裁剪/延后】联系人卡片与首次跟进",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-08"
+      ],
+      "line": 484,
+      "excluded": true
+    },
+    {
+      "id": "AC-MUI-27",
+      "title": "快捷新增与按钮权限",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-03",
+        "FR-MUI-08",
+        "FR-MUI-09",
+        "FR-MUI-10",
+        "FR-MUI-11"
+      ],
+      "line": 485,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-28",
+      "title": "精确手机号联系人查重",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02"
+      ],
+      "line": 487,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-29",
+      "title": "列表范围与筛选",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02"
+      ],
+      "line": 488,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-30",
+      "title": "切换类型时保留通用字段",
+      "fr": [
+        "FR-MUI-03"
+      ],
+      "line": 489,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-31",
+      "title": "员工区与未保存草稿",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-05"
+      ],
+      "line": 490,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-32",
+      "title": "跟进记录筛选与定位",
+      "fr": [
+        "FR-MUI-07",
+        "FR-MUI-08"
+      ],
+      "line": 491,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-33",
+      "title": "跟进补建计划与按日查询",
+      "fr": [
+        "FR-MUI-04",
+        "FR-MUI-08",
+        "FR-MUI-09"
+      ],
+      "line": 492,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-34",
+      "title": "分笔核对完成回执",
+      "fr": [
+        "FR-MUI-04",
+        "FR-MUI-09"
+      ],
+      "line": 493,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-35",
+      "title": "新增机会并关联跟进",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-08",
+        "FR-MUI-10"
+      ],
+      "line": 494,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-36",
+      "title": "拒绝新增与未知结果恢复",
+      "fr": [
+        "FR-MUI-10",
+        "FR-MUI-11"
+      ],
+      "line": 495,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-37",
+      "title": "固定底栏与安全区",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-11"
+      ],
+      "line": 446,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-38",
+      "title": "快捷查询与只读入口",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-08",
+        "FR-MUI-12"
+      ],
+      "line": 486,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-39",
+      "title": "客户页签与返回",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-11"
+      ],
+      "line": 449,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-40",
+      "title": "公海只读查询",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-12"
+      ],
+      "line": 450,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-41",
+      "title": "常用功能与查询范围",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-05",
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-08",
+        "FR-MUI-09",
+        "FR-MUI-10"
+      ],
+      "line": 462,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-42",
+      "title": "受限身份与设置",
+      "fr": [
+        "FR-MUI-05",
+        "FR-MUI-07",
+        "FR-MUI-10",
+        "FR-MUI-12"
+      ],
+      "line": 463,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-43",
+      "title": "两种状态与个人关注",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-08"
+      ],
+      "line": 501,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-44",
+      "title": "摘要取值与权限",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-03",
+        "FR-MUI-12"
+      ],
+      "line": 502,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-45",
+      "title": "单条资料更新",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 503,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-46",
+      "title": "保存冲突与失权",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 504,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-47",
+      "title": "综合旅程与原文",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-08",
+        "FR-MUI-09",
+        "FR-MUI-12"
+      ],
+      "line": 505,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-48",
+      "title": "机会页签与返回",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-10",
+        "FR-MUI-12"
+      ],
+      "line": 506,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-49",
+      "title": "患者与就诊归属",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-12"
+      ],
+      "line": 507,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-50",
+      "title": "患者检索与识别",
+      "fr": [
+        "FR-MUI-06",
+        "FR-MUI-12"
+      ],
+      "line": 513,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-51",
+      "title": "组合筛选",
+      "fr": [
+        "FR-MUI-06"
+      ],
+      "line": 514,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-52",
+      "title": "档案摘要与分组",
+      "fr": [
+        "FR-MUI-06",
+        "FR-MUI-12"
+      ],
+      "line": 515,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-53",
+      "title": "关联对象与返回",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-11"
+      ],
+      "line": 516,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-54",
+      "title": "入口与布局",
+      "fr": [
+        "FR-MUI-01",
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 517,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-55",
+      "title": "患者标签",
+      "fr": [
+        "FR-MUI-06",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 518,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-56",
+      "title": "从患者行新增就诊",
+      "fr": [
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 519,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-57",
+      "title": "更多与授权",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-10",
+        "FR-MUI-12"
+      ],
+      "line": 525,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-58",
+      "title": "单独建档",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 526,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-59",
+      "title": "患者判重",
+      "fr": [
+        "FR-MUI-06",
+        "FR-MUI-12"
+      ],
+      "line": 527,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-60",
+      "title": "建档后继续",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 528,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-61",
+      "title": "模板与阶段",
+      "fr": [
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-11"
+      ],
+      "line": 529,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-62",
+      "title": "就诊判重",
+      "fr": [
+        "FR-MUI-07",
+        "FR-MUI-11"
+      ],
+      "line": 530,
+      "excluded": false
+    },
+    {
+      "id": "AC-MUI-63",
+      "title": "分步恢复",
+      "fr": [
+        "FR-MUI-02",
+        "FR-MUI-06",
+        "FR-MUI-07",
+        "FR-MUI-11",
+        "FR-MUI-12"
+      ],
+      "line": 531,
+      "excluded": false
+    }
+  ]
+}

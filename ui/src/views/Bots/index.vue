@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { boardQuestionKey } from './hooks/boardQuestion'
+import BoardContext, { type BoardTrip } from './components/BoardContext.vue'
 import ChannelHistoryShare from './components/ChannelHistoryShare.vue'
 import type { RunChoices } from '@yss/protocol/contracts/bot-run-inheritance'
 import { layoutRect } from '@/lib/layout-geometry'
@@ -36,7 +38,7 @@ import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
 import { apiRequest, ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
 import { botModelLabel, compactModelLabel } from './components/bot-runtime-label'
-import { terminalJob, agentHostLabels, answerJob, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
+import { terminalJob, agentHostLabels, answerJob, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
 import { getDesktopBrowserBridge } from '@/services/desktop-browser'
 import {
   botPermissionLabels, channelPermission, conversationPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
@@ -388,6 +390,9 @@ async function appendAssistantUiToDraft(roundId: string, rawText: string): Promi
     showVisualDraftNotice(visualReadOnlyReason.value || '当前会话状态不可回填草稿。')
     return false
   }
+  const originalRevision = currentEditor.changes
+  const originalText = currentEditor.text
+  const originalAssignee = currentEditor.assistantId
   // Real-time server freshness check to reject stale cross-tab A2UI cards (FR-07 / AC-02 / AC-10).
   try {
     const latest = await getBotConversation(convId)
@@ -396,7 +401,7 @@ async function appendAssistantUiToDraft(roundId: string, rawText: string): Promi
       return false
     }
     const globalLatestRoundId = latest.rounds[latest.rounds.length - 1]?.id
-    if (globalLatestRoundId && globalLatestRoundId !== roundId) {
+    if (globalLatestRoundId !== roundId) {
       if (selected.value === convId && view.value?.conversation.id === convId) {
         view.value = { ...view.value, rounds: latest.rounds, canvases: latest.canvases ?? view.value.canvases }
       }
@@ -404,7 +409,14 @@ async function appendAssistantUiToDraft(roundId: string, rawText: string): Promi
       return false
     }
   } catch {
-    // Allow local append if transient offline read fails while local state is still active.
+    showVisualDraftNotice('暂时无法核对当前轮次，请恢复连接后重试。')
+    return false
+  }
+  if (selected.value !== convId || !canFillVisualDraft.value || editor.value !== currentEditor ||
+      currentEditor.changes !== originalRevision || view.value?.rounds.at(-1)?.id !== roundId ||
+      currentEditor.text !== originalText || currentEditor.assistantId !== originalAssignee) {
+    showVisualDraftNotice('会话或草稿已变化，请核对后重新填入。')
+    return false
   }
 
   const { next, duplicate } = appendDeduplicatedDraftSegment(currentEditor.text, rawText)
@@ -787,6 +799,9 @@ const scrolledAway = autoScroll.showJumpToLatest
 const unseenUpdates = autoScroll.unseenUpdates
 const latestLabel = computed(() => unseenUpdates.value > 0 ? '有新动态 · 回到最新' : '回到最新')
 const mobileVersionWarning=shallowRef('')
+provide(boardQuestionKey, shallowRef())
+const boardTrip = shallowRef<BoardTrip>()
+const mobileBoardTools = shallowRef<HTMLElement | null>(null)
 const routeReceipt = computed(() => typeof route.query.receipt === 'string' ? route.query.receipt : '')
 const routeRound = computed(() => route.query.round || (routeReceipt.value
   ? view.value?.rounds.find(row => row.requestId === routeReceipt.value)?.id : undefined))
@@ -1143,7 +1158,7 @@ const histories = computed(() => catalog.value?.conversations.filter(item => ite
 const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
-const needsExplicitModel = computed(() => (!channelOwner.value || !!recipient.value) && (runtimeHost.value === 'pi' || isControlledBotHost(runtimeHost.value)) && !effectiveModel.value)
+const needsExplicitModel = computed(() => (!channelOwner.value || !!recipient.value) && runtimeHost.value === 'pi' && !effectiveModel.value)
 const runtimeState = computed(() => {
   if (dshReadOnlyView.value) return { state: 'readonly', label: '只读会话' }
   if (readinessError.value) return { state: 'error', label: '核对失败' }
@@ -1154,9 +1169,6 @@ const runtimeState = computed(() => {
 })
 const runtimeModelLabel = computed(() => {
   if (runtimeHost.value === 'dsh' && !effectiveModel.value) return availability.value?.model?.id ?? '默认模型'
-  if (runtimeHost.value === 'opencode' && availability.value?.model?.displayName) {
-    return availability.value.model.displayName + ' · ' + (runtime.value?.thinkingLevel ?? '模型默认')
-  }
   return runtime.value ? botModelLabel(runtime.value) : '未选择模型'
 })
 
@@ -1198,7 +1210,7 @@ const effectiveModelVision = computed<'supported' | 'text_only' | 'unknown'>(() 
 })
 
 const hostSupportsUserImages = computed(() => {
-  if (runtimeHost.value === 'dsh' || runtimeHost.value === 'grok') return false
+  if (runtimeHost.value !== 'pi') return false
   if (availability.value?.supportsUserImages === false) return false
   return true
 })
@@ -1208,22 +1220,6 @@ const imageDispatchBlock = computed<null | {
   message: string
 }>(() => {
   if (totalDraftImageCount.value === 0) return null
-  if (runtimeHost.value === 'opencode') {
-    const limits = availability.value?.model?.inputLimits?.images
-    if (limits?.maxPerMessage && totalDraftImageCount.value > limits.maxPerMessage) {
-      return { kind: 'model_text_only', message: `当前模型每条消息最多支持 ${limits.maxPerMessage} 张图片。请移除多余图片后发送。` }
-    }
-    if (limits && currentReadyImages.value.some(({ width, height }) => {
-      const edge = Math.min(width, height)
-      return (limits.minEdge && edge < limits.minEdge) || (limits.maxAspectRatio && Math.max(width, height) / edge > limits.maxAspectRatio)
-    })) {
-      return { kind: 'model_text_only', message: '图片短边或宽高比不符合所选模型限制。已保留草稿，请更换图片。' }
-    }
-  }
-  if (runtimeHost.value === 'mcode' && currentReadyImages.value.some(({ width, height }) =>
-    Math.min(width, height) < 8 || Math.max(width, height) > Math.min(width, height) * 200)) {
-    return { kind: 'model_text_only', message: 'MiniMax Code 要求图片短边至少 8 像素，长短边比例不超过 200 倍。请更换图片。' }
-  }
   if (!hostSupportsUserImages.value) {
     return {
       kind: 'host_unsupported',
@@ -1231,7 +1227,7 @@ const imageDispatchBlock = computed<null | {
         || `当前宿主（${runtimeLabel.value}）暂不支持用户图片输入，已保留草稿与图片。`,
     }
   }
-  if (availability.value?.available && !needsExplicitModel.value && (effectiveModelVision.value === 'text_only' || (isControlledBotHost(runtimeHost.value) && effectiveModelVision.value === 'unknown'))) {
+  if (availability.value?.available && !needsExplicitModel.value && effectiveModelVision.value === 'text_only') {
     return {
       kind: 'model_text_only',
       message: `当前模型（${runtimeModelLabel.value}）不支持图片输入，已保留草稿与图片。`,
@@ -1247,9 +1243,9 @@ const visionCapabilityBadge = computed<{ label: string; tone: 'supported' | 'tex
   return { label: '视觉未标注', tone: 'unknown' }
 })
 
-const inheritedOpenCodeScope = computed(() => conv.value?.runtime?.host === 'opencode' &&
+const inheritedLegacyScope = computed(() => !!conv.value?.runtime && !isExecutableAgentHost(conv.value.runtime.host) &&
   Boolean(conv.value.branchSource || conv.value.branchHistory?.length || conv.value.handoffSource || conv.value.handoffSummary))
-const canSwitchVisionModelInCurrentConv = computed(() => !inheritedOpenCodeScope.value &&
+const canSwitchVisionModelInCurrentConv = computed(() => !inheritedLegacyScope.value &&
   !channelOwner.value && (!view.value?.rounds.length || (conv.value?.runtime?.host === 'pi' && !conv.value.runtime.model)),
 )
 
@@ -2630,15 +2626,13 @@ async function saveScope(choices: RunChoices, confirmSwitch: boolean, permission
   } else if (channelOwner.value) return
   const original = conv.value
   const draftRuntime = scopeRuntime.value
-  const canUpdateRuntime = Boolean(draftRuntime && (original.inheritance || (!inheritedOpenCodeScope.value && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))))
+  const canUpdateRuntime = Boolean(draftRuntime && (original.inheritance || (!inheritedLegacyScope.value && (!view.value?.rounds.length || (original.runtime?.host === 'pi' && !original.runtime.model)))))
   if (canUpdateRuntime && draftRuntime && draftRuntime.host !== 'dsh' && !draftRuntime.model) return
   const saved = await state.changeConversation({
     action: 'setRunSettings', expectedPermissionVersion,
     version: runSettingsKey(original) === scopeBaseline ? original.version : scopeVersion.value,
     ...(scopeRecipient.value && !dshWorkbenchView.value
       ? { expectedRecipient: scopeRecipient.value, choices, confirmSwitch }
-      : recipient.value && scopeConfiguration.value && (draftRuntime?.host ?? runtime.value?.host) === 'opencode'
-      ? { expectedRecipient: { id: recipient.value.id, version: recipient.value.version, optionsRevision: scopeConfiguration.value.options.revision } }
       : {}),
     projectId,
     checkout: checkoutIdentity,
@@ -3531,6 +3525,7 @@ const allowSettings = computed(() => !channelOwner.value || explicitSettings.val
 const showSettingsPane = computed(() =>
   wideSettings.value && settingsOpen.value && settingsPaneAvailable.value && allowSettings.value && !showDesktopVisualPane.value,
 )
+const settingsVisible = computed(() => wideSettings.value ? showSettingsPane.value : settingsOpen.value && settingsPaneAvailable.value)
 const settingsMounted = useBotPaneMotion('bot-settings-pane', showSettingsPane,
   () => wideSettings.value && allowSettings.value && settingsPaneAvailable.value && !showDesktopVisualPane.value, splitterDragging)
 // Keep the browser alive through its exit, but release the shared slot immediately on a mode switch.
@@ -3979,7 +3974,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :data-active="allowSettings && rightPaneMode === 'settings' || undefined"
           :aria-label="selectedOwner.channel ? '频道设置' : '助手设置'"
           :title="selectedOwner.channel ? '频道设置' : '助手设置'"
-          :aria-expanded="settingsOpen"
+          :aria-expanded="settingsVisible"
           id="bot-open-settings" @click="toggleChannelSettings"
         >
           <Settings2 :size="15" aria-hidden="true" />
@@ -4250,6 +4245,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :distill-busy="distillBusy"
           :distill-error="distillError"
           :distill-notice="distillNotice"
+          @switch-runtime="showScope($event, true)"
           @open-fresh-conversation="openFreshConversationForOwner"
           @retry-distill="handleLearnDistill"
           @clear-distill-banner="clearDistill"
@@ -4260,7 +4256,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           v-model:open="handoffOpen"
           :facts-only="handoffFactsOnly"
           :view="view"
-          :limited="isControlledBotHost(runtime?.host)"
+          :limited="!!runtime && !isExecutableAgentHost(runtime.host)"
           :target-id="recipient?.id"
           :active="!!active || hasReceipt"
           :save-draft="state.saveDraft"
@@ -4268,6 +4264,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
           @updated="state.updateHandoff"
           @opened-new-conversation="handleHandoffOpened"
         />
+        <BoardContext v-if="!dshReadOnlyView && channelOwner && !channelOwner.archived" v-model:trip="boardTrip" :mobile-tools="mobileBoardTools" :archived="conv.archived" :conversation="conv.id" :owner="conv.ownerId"
+          :rounds="view.rounds" :draft="editor?.text??''" :pane="settingsOpen && !settingsVisible ? 'closed' : rightPaneMode"
+          :unsaved="settingsVisible && settingsHasUnsavedChanges" :busy="!!active || hasReceipt || !editor"
+          @draft="(ids,text)=>state.chooseRecipients(ids,text)" @save="async done=>{if(conv && (conv.archived || await state.saveDraft(conv.id))) done()}"/>
         <div class="bot-conversation-shell">
           <div ref="messageArea" v-scroll-edges class="bot-conversation scroll-fade-y" :aria-label="channelOwner ? '频道消息' : '助手消息'">
             <BotHandoffSummary
@@ -4609,12 +4609,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div v-else-if="!infoQuery && needsProject && !isInvalidatedSession && !dshReadOnlyView" class="bot-notice" role="status">
             <span v-if="conv.inheritance">请重新选择可用项目，或切换为独立范围。</span>
             <span v-else-if="view.rounds.length">当前话题没有可用项目。请新建话题并绑定项目后发送。原历史和草稿已保留。</span>
-            <span v-else-if="!catalog?.projects.length">请先在项目页面登记项目，再绑定并发送任务。</span>
+            <span v-else-if="!catalog?.projects.length">请先在工作台登记本机工程，再绑定并发送任务。</span>
             <span v-else>发送前请绑定项目。</span>
             <Button v-if="view.rounds.length && !conv.inheritance" type="button" size="sm" variant="ghost" :disabled="!canChange || !!active"
               @click="openFreshConversationForOwner">新建话题</Button>
             <Button v-else-if="!catalog?.projects.length" type="button" size="sm" variant="ghost"
-              @click="openReminderSource('/projects')">前往项目</Button>
+              @click="openReminderSource('/workbench')">前往工作台</Button>
             <Button v-else type="button" size="sm" variant="ghost" aria-haspopup="dialog" @click="showScope">绑定项目</Button>
           </div>
           <Transition name="bot-ref-slide">
@@ -4987,7 +4987,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               />
               <span v-if="availability" class="bot-runtime-label">
                 <span v-if="runtimeState.state === 'error'" class="text-destructive">{{ runtimeState.label }}</span>
-                <span>{{ runtimeLabel }} · {{ runtimeHost === 'dsh' || isControlledBotHost(runtimeHost) ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
+                <span>{{ runtimeLabel }} · {{ !isExecutableAgentHost(runtimeHost) ? '已下线' : runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
                 <span class="bot-runtime-sep" aria-hidden="true">·</span>
                 <button
                   type="button"
@@ -5005,7 +5005,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <span v-if="visionCapabilityBadge" class="bot-vision-pill" :data-tone="visionCapabilityBadge.tone">
                   {{ visionCapabilityBadge.label }}
                 </span>
-                <template v-if="!isControlledBotHost(runtimeHost) && effectiveConvGuiLevel !== 'G0'">
+                <template v-if="isExecutableAgentHost(runtimeHost) && effectiveConvGuiLevel !== 'G0'">
                   <span class="bot-runtime-sep" aria-hidden="true">·</span>
                   <span>{{ guiControlLevelShortLabels[effectiveConvGuiLevel] }}</span>
                 </template>
@@ -5114,6 +5114,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
       @close-auto-focus="finishVisualDrawer">
       <SheetTitle class="sr-only">{{ visualDrawerTitle }}</SheetTitle>
       <SheetDescription class="sr-only">当前话题的可视化内容</SheetDescription>
+      <div v-if="currentVisualDrawer?.mode === 'canvas' || currentVisualDrawer?.mode === 'skill'"
+        ref="mobileBoardTools" class="shrink-0 border-b px-3 py-1 empty:hidden" />
       <div ref="visualPaneShellRef" class="bot-visual-pane-shell">
         <SkillPane v-if="currentVisualDrawer?.mode === 'skill' && skillCard && skillJob" :key="skillCard.id"
           :cards="skillCards" :card="skillCard" :values="skillValues" :tab="skillTab"
@@ -5448,7 +5450,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     v-model:sandbox-mode="scopeSandboxMode"
     v-model:gui-control="scopeGuiControl"
     :conv="conv"
-    :has-rounds="Boolean(view?.rounds.length) || inheritedOpenCodeScope"
+    :has-rounds="Boolean(view?.rounds.length) || inheritedLegacyScope"
     :projects="catalog?.projects ?? []"
     :staged-scope="stagedScope"
     :check-busy="checkBusy"

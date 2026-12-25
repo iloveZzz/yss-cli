@@ -18,7 +18,7 @@ import {
   type BotPermission, type BotRuntime, type BotHomeWorkspace, type Channel,
 } from '@/services/workbench-bots'
 import { sourceLabel, usableChoice, workspaceStatus } from '../schemas/workspace-access'
-import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
+import { agentHostLabels, isExecutableAgentHost } from '@/services/workbench-platform'
 import {
   defaultAssistantGuiControl,
   defaultConversationGuiControl,
@@ -181,7 +181,6 @@ const activeHost = computed(() =>
     : (props.conv?.runtime?.host ?? props.recipient?.settings.runtime.host ?? 'pi')
 )
 const isPiHost = computed(() => activeHost.value === 'pi')
-const isControlledHost = computed(() => isControlledBotHost(activeHost.value))
 const assistantDefaultSandbox = computed(() => Boolean(props.effectiveConfiguration?.options.defaultSandbox))
 const effectiveSandboxMode = computed<PiSandboxMode>(() => {
   if (props.channelOwner) {
@@ -193,7 +192,7 @@ const sandboxTriggeredByAssistant = computed(() =>
   Boolean(props.channelOwner && sandboxMode.value !== 'required' && assistantDefaultSandbox.value)
 )
 const sandboxUnavailableBlock = computed(() =>
-  effectiveSandboxMode.value === 'required' && (isControlledBotHost(activeHost.value) || (isPiHost.value && props.sandboxReady === false))
+  effectiveSandboxMode.value === 'required' && isPiHost.value && props.sandboxReady === false
 )
 const { sourceState } = useWorkbench()
 const isStalled = computed(() =>
@@ -241,9 +240,9 @@ function toggleGuiApp(app: { appId: string; label?: string }, checked: boolean) 
 const needsPiModelRepair = computed(() => Boolean(props.conv?.runtime && props.conv.runtime.host === 'pi' && !props.conv.runtime.model))
 const canEditRuntime = computed(() => Boolean(scopeRuntime.value && (inheritance.value || !props.hasRounds || needsPiModelRepair.value)))
 const missingPiModelBlock = computed(() => Boolean(
-  scopeRuntime.value && canEditRuntime.value && scopeRuntime.value.host !== 'dsh' && !scopeRuntime.value.model,
+  scopeRuntime.value && canEditRuntime.value && scopeRuntime.value.host === 'pi' && !scopeRuntime.value.model,
 ))
-const canAdoptScope = computed(() => !unresolved.value && (!switchKey.value || confirmed.value) && !sandboxUnavailableBlock.value && !missingPiModelBlock.value && (standalone.value || (
+const canAdoptScope = computed(() => (!scopeRuntime.value || isExecutableAgentHost(scopeRuntime.value.host)) && !unresolved.value && (!switchKey.value || confirmed.value) && !sandboxUnavailableBlock.value && !missingPiModelBlock.value && (standalone.value || (
   checkoutReady.value && (!props.recipient || configurationReady.value))))
 
 const previewPlan = shallowRef<TurnExtensionPlanPreview | null>(null)
@@ -478,7 +477,7 @@ async function toggleDetails(value: boolean) {
                   <GitBranch :size="13" aria-hidden="true" />{{ stagedScope.branch ?? '分离 HEAD' }}<span aria-hidden="true">·</span>
                   <code>{{ stagedScope.head.slice(0, 8) }}</code>
                 </span>
-                <span v-else-if="!projects.length && !standalone">请先到项目页面登记项目。</span>
+                <span v-else-if="!projects.length && !standalone">请先在工作台登记本机工程。</span>
                 <span v-else-if="channelOwner && !scopeProject">可先讨论所提供的材料。绑定工程后按话题访问权限使用工程工具。</span>
               </div>
               <p v-if="hasRounds && channelOwner && conv.checkout" class="text-xs text-muted-foreground">切换频道项目需要新建话题。</p>
@@ -533,17 +532,7 @@ async function toggleDetails(value: boolean) {
             </p>
           </section>
 
-          <div v-if="isControlledHost" class="flex items-start gap-2 rounded-md bg-muted/60 px-2 py-1.5 text-[12px] text-muted-foreground">
-            <Info :size="14" class="mt-0.5 shrink-0" aria-hidden="true" />
-            <div>
-              <p>{{ agentHostLabels[activeHost] }} 仅用 YSS 受控工具，无法执行终端命令或操控桌面和浏览器。</p>
-              <p v-if="activeHost === 'opencode' && !standalone && !blockedReason && permissionMode === 'fullAccess'" class="font-medium text-foreground">
-                可直接读写允许目录内的全部普通文件，无需确认。
-              </p>
-              <p v-else-if="activeHost !== 'opencode'">完全访问可直接修改允许的文件。</p>
-            </div>
-          </div>
-          <section v-else class="bot-run-access" :aria-labelledby="fieldId + '-gui'">
+          <section v-if="isExecutableAgentHost(activeHost)" class="bot-run-access" :aria-labelledby="fieldId + '-gui'">
             <div class="bot-run-access-heading">
               <h3 :id="fieldId + '-gui'" class="bot-run-section-label">
                 <Monitor :size="16" />
@@ -774,13 +763,13 @@ async function toggleDetails(value: boolean) {
             <CollapsibleContent class="bot-run-details-content">
               <div class="bot-run-details-inner">
                 <BotRuntimeFields v-if="scopeRuntime && canEditRuntime" :model-value="scopeRuntime"
-                  host-label="本会话宿主" model-label="本会话模型" tool-limit-shown :disabled="locked" :lock-host="!inheritance && hasRounds && needsPiModelRepair"
+                  host-label="本会话宿主" model-label="本会话模型" :disabled="locked" :lock-host="!inheritance && hasRounds && needsPiModelRepair"
                   @update:model-value="scopeRuntime = $event" />
                 <p v-else class="text-xs text-muted-foreground wrap-anywhere">{{ runtimeSummary }}</p>
-                <Alert v-if="missingPiModelBlock && !isControlledHost" variant="destructive" class="text-xs" role="status">
+                <Alert v-if="missingPiModelBlock" variant="destructive" class="text-xs" role="status">
                   此宿主不默认选择模型，请先在上方手动选择一个模型后再采用设置。
                 </Alert>
-                <div v-if="isPiHost || (isControlledHost && sandboxUnavailableBlock)" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
+                <div v-if="isPiHost" class="rounded-md border border-border p-3 space-y-2.5 text-xs">
                   <div class="flex items-center justify-between gap-2 flex-wrap">
                     <span class="font-medium text-foreground">运行模式与安全沙箱</span>
                     <Badge :variant="effectiveSandboxMode === 'required' ? 'secondary' : 'outline'">
@@ -805,7 +794,7 @@ async function toggleDetails(value: boolean) {
                     当前会话存在运行中、待答复、排队中或结果待核对轮次，已锁定安全沙箱开关，请待收敛后再调整。
                   </p>
                   <Alert v-else-if="sandboxUnavailableBlock" variant="destructive" role="alert">
-                    {{ isControlledHost ? agentHostLabels[activeHost] + ' 不提供系统沙箱。请改选支持沙箱的助手，或核对后手动关闭沙箱要求。' : sandboxMessage || '当前宿主平台不支持 OS 安全沙箱，无法采用此设置。' }}
+                    {{ sandboxMessage || '当前宿主平台不支持 OS 安全沙箱，无法采用此设置。' }}
                   </Alert>
                   <p v-else-if="effectiveSandboxMode === 'required'" class="text-muted-foreground">
                     开启后本会话将在 OS 安全沙箱中运行，全部扩展与外部 MCP 将停用，文件操作仅经工作台受控工具。

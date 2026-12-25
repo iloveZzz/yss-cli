@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { homeManagementLink, useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
+import { dshReadOnlyView } from '@/services/workbench'
 import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -38,8 +40,16 @@ function openTerminal() {
   window.location.assign(url.href)
 }
 
+const { homes, loading: homesLoading } = useWorkbenchHomes()
+const homeTarget = computed(() => {
+  const record = project.value?.record
+  const related = homes.value?.filter(home => record && (home.root === record.rootPath ||
+    home.projectIds?.includes(record.id) || home.bindings?.some(binding => binding.projectId === record.id))) ?? []
+  const target = homeManagementLink(related.length === 1 ? related[0]?.id : undefined)
+  return { ...target, query: { ...target.query, projectReturn: route.fullPath } }
+})
 const edit = shallowRef(false)
-const canEdit = computed(() => !!project.value &&
+const canEdit = computed(() => !dshReadOnlyView.value && !!project.value &&
   (!project.value.record.disposition || project.value.record.disposition === 'registered'))
 function editProject() { edit.value = true }
 const sections = [
@@ -78,6 +88,7 @@ async function retryProject(event: MouseEvent) {
 const pageActionsInToolbar = useDshPageActions(() => {
   if (!project.value || project.value.record.id !== projectId.value) return []
   return [
+    { id: 'manage-home', label: '管理 Home', disabled: dshReadOnlyView.value || homesLoading.value, focusContent: true, run: () => router.push(homeTarget.value) },
     ...(desktopTerminalUrl && terminalAvailable.value
       ? [{ id: 'open-terminal', label: '打开终端', run: openTerminal }] : []),
     ...(canEdit.value ? [{ id: 'edit-project', label: '编辑项目', primary: true, focusContent: true, run: editProject }] : [])
@@ -92,7 +103,6 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <WorkbenchBreadcrumb
           ref="project-heading"
           :title="project.record.name"
-          :ancestors="[{ label: '产品工程', to: '/projects' }]"
         />
         <p class="path-text">{{ project.record.rootPath }}</p>
       </div>
@@ -106,15 +116,17 @@ const pageActionsInToolbar = useDshPageActions(() => {
         >
           打开终端
         </Button>
+        <Button v-if="!dshReadOnlyView && homesLoading" variant="outline" disabled>管理 Home</Button>
+        <Button v-else-if="!dshReadOnlyView" as-child variant="outline"><RouterLink :to="homeTarget">管理 Home</RouterLink></Button>
         <Button v-if="canEdit" variant="outline" @click="editProject">编辑项目</Button>
       </div>
     </div>
     <SpecSyncStatus />
     <Alert v-if="project.record.disposition === 'archived' || project.record.disposition === 'removed'" class="notice warning">
-      项目{{ project.record.disposition === 'archived' ? '已归档' : '已移除' }}，可在「产品工程」恢复。
+      项目{{ project.record.disposition === 'archived' ? '已归档' : '已移除' }}，可在<RouterLink class="text-link" to="/settings?section=projects">本机设置的工程登记</RouterLink>中恢复。
     </Alert>
     <Alert v-else-if="!project.record.active" class="notice warning">
-      项目已停用，记录保留。可通过“编辑项目”恢复。
+      项目已停用，记录保留。<template v-if="canEdit">可通过“编辑项目”恢复。</template>
     </Alert>
     <Alert v-else-if="directoryKnown && !project.available" class="notice warning">
       目录不可访问：{{ project.message }}。可重新定位项目根。
@@ -168,7 +180,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
   <Empty v-else-if="!error" class="panel">
     <EmptyTitle role="heading" aria-level="2">项目不存在</EmptyTitle>
     <EmptyContent>
-      <Button as-child variant="outline"><RouterLink to="/projects">返回工程列表</RouterLink></Button>
+      <Button as-child variant="outline"><RouterLink to="/settings?section=projects">查看工程登记</RouterLink></Button>
     </EmptyContent>
   </Empty>
 </template>

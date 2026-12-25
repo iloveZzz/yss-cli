@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { layoutRect } from '@/lib/layout-geometry'
 import { computed, useTemplateRef, watch } from 'vue'
-import { RefreshCw } from '@lucide/vue'
+import { ProjectActions } from '@/features/project-management'
+import { Ellipsis, RefreshCw } from '@lucide/vue'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
 import { useWorkbenchWaitMotion } from '@/hooks/useWorkbenchMotion'
@@ -12,6 +13,7 @@ import type { ProjectRecord } from '@/services/workbench-model'
 import type { RouteLocationRaw } from 'vue-router'
 
 const props = defineProps<{
+  notify: (message: string, failed: boolean) => void
   recentProjects: readonly ProjectRecord[]
   iconFor: (id: string) => ProjectIcon
   targetFor: (id: string) => RouteLocationRaw
@@ -27,12 +29,13 @@ const tooltipSide = computed(() => props.compact ? 'bottom' : 'right')
 
 const shortcuts = computed(() => {
   const { recentProjects, currentProject } = props
-  const olderProject = currentProject && !recentProjects.some(({ id }) => id === currentProject.id)
+  const olderProject = currentProject && currentProject.disposition !== 'removed' && !recentProjects.some(({ id }) => id === currentProject.id)
     ? [currentProject]
     : []
   const projects = [...recentProjects, ...olderProject]
   return projects.map((project) => {
-    const name = project.active ? project.name : `${project.name}（已停用）`
+    const suffix = project.disposition === 'archived' ? '（已归档）' : project.active ? '' : '（已停用）'
+    const name = project.name + suffix
     const duplicatedName = projects.some(({ id, name }) => id !== project.id && name === project.name)
     return { project, name, path: duplicatedName ? project.rootPath : '', avatar: props.iconFor(project.id).src }
   })
@@ -58,25 +61,35 @@ watch([rail, () => props.compact, () => props.currentProject?.id, () => shortcut
     <span class="project-rail-title" aria-hidden="true">工程</span>
     <ul v-if="shortcuts.length" class="project-shortcuts">
       <li v-for="{ project, name, path, avatar } in shortcuts" :key="project.id">
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <RouterLink
-              :to="targetFor(project.id)"
-              class="project-shortcut"
-              :aria-label="path ? `${name} · ${path}` : name"
-              aria-current-value="false"
-              :aria-current="currentProject?.id === project.id ? 'page' : undefined"
-              :data-inactive="!project.active"
-            >
-              <img :src="avatar" alt="" width="40" height="40" class="project-avatar" draggable="false" />
-              <span class="project-shortcut-name" aria-hidden="true">{{ project.name }}</span>
-            </RouterLink>
-          </TooltipTrigger>
-          <TooltipContent :side="tooltipSide" class="max-w-64 wrap-anywhere">
-            {{ name }}
-            <span v-if="path" class="block opacity-85">{{ path }}</span>
-          </TooltipContent>
-        </Tooltip>
+        <ProjectActions :project="project" :notify="notify">
+          <template #shortcut="{ show }">
+            <Tooltip>
+              <TooltipTrigger as-child>
+                <RouterLink
+                  :to="targetFor(project.id)"
+                  @contextmenu.prevent="show()"
+                  @keydown.shift.f10.prevent="show()"
+                  @keydown.context-menu.prevent="show()"
+                  class="project-shortcut"
+                  :aria-label="path ? `${name} · ${path}` : name"
+                  aria-current-value="false"
+                  :aria-current="currentProject?.id === project.id ? 'page' : undefined"
+                  :data-inactive="!project.active"
+                >
+                  <img :src="avatar" alt="" width="40" height="40" class="project-avatar" draggable="false" />
+                  <span class="project-shortcut-name" aria-hidden="true">{{ project.name }}</span>
+                </RouterLink>
+              </TooltipTrigger>
+              <TooltipContent :side="tooltipSide" class="max-w-64 wrap-anywhere">
+                {{ name }}
+                <span v-if="path" class="block opacity-85">{{ path }}</span>
+              </TooltipContent>
+            </Tooltip>
+          </template>
+          <button type="button" class="shortcut-actions" :aria-label="(path ? name + ' · ' + path : name) + ' 的更多操作'">
+            <Ellipsis :size="14" aria-hidden="true" />
+          </button>
+        </ProjectActions>
       </li>
     </ul>
     <ul
@@ -135,6 +148,22 @@ watch([rail, () => props.compact, () => props.currentProject?.id, () => shortcut
   padding: 0;
   margin: 0;
   list-style: none;
+}
+.project-shortcuts > li { position: relative; }
+.shortcut-actions {
+  position: absolute;
+  inset: 0 0 auto auto;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--workbench-glass-edge);
+  background: var(--brand-color-bg-container, Canvas);
+  color: inherit;
+}
+@media (hover: hover) {
+  li:not(:hover, :focus-within) .shortcut-actions:not([aria-expanded="true"]) { opacity: 0; }
 }
 .project-shortcut {
   position: relative;
@@ -225,7 +254,7 @@ watch([rail, () => props.compact, () => props.currentProject?.id, () => shortcut
   inline-size: auto;
   min-inline-size: 44px;
   min-block-size: 44px;
-  padding: 4px 7px;
+  padding: 4px 24px 4px 7px;
 }
 .project-rail[data-compact='true'] :is(.project-avatar, .project-avatar-skeleton) {
   inline-size: 24px;

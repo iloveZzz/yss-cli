@@ -5,8 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { errorMessage } from '@/services/workbench'
 import type { AgentModelOption } from '@/services/workbench-agent'
 import { getBotModels, type BotRuntime } from '@/services/workbench-bots'
-import { agentHostLabels, isControlledBotHost, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
-import { controlledModelLabel } from './bot-runtime-label'
+import { agentHostLabels, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
 
 const props = defineProps<{
   runtime: BotRuntime
@@ -39,7 +38,6 @@ const canEdit = computed(() => !props.readOnly && !props.archived && isExecutabl
 const compactLabel = computed(() => {
   const model = props.runtime.model
   if (!model) return allowDefault.value ? '默认模型' : '未选择模型'
-  if (isControlledBotHost(props.runtime.host)) return controlledModelLabel(props.runtime.host, model).name
   const { id } = model
   const slash = id.lastIndexOf('/')
   return slash >= 0 && slash < id.length - 1 ? id.slice(slash + 1) : id
@@ -74,13 +72,7 @@ const groupedModels = computed(() => {
     if (list) list.push(option)
     else groups.set(option.provider, [option])
   }
-  return Array.from(groups, ([provider, items]) => {
-    const rows = items.map(item => {
-      const compact = isControlledBotHost(props.runtime.host) ? controlledModelLabel(props.runtime.host, item) : undefined
-      return { item, compact }
-    })
-    return { provider, label: rows[0]?.compact?.source ?? provider, rows }
-  })
+  return Array.from(groups, ([provider, rows]) => ({ provider, rows }))
 })
 
 async function loadModels(forceRefresh = false) {
@@ -197,7 +189,7 @@ function goFullSettings() {
         </button>
       </div>
 
-      <div v-scroll-edges class="bqm-list" :class="isControlledBotHost(runtime.host) ? 'bqm-list-compact' : 'scroll-fade-y'" role="listbox" aria-label="可用模型列表">
+      <div v-scroll-edges class="bqm-list scroll-fade-y" role="listbox" aria-label="可用模型列表">
         <p v-if="saveError" class="bqm-error" role="alert">{{ saveError }}</p>
         <p v-if="fetchError" class="bqm-note" role="status">{{ fetchError }}</p>
         <p v-if="loading && !mergedChoices.length" class="bqm-note">正在读取可用模型…</p>
@@ -216,21 +208,19 @@ function goFullSettings() {
         </button>
 
         <div v-for="group in groupedModels" :key="group.provider" class="bqm-group">
-          <div class="bqm-group-title truncate" :title="group.label">{{ group.label }}</div>
+          <div class="bqm-group-title truncate" :title="group.provider">{{ group.provider }}</div>
           <button
-            v-for="{ item, compact } in group.rows"
+            v-for="item in group.rows"
             :key="modelKey(item)"
             type="button"
             role="option"
             class="bqm-item"
             :data-active="selectedKey === modelKey(item) || undefined"
             :disabled="!canEdit || busy"
-            :title="compact?.title ?? `${item.provider} / ${item.id}`"
-            :aria-label="compact?.title"
+            :title="`${item.provider} / ${item.id}`"
             @click="choose({ provider: item.provider, id: item.id })"
           >
-            <span class="bqm-item-label truncate">{{ compact?.name || item.displayName || item.id }}</span>
-            <span v-if="compact?.route" class="bqm-route truncate">{{ compact.route }}</span>
+            <span class="bqm-item-label truncate">{{ item.displayName || item.id }}</span>
             <Check v-if="selectedKey === modelKey(item)" :size="13" class="bqm-check" aria-hidden="true" />
           </button>
         </div>
@@ -311,9 +301,6 @@ function goFullSettings() {
   border-radius: 12px;
   border: 1px solid var(--workbench-glass-edge);
   background: var(--workbench-glass-popup);
-}
-:global(.bot-quick-model-popover:is([data-host='mcode'], [data-host='opencode'])) {
-  width: 320px;
 }
 .bqm-head {
   display: flex;
@@ -405,17 +392,8 @@ function goFullSettings() {
   font-weight: 620;
   color: var(--brand-color-text-secondary);
 }
-.bqm-list:not(.bqm-list-compact) .bqm-group-title {
+.bqm-list .bqm-group-title {
   text-transform: uppercase;
-}
-.bqm-list-compact {
-  scroll-padding-block-start: 24px;
-}
-.bqm-list-compact .bqm-group-title {
-  position: sticky;
-  top: -5px;
-  z-index: 1;
-  background: var(--brand-color-bg-elevated);
 }
 .bqm-item {
   display: flex;
@@ -442,13 +420,6 @@ function goFullSettings() {
 .bqm-item-label {
   min-width: 0;
   flex: 1 1 auto;
-}
-.bqm-route {
-  flex: none;
-  max-width: 46%;
-  color: var(--brand-color-text-secondary);
-  font-size: 11px;
-  font-weight: 400;
 }
 .bqm-check {
   flex: none;

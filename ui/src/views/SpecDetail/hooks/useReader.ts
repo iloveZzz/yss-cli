@@ -42,7 +42,7 @@ export function useReader(id: () => string, team: boolean) {
       if (request.signal.aborted) return
       // Only transient transport failures may keep the last readable result.
       // Denied, missing or mismatched sources must disappear immediately.
-      if (!(cause instanceof ApiError && [0, 408, 429, 500, 502, 503, 504].includes(cause.status))) {
+      if (team || !(cause instanceof ApiError && [0, 408, 429, 500, 502, 503, 504].includes(cause.status))) {
         reader.value = undefined
         readAt.value = undefined
       }
@@ -70,7 +70,7 @@ export function useReader(id: () => string, team: boolean) {
   // The local Markdown and its own resources are independently readable.
   function reauthorize() {
     if (!team && reader.value) {
-      reader.value = { ...reader.value, evidence: [], notices: [] }
+      reader.value = { ...reader.value, evidence: [], mentions: undefined, mentionCoverage: undefined, notices: [] }
     }
     void refresh(team)
   }

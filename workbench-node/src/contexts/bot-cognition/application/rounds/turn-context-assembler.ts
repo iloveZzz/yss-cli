@@ -2,6 +2,7 @@ import { visibleTurn } from './channel-memory.js'
 import { stoppedTurn } from '../../../../protocol/contracts/bot-professional-routing.js'
 import {
   getDefaultAgentRuntimeRegistry,
+  isLegacyReadOnlyHost,
   normalizeActiveAgentHost,
 } from '../../../agent-runtime/index.js'
 import {
@@ -68,7 +69,7 @@ export function assertInheritedRecipient(ctx: RoundRuntimeContext, conv: ModelRo
   if (typeof sourceId !== 'string') return
   const source = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, sourceId)
   const origin = asObject(source?.runtime)
-  if (!source || (origin.host !== 'opencode' && runtime.host !== 'opencode')) return
+  if (!source || (!isLegacyReadOnlyHost(String(origin.host)) && !isLegacyReadOnlyHost(String(runtime.host)))) return
   const from = asObject(origin.model)
   const to = asObject(runtime.model)
   if (source.ownerId !== conv.ownerId || origin.host !== runtime.host ||

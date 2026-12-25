@@ -1,3 +1,4 @@
+import { isLegacyReadOnlyHost } from '../../../agent-runtime/index.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { ModelRow } from '../../../../store.js'
 import { inheritedGuiFields, runFields, type RunField } from '../../../../protocol/contracts/bot-run-inheritance.js'
@@ -14,7 +15,8 @@ export function targetOf(runtime: unknown) {
 }
 
 export function hasContext(conv: ModelRow, count: number) {
-  return Boolean(count || conv.handoffSource || conv.branchSource || conv.handoffSummary)
+  return Boolean(count || conv.handoffSource || conv.branchSource || conv.handoffSummary ||
+    (Array.isArray(conv.branchHistory) && conv.branchHistory.length) || isLegacyReadOnlyHost(String(targetOf(conv.runtime).host)))
 }
 
 export function runValues(conv: ModelRow, options: StoredOptions) {
@@ -73,7 +75,10 @@ export function applyDefaults(conv: ModelRow, plan: RunInheritance) {
   const gui = { ...defaults.guiControl, ...conv.guiControl as ModelRow } as ModelRow
   for (const key of inheritedGuiFields) if (!overrides.includes(key)) gui[key] = defaults.guiControl[key]
   const runtime = { ...(overrides.includes('runtime') ? conv.runtime as ModelRow : defaults.runtime) }
-  runtime.thinkingLevel = (overrides.includes('thinkingLevel') ? conv.runtime as ModelRow : defaults.runtime)?.thinkingLevel
+  const levelSource = overrides.includes('thinkingLevel') ? conv.runtime as ModelRow : defaults.runtime
+  // A retired host's model-specific level must not cross the context boundary.
+  runtime.thinkingLevel = isLegacyReadOnlyHost(String(levelSource?.host)) && runtime.host !== levelSource?.host
+    ? undefined : levelSource?.thinkingLevel
   return {
     runtime, guiControl: gui, runOverrides: overrides,
     sandboxMode: overrides.includes('sandboxMode') ? conv.sandboxMode : defaults.sandboxMode,

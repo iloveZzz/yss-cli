@@ -5,7 +5,7 @@ import type { EditServerHandle } from './shared/edit-server.js'
  * Active agent runtime host identifiers. Protocol-agnostic port contract reserves
  * future extension points (e.g., standard Zed ACP / Claude Code / Codex in Phase 3).
  */
-export type AgentHostKind = 'pi' | 'dsh' | 'mcode' | 'opencode'
+export type AgentHostKind = 'pi' | 'dsh'
 export type ActiveAgentHostId = AgentHostKind
 export type AgentSandboxMode = 'off' | 'required'
 export type AgentExtensionPolicy = 'none' | 'readonly_only' | 'full'
@@ -388,8 +388,8 @@ export interface AgentExecutionPort {
   runTurn(request: AgentTurnRequest, exploration?: NativeExploration): Promise<AgentTurnResult>
 }
 
-const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh', 'mcode', 'opencode'])
-const LEGACY_READONLY_HOSTS = new Set(['grok', 'grok-build', 'grok_build'])
+const ACTIVE_HOSTS: ReadonlySet<string> = new Set<AgentHostKind>(['pi', 'dsh'])
+const LEGACY_READONLY_HOSTS = new Set(['mcode', 'opencode', 'grok', 'grok-build', 'grok_build'])
 
 export function isActiveAgentHost(host: unknown): host is AgentHostKind {
   return typeof host === 'string' && ACTIVE_HOSTS.has(host.trim().toLowerCase())
@@ -403,6 +403,12 @@ export function normalizeActiveAgentHost(host: unknown): AgentHostKind | null {
 
 export function isLegacyReadOnlyHost(host: string): boolean {
   return LEGACY_READONLY_HOSTS.has(host.trim().toLowerCase())
+}
+
+/** A saved retired host is an explicit choice, never an absent preference. */
+export function assertRuntimeNotRetired(host: unknown): void {
+  if (typeof host === 'string' && isLegacyReadOnlyHost(host))
+    throw new WorkbenchError('NOT_READY', '原运行时已下线，历史记录只读。请手动选择 Pi 或 DeepSeek Harness。', 409)
 }
 
 export function classifyAgentError(input: {

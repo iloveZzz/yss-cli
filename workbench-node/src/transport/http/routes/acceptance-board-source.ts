@@ -1,0 +1,377 @@
+import { isAdoptionProduct, observationResult } from '../../../protocol/acceptance-board.js'
+import type { Request } from 'express'
+import { sha256 } from '../../../protocol.js'
+import type {
+  BoardCommand,
+  BoardChannel,
+  BoardSnapshot,
+  BoardState,
+  Proof,
+  Work,
+  Attempt,
+} from '../../../protocol/acceptance-board.js'
+import type { SpecReader, SpecEvidence } from '../../../protocol/spec-reader.js'
+import { localReader } from '../../../contexts/spec-governance/index.js'
+import {
+  applyBoard,
+  conflict,
+  inaccessible,
+  visibleBoard,
+  type BoardContext,
+  resolveGitRepoIdentity,
+} from '../../../contexts/team-forge/index.js'
+import type { BotsRoutesContext, SpecRoutesContext, TeamRoutesContext } from '../context.js'
+import { restrictedBotView } from './bot-projection.js'
+
+export type Context = BotsRoutesContext & SpecRoutesContext & TeamRoutesContext
+type ChannelRule = {
+  actor?: string
+  channel: string
+  team: string
+  projects: string[]
+  defaultBot: string
+  sync: boolean
+  since: string
+}
+type Origin = {
+  settled?: boolean
+  team: string
+  task: string
+  conversation: string
+  job: string
+  channel: string
+  project: string
+  repo: string
+}
+type LocalBoard = BoardState & {
+  plans?: { team: string; state: BoardState }[]
+  id: string
+  rules: ChannelRule[]
+  origins?: Origin[]
+  owned?: { team: string; task: string }[]
+  pending: { team: string; cmd: BoardCommand; revoked?: boolean }[]
+}
+type Row = Record<string, unknown>
+const fields = (v: unknown): Row => (v && typeof v === 'object' ? (v as Row) : {})
+export const text = (v: unknown) => (typeof v === 'string' ? v : '')
+const rows = (v: unknown) => (Array.isArray(v) ? v.map(fields) : [])
+export const now = () => new Date().toISOString()
+export function authorize(ctx: Context, req: Request) {
+  const session = ctx.sessionView(req.get('authorization'))
+  if (
+    restrictedBotView(req) ||
+    !session ||
+    !['local', 'owner'].includes(session.kind) ||
+    session.readOnly ||
+    session.jobId ||
+    session.specId ||
+    req.get('x-yss-allowed-projects') !== undefined ||
+    req.get('x-yss-delegated-by') !== undefined ||
+    req.get('x-yss-project-role') === 'view'
+  )
+    inaccessible()
+  ctx.assertActive()
+  return ctx.teamBridge.team.memoryIdentity()
+}
+export function load(ctx: Context, identity: string): LocalBoard {
+  return (
+    (ctx.teamForgeRepo.findForWrite('acceptanceBoard', identity) as LocalBoard) ?? {
+      id: identity,
+      rules: [],
+      tasks: [],
+      receipts: [],
+      pending: [],
+    }
+  )
+}
+export function save(ctx: Context, board: LocalBoard) {
+  if (board.id !== ctx.teamBridge.team.memoryIdentity()) inaccessible()
+  ctx.teamForgeRepo.save('acceptanceBoard', board.id, board)
+}
+export function channels(ctx: Context, board: LocalBoard, allowed: Set<string>) {
+  const { catalog, conversations } = ctx.bots.catalog()
+  return catalog.channels.flatMap((c): BoardChannel[] => {
+    const settings = fields(c.settings)
+    const conv = conversations.find((t) => t.id === c.currentId && t.ownerId === c.id && !t.archived)
+    if (!conv || c.archived) return []
+    const rule = board.rules.find((r) => r.channel === c.id)
+    const current = ctx.botMatters.context(String(conv.id), true)
+    const members = current.memberIds.flatMap((bot) => {
+      const cap = current.capability?.(bot)
+      const a = catalog.assistants.find((a) => a.id === bot && !a.archived)
+      if (!a || (cap?.projectId && !allowed.has(cap.projectId))) return []
+      const blocked =
+        cap?.blocked ||
+        (!cap?.hostCanAssign || !cap.tools.receive
+          ? '频道委派受限'
+          : !cap.projectId || cap.folderScope === 'blocked'
+            ? '工程不可访问'
+            : cap.busy
+              ? '正在执行其他工作'
+              : '')
+      return [
+        {
+          id: bot,
+          name: text(fields(a.settings).name),
+          duty: cap?.duty || cap?.role || '',
+          project: cap?.projectId ?? '',
+          skills: cap?.skills ?? [],
+          runtime: cap?.host ?? '',
+          available: !blocked,
+          blocked,
+        },
+      ]
+    })
+    return [
+      {
+        id: String(c.id),
+        name: text(settings.name),
+        conversation: String(conv.id),
+        members,
+        projects: rule?.projects.filter((p) => allowed.has(p)) ?? [],
+        team: rule?.team ?? '',
+        sync: rule?.sync ?? false,
+        defaultBot: rule?.defaultBot ?? '',
+      },
+    ]
+  })
+}
+export function original(ctx: Context, conversation: string, job: string, channel: string, mode: 'live' | 'history' = 'live') {
+  const view = ctx.bots.conversation(conversation)
+  if (view.conversation.ownerId !== channel || (mode === 'live' && view.conversation.archived) || !ctx.bots.isChannelOwner(channel)) inaccessible()
+  const row = view.rounds.find((r) => r.id === job)
+  if (!row || row.deleted || row.revoked || row.withdrawn || row.invalidated) inaccessible()
+  const bot = fields(row.bot)
+  const skills = fields(fields(bot.effectiveSettings).skillEvidence)
+  const attempt: Attempt = {
+    conversation,
+    job,
+    at: String(row.createdAt),
+    bot: text(bot.assistantId),
+    actor: text(bot.assistantName),
+    projects: row.projectId ? [String(row.projectId)] : [],
+    status: String(row.status),
+    permission: text(bot.accessMode) || '未知',
+    delegation: text(fields(bot.delegation).delegationId) || undefined,
+    skills: rows(skills.sources).map(
+      (s) =>
+        (Array.isArray(skills.references) && skills.references.includes(s.id) ? '已选用' : '已发现') +
+        ' · ' +
+        s.name +
+        ' · ' +
+        text(s.version).slice(0, 12),
+    ),
+  }
+  return { attempt, prompt: text(bot.prompt) }
+}
+export function localContext(ctx: Context, allowed: Set<string>): BoardContext {
+  const cache = new Map<string, SpecReader>()
+  const reader = (spec: string) => {
+    if (cache.has(spec)) return cache.get(spec)
+    const row = ctx.workbench.catalog().specs.find((s) => s.id === spec && s.active && allowed.has(String(s.projectId)))
+    if (!row) return
+    const view = localReader(ctx.workbench, spec, allowed, false)
+    view.evidence.push(...ctx.botRounds.observations(view, allowed))
+    cache.set(spec, view)
+    return view
+  }
+  return {
+    actor: 'local',
+    now: now(),
+    shared: false,
+    reader,
+    can: (actor, p, role) => actor === 'local' && allowed.has(p) && role !== 'accept',
+    verify: (p, t) =>
+      !!t.scope &&
+      p.version === t.scope.version &&
+      p.clauses.every((c) => t.scope!.clauses.includes(c)) &&
+      !!reader(t.scope.spec)?.evidence.some(
+        (f) =>
+          f.id === p.id &&
+          f.version === p.version &&
+          f.scenario === p.scenario &&
+          f.environment === p.environment &&
+          p.combination === p.environment &&
+          f.observation === p.observation &&
+          f.at === p.at &&
+          f.kind === p.kind &&
+          f.actor === p.actor &&
+          f.action === p.action &&
+          (f.limits ?? '') === p.limits &&
+          f.source === 'Bot 作业 ' + p.job &&
+          p.clauses.every((c) => f.clauses.includes(c)) &&
+          p.result === observationResult(f),
+      ),
+  }
+}
+function observed(f: SpecEvidence, job: string, t: Work): Proof | undefined {
+  if (
+    f.source !== 'Bot 作业 ' + job ||
+    !t.scope ||
+    f.version !== t.scope.version ||
+    !f.environment ||
+    !f.action ||
+    !f.scenario ||
+    !f.actor ||
+    !f.at ||
+    !f.kind
+  )
+    return
+  const clauses = f.clauses.filter((c) => t.scope!.clauses.includes(c))
+  if (!clauses.length) return
+  return {
+    job,
+    id: f.id,
+    clauses,
+    version: f.version,
+    scenario: f.scenario,
+    actor: f.actor,
+    at: f.at,
+    kind: f.kind,
+    combination: f.environment,
+    environment: f.environment,
+    action: f.action,
+    limits: f.limits ?? '',
+    observation: f.observation,
+    result: observationResult(f),
+  }
+}
+export function refreshLocal(ctx: Context, board: LocalBoard, local: BoardContext) {
+  let changed = false
+  for (const task of visibleBoard(local, board)) {
+    const t = board.tasks.find((t) => t.id === task.id)!
+    for (const prev of t.attempts) {
+      if (prev.status === 'verifiedExit') continue
+      let live
+      try {
+        live = original(ctx, prev.conversation, prev.job, t.channel, 'history')
+        if (live.attempt.bot !== prev.bot || !live.attempt.projects.length || !live.attempt.projects.every(id => t.projects.includes(id))) inaccessible()
+        if (prev.cleared) {
+          delete prev.cleared
+          changed = true
+        }
+      } catch {
+        if (!prev.cleared) {
+          prev.cleared = true
+          changed = true
+        }
+        continue
+      }
+      const { attempt, prompt } = live
+      if (
+        attempt.status !== prev.status &&
+        !['interrupted', 'completed', 'failed', 'canceled'].includes(prev.status) &&
+        ((!task.blocked && t.stage !== '已结束') || ['completed', 'failed', 'canceled', 'interrupted'].includes(attempt.status))
+      ) {
+        applyBoard(local, board, {
+          task: t.id,
+          key: sha256([t.id, attempt.job, attempt.status, t.revision].join(':')),
+          revision: t.revision,
+          action: { kind: 'attempt', attempt },
+        })
+        changed = true
+      }
+      if (!t.scope || !['completed', 'failed'].includes(attempt.status)) continue
+      for (const f of local.reader(t.scope.spec)?.evidence ?? []) {
+        const p = observed(f, attempt.job, t)
+        if (!p || t.proofs.some((row) => row.id === p.id)) continue
+        applyBoard(local, board, {
+          task: t.id,
+          key: sha256(t.id + p.id),
+          revision: t.revision,
+          action: { kind: 'evidence', proof: p },
+        })
+        changed = true
+        if (task.blocked || attempt.status !== 'completed' || !isAdoptionProduct(p)) continue
+        // Only a structured reference or a standalone citation is unambiguous.
+        const citations = new Set(f.related ?? [])
+        for (const line of prompt.split(/\r?\n/)) {
+          const match = /^引用\s+([a-f0-9]{64})$/.exec(line.trim())
+          if (match) citations.add(match[1])
+        }
+        if (!citations.size) continue
+        for (const finding of board.tasks
+          .filter((w) => w.scope?.spec === t.scope?.spec && w.scope?.version === t.scope?.version)
+          .flatMap((w) => w.proofs.filter((f) => local.verify(f, w)))) {
+          if (!citations.has(finding.id) || finding.job === attempt.job)
+            continue
+          applyBoard(local, board, {
+            task: t.id,
+            key: sha256(t.id + p.id + finding.id),
+            revision: t.revision,
+            action: { kind: 'adopt', finding: finding.id, job: attempt.job, product: p.id },
+          })
+        }
+      }
+    }
+  }
+  if (changed) save(ctx, board)
+}
+
+export async function mapProjects(ctx: Context, ids: string[], allowed: Set<string>) {
+  return Promise.all(
+    ids.map(async (id) => {
+      if (!allowed.has(id)) inaccessible()
+      const source = await resolveGitRepoIdentity(String(ctx.workbench.project(id).rootPath))
+      if (!source) conflict('无法核实执行工程的团队仓库身份。')
+      return source.repo
+    }),
+  )
+}
+export function question(ctx: Context, t: Work, job: string) {
+  const attempt = t.attempts.find((a) => a.job === job)
+  if (!attempt || attempt.cleared) inaccessible()
+  const live = original(ctx, attempt.conversation, job, t.channel).attempt
+  const q = ctx.bots.mobileQuestion(job)
+  if (live.status !== 'waitingInput' || !q || typeof q.id !== 'string' || q.options.length < 2) conflict('没有可转问的业务问题。')
+  return { id: q.id, question: q.text, options: q.options as string[] }
+}
+
+// Team clauses are authoritative. Personal trees live only on the signed-in device.
+// No personal title, reminder or command is sent to the team service.
+export async function personalPlans(ctx: Context, identity: string, group: string, snapshot: BoardSnapshot, cmd?: BoardCommand) {
+  const team = ctx.teamBridge.team
+  const plans = load(ctx, identity).plans?.find((p) => p.team === group)?.state
+  if (!plans && !cmd) return
+  const available = (t: Work) =>
+    t.owner === snapshot.actor &&
+    t.projects.every((p) => snapshot.projects.some((r) => r.id === p)) &&
+    (!t.scope || snapshot.specs.some((s) => s.id === t.scope!.spec))
+  if (cmd) {
+    const a = cmd.action
+    const prior = plans?.tasks.find((t) => t.id === cmd.task)
+    if (a.kind === 'create' ? !a.personal : !prior || !available(prior)) inaccessible()
+    const spec = a.kind === 'create' ? a.spec : prior?.scope?.spec
+    const version = a.kind === 'create' ? a.version : prior?.scope?.version
+    let current: SpecReader | undefined, archive: SpecReader | undefined
+    if (spec && a.kind !== 'remind') {
+      if (!snapshot.specs.some((s) => s.id === spec)) inaccessible()
+      const target = (await team.detail(spec)).value
+      if (target.spec.projectId !== group) inaccessible()
+      current = target.reader
+      if (version && version !== current.version) archive = await team.boardArchive(group, spec, version)
+    }
+    if (identity !== team.memoryIdentity()) inaccessible()
+    const latest = load(ctx, identity)
+    let scope = latest.plans?.find((p) => p.team === group)
+    if (!scope) {
+      scope = { team: group, state: { tasks: [], receipts: [] } }
+      ;(latest.plans ??= []).push(scope)
+    }
+    const local: BoardContext = {
+      actor: snapshot.actor,
+      shared: false,
+      now: now(),
+      reader: (id, v) => (id !== spec ? undefined : v && v !== current?.version ? archive : current),
+      can: (actor, p, role) =>
+        actor === snapshot.actor && ['view', 'manage'].includes(role) && snapshot.projects.some((r) => r.id === p),
+      verify: () => false,
+    }
+    const id = applyBoard(local, scope.state, cmd)
+    save(ctx, latest)
+    const result = snapshot as BoardSnapshot & { task?: string }
+    result.task = id
+  }
+  const state = load(ctx, identity).plans?.find((p) => p.team === group)?.state
+  if (state) snapshot.tasks.push(...state.tasks.filter(available).map((t) => ({ ...t, shared: false })))
+}

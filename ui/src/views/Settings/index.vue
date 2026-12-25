@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core'
+import HomeManager from './components/HomeManager.vue'
+import ProjectRegistrations from './components/ProjectRegistrations.vue'
 import ComposerPreferences from './components/ComposerPreferences.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -7,7 +9,7 @@ import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import { Alert } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Check, Copy } from '@lucide/vue'
 import { Badge } from '@/components/ui/badge'
@@ -36,7 +38,8 @@ import { useSystemInfo } from './hooks/useSystemInfo'
 import { byteLabel } from './schemas/system'
 import { piCapabilityLabels, piCommandCapability, piRuntimeAvailable, restartWorkbench, readableValue } from '@/services/workbench-platform'
 const { info, readAt, loading, error, refresh } = useSystemInfo()
-registerWorkbenchRouteReads({ busy: loading, readAt, refresh })
+const homes = useTemplateRef<InstanceType<typeof HomeManager>>('homes')
+const registrations = useTemplateRef<InstanceType<typeof ProjectRegistrations>>('registrations')
 const route = useRoute()
 const router = useRouter()
 const { sourceState } = useWorkbench()
@@ -46,6 +49,8 @@ const canManagePi = computed(() => {
 })
 const groups = [
   { value: 'general', label: '本机与诊断' },
+  { value: 'projects', label: '工程登记' },
+  { value: 'homes', label: '产品 Home' },
   { value: 'appearance', label: '外观' },
   { value: 'composer', label: '输入与发送' },
   { value: 'pi', label: 'Pi 与扩展' },
@@ -76,15 +81,25 @@ useEventListener(document, 'keydown', event => {
 })
 const visited = reactive(new Set<string>())
 watch(group, value => { visited.add(value) }, { immediate: true })
+const management = computed(() => group.value === 'projects' ? registrations.value : group.value === 'homes' ? homes.value : null)
+registerWorkbenchRouteReads({
+  busy: computed(() => management.value?.refreshing ?? loading.value),
+  readAt: computed(() => management.value ? undefined : readAt.value),
+  refresh: () => management.value ? management.value.refresh() : refresh()
+})
 function refreshTools() {
   return refresh()
 }
 const pageActionsInToolbar = useDshPageActions(() => group.value === 'general'
   ? [{ id: 'diagnose', label: loading.value ? '诊断中…' : '重新诊断', disabled: loading.value, run: refreshTools }]
-  : [])
+  : group.value === 'projects' && !dshReadOnlyView.value
+    ? [{ id: 'init-project', label: '初始化工程', focusContent: true, run: () => router.push('/settings?operation=init') }]
+    : [])
 function selectGroup(value: string | number) {
   if (typeof value === 'string' && value !== route.query.section)
-    void router.push({ query: { ...route.query, section: value } })
+    void router.push({ query: {
+      ...route.query, section: value, home: undefined, wikiReturn: undefined, agentReturn: undefined, projectReturn: undefined
+    } })
 }
 const toolRoot = shallowRef('')
 const restarting = shallowRef(false)
@@ -179,6 +194,11 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <WorkbenchBreadcrumb title="本机设置" />
     <Button v-if="group==='composer'" variant="outline" @click="returnToConversation">返回对话</Button>
     <div v-else-if="group==='appearance'" id="appearance-actions" />
+    <template v-else-if="group === 'projects' || group === 'homes'">
+      <Button v-if="group === 'projects' && !pageActionsInToolbar && !dshReadOnlyView" as-child variant="outline">
+        <RouterLink to="/settings?operation=init">初始化工程</RouterLink>
+      </Button>
+    </template>
     <Button v-else-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
       <LoadingIndicator :active="loading && !!info" />
       {{ loading ? '诊断中…' : '重新诊断' }}
@@ -188,11 +208,18 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <TabsList v-scroll-edges.tabs moving-indicator class="settings-navigation segmented-tabs scroll-fade-x" aria-label="设置分组">
       <TabsTrigger v-for="item in groups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
     </TabsList>
+    <TabsContent v-if="group === 'projects'" value="projects" class="min-w-0">
+      <ProjectRegistrations ref="registrations" />
+    </TabsContent>
+    <TabsContent v-if="group === 'homes'" value="homes" class="min-w-0">
+      <Alert v-if="dshReadOnlyView" role="status">DSH 只读会话无法读取仓库地图。请在本机工作台的「本机设置 → 产品 Home」中核对绑定。</Alert>
+      <HomeManager v-else ref="homes" />
+    </TabsContent>
     <TabsContent v-if="group==='appearance'" value="appearance" class="min-w-0">
       <AppearanceSettings />
     </TabsContent>
     <TabsContent v-if="group==='composer'" value="composer" class="min-w-0"><ComposerPreferences /></TabsContent>
-    <Alert v-if="error && group!=='appearance' && group!=='composer'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
+    <Alert v-if="error && group!=='projects' && group!=='homes' && group!=='appearance' && group!=='composer'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
     <TabsContent v-if="visited.has('general')" value="general" class="min-w-0">
       <Card v-if="info" class="platform-section block gap-0 py-0 shadow-none" :aria-busy="loading">
         <div class="section-heading">
@@ -417,7 +444,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <TabsContent v-if="visited.has('backup')" value="backup" class="min-w-0"><BackupForms /></TabsContent>
     <TabsContent v-if="visited.has('storage')" value="storage" class="min-w-0"><StorageMaintenance :active="group === 'storage'" /></TabsContent>
     <TabsContent v-if="visited.has('engineering')" value="engineering" class="min-w-0">
-      <EngineeringPanel :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" />
+      <EngineeringPanel :key="String(route.query.operation ?? '')" :root-path="typeof route.query.root === 'string' ? route.query.root : undefined" />
     </TabsContent>
     <TabsContent v-if="visited.has('external')" value="external" class="min-w-0"><ExternalLinks /></TabsContent>
   </Tabs>

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import {
   getDefaultAgentRuntimeRegistry,
   normalizeActiveAgentHost,
+  assertRuntimeNotRetired,
   type AgentHostKind,
   type MemoryAnalysisPurpose,
 } from '../../../agent-runtime/index.js'
@@ -127,7 +128,9 @@ export interface HandoffServiceCallbacks {
 function parseStoredZeroToolRuntime(raw: unknown): PreferredZeroToolRuntime | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const r = raw as ModelRow
-  const host = normalizeActiveAgentHost(r.host ?? r.runtimeHost)
+  const rawHost = r.host ?? r.runtimeHost
+  assertRuntimeNotRetired(rawHost)
+  const host = normalizeActiveAgentHost(rawHost)
   if (!host) return null
   const m = r.model && typeof r.model === 'object' && !Array.isArray(r.model)
     ? (r.model as ModelRow)
@@ -228,7 +231,7 @@ export async function runIsolatedZeroToolPrompt(params: GenerationOptions & {
 }): Promise<{ text: string, host: AgentHostKind, model: { provider: string, id: string } | null }> {
   const registry = getDefaultAgentRuntimeRegistry()
   const pref = params.preferredRuntime ?? null
-  if (params.analysisPurpose && (!pref || (pref.host === 'mcode' && !pref.model)))
+  if (params.analysisPurpose && !pref)
     throw new WorkbenchError('NOT_READY', '记忆分析需要明确选择宿主和模型。', 503)
   const resolved = await registry.resolveAvailableHost(params.dataDir, {
     ...(pref ? { preferredHost: pref.host, selectedModel: pref.model } : {}),
@@ -286,7 +289,7 @@ export async function runIsolatedZeroToolPrompt(params: GenerationOptions & {
       if (/length|limit|max.?tokens|abort|cancel|error/i.test(res.stopReason))
         throw new WorkbenchError('INVALID_INPUT','摘要未完整生成。',400)
     }
-    if (params.analysisPurpose && (res.host !== resolved.host || (resolved.host === 'mcode' && !res.model)))
+    if (params.analysisPurpose && res.host !== resolved.host)
       throw new WorkbenchError('CONCURRENT_CHANGE', '无法核实分析宿主或模型，结果已丢弃。', 409)
     const actual = res.model ?? resolved.model
     if (params.analysisPurpose && pref?.model && (actual?.provider !== pref.model.provider || actual.id !== pref.model.id))

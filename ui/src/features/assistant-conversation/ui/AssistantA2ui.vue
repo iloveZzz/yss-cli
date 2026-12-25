@@ -120,7 +120,7 @@ async function appendSelection() {
     </p>
     <Card v-if="surface" :key="`${selectionKey ?? ''}:${surface.id}`" class="a2ui-surface">
       <AssistantA2uiNode
-        :node="surface.root"
+        :node="surface.root" :owner="selectionKey?JSON.stringify([selectionKey,surface.id]):undefined" :append="append"
         :interactive="interactive"
         :selection-busy="appending"
         :selected-id="selection?.id"

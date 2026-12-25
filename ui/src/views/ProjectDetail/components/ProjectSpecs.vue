@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, toRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
@@ -14,7 +14,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Empty, EmptyDescription } from '@/components/ui/empty'
 import { FieldLabel } from '@/components/ui/field'
 import { useDelayedBusy } from '@/hooks/useDelayedBusy'
-import { defaultWorkQuery, type ProjectView } from '@/services/workbench'
+import { dshReadOnlyView, defaultWorkQuery, type ProjectView } from '@/services/workbench'
 import { useSpecWorkItems } from '@/domains/spec'
 import { encodeWorkQuery } from '@/domains/spec'
 import DiscoverSpecs from './DiscoverSpecs.vue'
@@ -75,6 +75,19 @@ defineExpose({ reloadFailed })
 
 const discoverOpen = shallowRef(false)
 const discoverMounted = shallowRef(false)
+const discovery = useTemplateRef<HTMLSpanElement>('discovery')
+const canDiscover = computed(() => props.directoryKnown && props.project.available && props.project.record.active && !dshReadOnlyView.value)
+watch(() => props.active && canDiscover.value && route.query.associate === '1' && route.params.projectId === props.project.record.id,
+  async requested => {
+    if (!requested) return
+    discoverMounted.value = true
+    discoverOpen.value = true
+    await nextTick()
+    discovery.value?.closest('button')?.focus()
+    discovery.value?.scrollIntoView({ block: 'center' })
+    if (route.params.projectId === props.project.record.id && route.query.associate === '1')
+      void router.replace({ query: { ...route.query, associate: undefined } })
+  }, { immediate: true, flush: 'post' })
 const filtersCollapsed = shallowRef(false)
 const activeFilterCount = computed(() => (showInactive.value ? 1 : 0))
 watch(discoverOpen, (open) => {
@@ -152,13 +165,13 @@ watch(() => props.project.record.rootPath, () => {
     包含自动纳管和手动关联的 Spec。其他候选文件可在下方选择关联；不扫描外部平台。
   </p>
   <Collapsible
-    v-if="directoryKnown && project.available && project.record.active"
+    v-if="canDiscover"
     v-model:open="discoverOpen"
     :key="project.record.rootPath"
     :unmount-on-hide="false"
     class="discover-disclosure"
   >
-    <CollapsibleTrigger>自动发现与关联 Spec 文件</CollapsibleTrigger>
+    <CollapsibleTrigger><span ref="discovery">自动发现与关联 Spec 文件</span></CollapsibleTrigger>
     <CollapsibleContent>
       <DiscoverSpecs
         v-if="discoverMounted"

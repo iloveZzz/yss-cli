@@ -33,11 +33,9 @@ const route = useRoute()
 const desktopSettingsUrl = (window as Window & { __YSS_DESKTOP_SETTINGS_URL__?: string }).__YSS_DESKTOP_SETTINGS_URL__
 const navigation = [
   { path: '/workbench', label: '工作台', icon: 'workbench' },
-  { path: '/projects', label: '产品工程', icon: 'projects' },
-  { path: '/specs', label: '规格管理', icon: 'specs' },
+  { path: '/specs', label: '规格', icon: 'specs' },
   { path: '/wiki', label: '知识库', icon: 'wiki' },
-  { path: '/merge-requests', label: 'PR/MR', icon: 'changes' },
-  { path: '/issues', label: 'Issues', icon: 'issues' },
+  { path: '/tasks', label: '任务', icon: 'tasks' },
   { path: '/bots', label: 'Bot 工作区', icon: 'bot' },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
@@ -93,6 +91,7 @@ function formatBadge(count: number): string {
 
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
+  if (route.meta.projectDetail) return path === '/workbench' ? 'location' : undefined
   if (route.name === 'home-wiki') return path === '/wiki' ? 'location' : undefined
   if (route.path.startsWith(path + '/')) return 'location'
 }
@@ -168,6 +167,14 @@ function restoreMenuFocus(event: Event) {
             <WorkbenchRailIcon name="terminal" />
             <span class="rail-label-wide">终端</span>
           </a>
+        </Button>
+      </ControlTooltip>
+      <ControlTooltip label="仓库" side="right" :disabled="!collapsed">
+        <Button variant="ghost" as-child>
+          <RouterLink to="/repositories" class="rail-link" aria-label="仓库" :aria-current="indicateCurrent('/repositories')">
+            <WorkbenchRailIcon name="repositories" />
+            <span class="rail-label-wide">仓库</span>
+          </RouterLink>
         </Button>
       </ControlTooltip>
       <ControlTooltip v-if="desktopSettingsUrl" label="桌面设置" side="right" :disabled="!collapsed">

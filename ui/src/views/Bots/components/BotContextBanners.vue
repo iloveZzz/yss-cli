@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed } from 'vue'
 import { MessageSquarePlus, ShieldAlert } from '@lucide/vue'
-import { agentHostLabels, isControlledBotHost } from '@/services/workbench-platform'
+import { agentHostLabels, isExecutableAgentHost } from '@/services/workbench-platform'
 import { Button } from '@/components/ui/button'
 import type { BotConversationView, BotRuntime } from '@/services/workbench-bots'
 
@@ -16,6 +16,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  switchRuntime: [event: MouseEvent]
   openFreshConversation: []
   retryDistill: []
   clearDistillBanner: []
@@ -24,30 +25,13 @@ const emit = defineEmits<{
 const conv = computed(() => props.view.conversation)
 const contextSession = computed(() => props.view.contextSession ?? null)
 const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNeedsFresh === true)
-const limitedKey = computed(() => props.runtime && isControlledBotHost(props.runtime.host) && !conv.value.archived && !isInvalidatedSession.value
-  ? ['bot-restricted-v1',conv.value.id,props.runtime.host,props.runtime.model?.provider,props.runtime.model?.id].join('/') : '')
-const showLimits = shallowRef(false)
-watch(limitedKey, key => {
-  try {
-    showLimits.value = !!key && localStorage.getItem(key) !== 'seen'
-    if (showLimits.value) localStorage.setItem(key, 'seen')
-  }
-  catch { showLimits.value = !!key }
-}, { immediate:true })
-function acknowledgeLimits() {
-  showLimits.value = false
-}
 </script>
 
 <template>
-  <div v-if="limitedKey" class="mx-4 mt-1 flex flex-wrap items-center gap-2 text-[12px]">
-    <Button variant="outline" size="sm" class="h-6 text-xs" :aria-expanded="showLimits" @click="showLimits ? acknowledgeLimits() : showLimits = true">
-      <ShieldAlert :size="13" /> {{ runtime && agentHostLabels[runtime.host] }} · 受限续聊
-    </Button>
-    <template v-if="showLimits">
-      <p role="status" class="min-w-40 flex-1 text-muted-foreground max-sm:order-last max-sm:basis-full">{{ runtime?.host === 'opencode' ? '每轮仅从工作台获准的记录恢复上下文，历史原图不会重发。' : '宿主可能自行整理历史，工作台无法核实完整范围。' }}文件权限见本轮消息头。执行前会核对原决定，缺失时先补问。交接可用事实预填。</p>
-      <Button size="sm" variant="ghost" class="ms-auto" @click="acknowledgeLimits">知道了</Button>
-    </template>
+  <div v-if="runtime && !isExecutableAgentHost(runtime.host) && !isInvalidatedSession" role="status"
+    class="mx-4 mt-2 flex flex-wrap items-center gap-2 text-xs">
+    <span>{{ agentHostLabels[runtime.host] }} 已下线，历史记录只读。{{ isChannel ? '请在成员设置中更换运行时。' : '选择 Pi 或 DeepSeek Harness 后可在本话题继续。' }}</span>
+    <Button v-if="!isChannel && !readOnly && !conv.archived" size="sm" variant="outline" @click="emit('switchRuntime', $event)">切换运行时</Button>
   </div>
   <!-- FR-02.3 Category B Invalidation Banner -->
   <Transition name="bot-panel-reveal" appear>

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { relative, dirname, sep } from 'node:path'
 import type { GuiRoundContext } from './gui-types.js'
-import { formatCompactBrowserState } from './gui-tool-pack.js'
+import { formatCompactBrowserState } from './browser-state-format.js'
 
 type Data = Record<string, unknown>
 const key = (value: unknown) =>

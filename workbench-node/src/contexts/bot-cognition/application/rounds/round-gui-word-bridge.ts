@@ -587,7 +587,6 @@ export function createWordDocumentBridge(input: {
   verifyWriteScope: (path?: string) => Promise<void>
 }): Pick<EditServerOptions, 'onReadWordDocument' | 'onWriteWordDocument' | 'workspaceWordOnly'> {
   const { params, privateCwd, hasCheckout, allowedDirs, scopeBlocked, guiBroker, ensureWriteApproval, verifyWriteScope } = input
-  if (params.host === 'opencode' && (!hasCheckout || scopeBlocked)) return {}
   const wordStagingDir = guiBroker?.stagingDir ?? join(privateCwd, 'word-staging')
   const wordStagedFiles = new Set<string>()
   const { controlledWorkspace } = input
@@ -652,7 +651,6 @@ export function createWordDocumentBridge(input: {
   }
 
   return {
-    workspaceWordOnly: params.host === 'opencode',
     onReadWordDocument: async (docInput) => {
       const safe = resolveSafeWordReadPath(docInput.path)
       if (!safe.ok) return { text: safe.reason, isError: true, errorCode: 'unsafe_path' }
@@ -669,7 +667,7 @@ export function createWordDocumentBridge(input: {
         return { text: `读取 Word 文档失败：${msg}`, isError: true, errorCode: 'word_read_failed' }
       }
     },
-    onWriteWordDocument: params.host === 'opencode' && params.accessMode === 'readOnly' ? undefined : async (docInput, signal) => {
+    onWriteWordDocument: async (docInput, signal) => {
       let resolvedTemplatePath: string | undefined
       if (docInput.templatePath) {
         const safeTpl = resolveSafeWordReadPath(docInput.templatePath)
@@ -696,9 +694,6 @@ export function createWordDocumentBridge(input: {
       const targetMode: 'staging' | 'workspace' =
         docInput.outputTarget ?? (hasCheckout && params.accessMode !== 'readOnly' && !guiBroker ? 'workspace' : 'staging')
 
-      if (params.host === 'opencode' && targetMode !== 'workspace') {
-        return { text: '本轮仅可写入已授权的工程文件。', isError: true, errorCode: 'unsafe_path' }
-      }
       if (targetMode === 'workspace') {
         if (!hasCheckout || !params.checkoutRoot || scopeBlocked) {
           return { text: '当前会话未绑定有效工程工作区，无法写入工作区；请改用 output_target: "staging" 写入本轮暂存目录。', isError: true, errorCode: 'no_checkout' }

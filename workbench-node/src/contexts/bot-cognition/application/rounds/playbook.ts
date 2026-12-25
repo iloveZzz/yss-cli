@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { sha256, WorkbenchError } from '../../../../protocol.js'
 import { playbookIntent } from './playbook-intent.js'
 import { channelWork } from '../../../../protocol/contracts/bot-channel-capabilities.js'
-import type { SpecEvidence, SpecReader } from '../../../../protocol/spec-reader.js'
+import { excludedClauses, type SpecEvidence, type SpecReader } from '../../../../protocol/spec-reader.js'
 import { localReader } from '../../../spec-governance/index.js'
 import { scanStructuredSecrets } from '../../domain/bot-memory-security.js'
 import type { DelegationToolBridge } from '../delegation/delegation-types.js'
@@ -82,8 +82,9 @@ function save(ctx: RoundRuntimeContext, p: ExecuteRoundParams, row: z.infer<type
     throw new Error('当前命令失败，请保存失败记录。')
   if (row.specPath && !view) throw new Error('请先读取唯一匹配的当前主规格，或省略关联，仅记录本场景。')
   const ids = [...view?.acs ?? [], ...view?.frs ?? []].map(c => c.id)
-  const clauses = row.clauses.length ? [...new Set(row.clauses)] :
-    ids.filter(id => row.scenario.split(/[^a-zA-Z0-9_-]+/).includes(id))
+  // A scenario can name an excluded case. Only explicitly declared scope binds a record.
+  const excluded = excludedClauses([row.scenario, row.actual, row.limits].join(' '))
+  const clauses = [...new Set(row.clauses)].filter(id => !excluded.has(id))
   if (clauses.some(id => !ids.includes(id))) throw new Error('条款未在本轮已读规格中找到，请按原编号核对。')
   const key = sha256(JSON.stringify([p.jobId, view?.specId, view?.version, origin?.id, row, eventIds]))
   const records = p.playbook ??= []
@@ -213,13 +214,14 @@ export function playbookEvidence(ctx: RoundRuntimeContext, view: SpecReader, act
         const row = parsed.data
         if (row.jobId !== entry.id || bot.assistantId && row.actor !== bot.assistantId || row.specId !== view.specId || !row.version || row.specPath !== view.sourcePath ||
             !active.has(row.projectId) || !row.projects.every(id=>active.has(id))) continue
+        const excluded = excludedClauses([row.scenario, row.actual, row.limits].join(' '))
         const prototype = row.kind === 'prototype'
         const test = row.kind === 'test'
         const outcome = {passed:'通过',failed:'失败',unverified:'未验证'}[row.outcome]
         result.push({
-          id:'bot:' + row.id, clauses:row.clauses, version:row.version, title:row.scenario,
-          stages:[prototype ? 'prototype' : test ? 'verification' : 'research'],
-          kind:prototype ? '交互演示' : test ? '实测' : '文件核对',
+          id:'bot:' + row.id, clauses:row.clauses.filter(id => !excluded.has(id)), version:row.version, title:row.scenario, scenario:row.scenario,
+          stages:[prototype ? 'prototype' : test && row.outcome !== 'unverified' ? 'verification' : 'research'],
+          kind:prototype ? '交互演示' : test ? (row.outcome === 'unverified' ? '报告原文' : '实测') : '文件核对',
           actor:row.actor, at:row.at, action:row.steps, environment:[row.environment,row.head, Object.keys(row.files).length ? '文件摘要 ' + sha256(JSON.stringify(row.files)).slice(0,12) : ''].filter(Boolean).join(' · '),
           source:'Bot 作业 ' + row.jobId, observation:outcome + ' · ' + row.actual,
           limits:[row.limits, prototype ? '仅限原型演示' : test ? '' : '仅核对文件',

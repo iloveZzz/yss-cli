@@ -1,0 +1,825 @@
+/* Match ui/src/features/appearance/palettes.ts, default Grok browser view.
+   Semantic variables and component overrides are provided by ui/src/styles/appearance.css. */
+:root[data-theme='grok'] {
+  --ap-bg: #fff;
+  --ap-base: #fbfbfb;
+  --ap-ink: #1c1c1c;
+  --ap-accent: #05a35c;
+  --ap-scale: 1;
+  --ap-sans: var(--brand-font-family);
+  --ap-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ink: var(--ap-ink);
+  --dim: var(--ap-dim);
+  --line: var(--ap-line);
+  --blue: var(--ap-link);
+  --brand-color-border: var(--ap-edge);
+  --brand-color-border-secondary: var(--ap-line);
+  --primary: var(--ap-link);
+  --primary-foreground: var(--ap-bg);
+  --accent: var(--ap-sub);
+  --accent-foreground: var(--ink);
+  --ring: var(--ap-link);
+  --input: var(--ap-edge);
+  --muted-foreground: var(--dim);
+  background: var(--ap-base);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.layout {
+  background: var(--ap-base);
+}
+.chrome.workbench-topbar {
+  height: var(--workbench-topbar-height);
+  gap: 4px;
+  padding: 0 12px;
+  color: var(--dim);
+  background: var(--workbench-topbar-surface);
+  border-bottom-color: var(--workbench-topbar-border);
+}
+.chrome .nav-history {
+  display: flex;
+  gap: 2px;
+}
+.chrome.workbench-topbar :is(.nav-history button, .small, .bell19, .railbutton) {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: var(--dim);
+  margin: 0;
+}
+.chrome.workbench-topbar .nav-history button {
+  width: 24px;
+}
+.chrome.workbench-topbar .nav-history button:disabled {
+  opacity: 0.38;
+  background: none;
+}
+.chrome.workbench-topbar button:not(:disabled):hover,
+.workbench-rail button.rail-link:hover {
+  background: var(--ap-sub);
+  color: var(--ink);
+}
+.chrome .pagepath {
+  font-weight: 620;
+  color: var(--ink);
+  padding-left: 10px;
+}
+.chrome .topbar-search-pill[data-slot] {
+  display: flex;
+  gap: 6px;
+  min-height: 26px;
+  height: 26px;
+  margin-right: 12px;
+  width: clamp(180px, 24vw, 270px);
+  padding: 0 6px 0 10px;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+}
+.chrome .topbar-search-pill svg {
+  width: 13px;
+}
+.chrome kbd {
+  margin-left: auto;
+  font: 11px var(--ap-sans);
+  background: var(--ap-sub);
+  border-radius: 5px;
+  padding: 0 5px;
+}
+.chrome .bell19 {
+  position: relative;
+}
+.bell19 i {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--ap-accent);
+}
+.chrome .viewas .seg,
+.seg.taskmode,
+.compose-body .purpose18 {
+  background: var(--ap-sub);
+  border: 1px solid var(--line);
+  padding: 2px;
+  border-radius: 9px;
+}
+.seg button[data-slot],
+.compose-body .purpose18 button[data-slot] {
+  color: var(--dim);
+}
+.seg button[data-slot][aria-pressed='true'],
+.compose-body .purpose18 button[data-slot][aria-pressed='true'] {
+  background: var(--ap-bg);
+  color: var(--ink);
+  font-weight: 550;
+  border-radius: 6px;
+}
+.chrome .viewas {
+  margin-right: 6px;
+}
+.chrome .viewas small {
+  display: none;
+}
+.chrome .viewas button[data-slot] {
+  font-size: 12px;
+  min-height: 22px;
+  height: 22px;
+}
+.chrome .module-btn[data-slot] {
+  display: none;
+}
+.rails19 {
+  display: flex;
+  flex: none;
+  background: var(--workbench-sidebar-surface);
+  border-color: var(--line);
+}
+.workbench-rail,
+.project-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 0;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.rails19 .workbench-rail {
+  width: var(--workbench-rail-compact-width);
+  border-right: 1px solid var(--line);
+  gap: 12px;
+}
+.rails19 .workbench-rail .rail-link {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 40px;
+  min-height: 40px;
+  height: 40px;
+  flex: none;
+  color: var(--dim);
+  gap: 12px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: var(--grok-radius);
+  border: 0;
+}
+.rails19 .rail-link span {
+  display: none;
+}
+.rails19 .rail-link svg {
+  width: 24px;
+  height: 24px;
+  stroke-width: 1.7;
+  flex: none;
+}
+.rails19 .rail-link:nth-last-child(-n + 5) svg {
+  width: 21px;
+  height: 21px;
+  margin-inline: 1px;
+}
+.rails19 .workbench-rail .rail-link[aria-current] {
+  color: var(--ink);
+  background: var(--grok-selection);
+}
+.rails19 hr {
+  width: 52%;
+  border-top-color: var(--ap-edge);
+}
+.rails19 .project-rail {
+  width: 63px;
+  gap: 6px;
+}
+.project-rail small {
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+.rails19 button.project-shortcut {
+  width: 52px;
+  min-height: 67px;
+  height: auto;
+  flex-flow: column;
+  gap: 2px;
+  padding: 2px 2px 4px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  border-radius: 12px;
+}
+.rails19 .project-shortcut img {
+  width: 40px;
+  height: 40px;
+}
+.rails19 button.project-shortcut:hover,
+.rails19 button.project-shortcut[aria-current] {
+  background: var(--grok-selection);
+  color: var(--ink);
+}
+.wide19 .workbench-rail {
+  width: var(--workbench-rail-width);
+}
+.wide19 .workbench-rail .rail-link {
+  width: calc(100% - 16px);
+  padding-left: 11px;
+}
+.wide19 .rail-link span {
+  display: inline;
+}
+.workspace {
+  --pad: 24px;
+  max-width: none;
+  background: var(--ap-base);
+}
+.workspace .heading {
+  padding: 17px var(--pad) 9px;
+  gap: 10px;
+}
+.workspace .heading h1 {
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+.channel19 {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--dim);
+}
+.local19 {
+  color: var(--ap-wait);
+  font-size: 12px;
+}
+.project19 [data-slot='select-trigger'] {
+  width: clamp(132px, 15vw, 210px);
+  height: 30px;
+  min-height: 30px;
+  font-size: 12px;
+}
+.workspace .heading button[data-slot='button'] {
+  height: 28px;
+  min-height: 28px;
+  border-radius: 7px;
+  font-size: 12px;
+  padding: 0 10px;
+}
+.workspace .heading button.settings {
+  background: var(--ap-bg);
+  border: 1px solid var(--ap-edge);
+  color: var(--ink);
+}
+.workspace .heading button.settings:hover {
+  background: var(--ap-sub);
+}
+.workspace .tabs {
+  margin: 0 var(--pad);
+  padding: 0;
+  gap: 20px;
+}
+.workspace .tabs button {
+  font-size: 14px;
+  padding: 0 3px;
+  color: var(--dim);
+}
+.workspace .tabs button[aria-pressed='true'] {
+  color: var(--ink);
+}
+.workspace .tabs button span {
+  font-size: 11px;
+  color: var(--workbench-action-hover);
+  background: var(--ap-tint);
+  padding: 1px 5px;
+}
+.workspace .sample {
+  font-size: 11.5px;
+}
+.workspace .toolbar {
+  margin: 12px var(--pad) 0;
+  padding: 10px 13px;
+  gap: 10px;
+  border: 1px solid var(--workbench-glass-edge);
+  background: var(--ap-card);
+  border-radius: var(--grok-radius);
+}
+.workspace .toolbar .search {
+  flex: 1 1 190px;
+  max-width: 490px;
+}
+.workspace .toolbar .search input,
+.workspace .toolbar .filters17 [data-slot='select-trigger'] {
+  font-size: 12.5px;
+  min-height: 30px;
+  height: 30px;
+}
+.workspace .toolbar .taskmode button {
+  height: 25px;
+  min-height: 25px;
+  font-size: 12px;
+}
+.workspace .stats17 {
+  border: 0;
+  margin: 7px var(--pad);
+  padding: 0;
+  gap: 2px;
+}
+.workspace .stats17 button[data-slot] {
+  font-size: 12px;
+  color: var(--dim);
+  padding: 0 9px;
+}
+.workspace .stats17 button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--ap-tint);
+}
+.workspace .stats17 button.offline {
+  color: var(--ap-wait);
+}
+.workspace .stats17 button b {
+  font-size: 13px;
+  color: var(--ink);
+}
+.workspace .scroll:has(> .hierarchy, > .requirements, > .todos, > .rows) {
+  background: var(--ap-card);
+  margin: 0 var(--pad) 12px;
+  border-radius: var(--grok-radius);
+  border: 1px solid var(--workbench-glass-edge);
+  scrollbar-color: var(--ap-edge) transparent;
+}
+.workspace .scroll > .todos {
+  padding-top: 0;
+}
+.workspace[data-page='2'] .toolbar {
+  margin-bottom: 12px;
+}
+.workspace .scroll > :is(.hierarchy, .requirements, .todos, .rows) {
+  padding-inline: 0;
+  padding-bottom: 0;
+}
+.workspace .scroll :is(.treeheader, .req-columns) {
+  background: var(--ap-base);
+  font-size: 12px;
+  color: var(--dim);
+}
+.workspace .scroll :is(.treegroup, .fr-group, .todos section) {
+  margin: 0;
+  padding-bottom: 0;
+}
+.workspace .scroll :is(.reqrow, .fr-title, .inbox-fold) {
+  background: var(--ap-sub);
+  border-radius: 0;
+  min-height: 36px;
+  border: 0;
+}
+.workspace .scroll :is(.reqrow, .fr-title, .inbox-fold):hover {
+  background: var(--ap-tint);
+}
+.workspace .scroll .reqrow .reqname strong,
+.workspace .scroll button.fr-title b {
+  color: var(--ink);
+  font-size: 13px;
+}
+.workspace .scroll :is(.reqtodo, .treeac, .fr-title em, .todo-go) {
+  color: var(--ap-link);
+}
+.workspace .scroll :is(.treeheader, .treeline, .reqrow) {
+  padding-inline: 14px;
+}
+.workspace .scroll .branch:hover,
+.workspace .scroll .clause:hover,
+.workspace .scroll .todoitem:hover {
+  background: var(--ap-base);
+}
+.workspace .scroll :is(.branch.marked, .clause.picked) {
+  background: var(--workbench-success-bg);
+}
+.workspace .dot {
+  background: var(--dim);
+}
+.workspace .d1 {
+  background: var(--ink);
+}
+.workspace .d2 {
+  background: var(--ap-wait);
+}
+.workspace .d3 {
+  background: var(--ap-purple);
+}
+.workspace .d4 {
+  background: var(--ap-good);
+}
+[data-slot='sheet-overlay'] {
+  background: var(--workbench-glass-overlay);
+}
+.drawer[data-slot] {
+  border-color: var(--line);
+  color: var(--ink);
+  background: var(--ap-bg);
+}
+.drawer .drawerhead {
+  background: var(--ap-base);
+}
+.drawer .drawerhead [data-slot='sheet-title'] {
+  font-size: 15px;
+}
+.drawer .compose-body {
+  padding: 16px 20px;
+}
+.drawer .compose-foot {
+  padding: 10px 20px 14px;
+}
+.drawer .compose-body .field18 {
+  gap: 6px;
+  margin-top: 14px;
+}
+.drawer .compose-body .field18 label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.drawer .compose-body textarea[data-slot] {
+  background: var(--ap-bg);
+  border-color: var(--ap-edge);
+  font-size: 13px;
+  padding: 7px 10px;
+  min-height: 60px;
+  color: var(--ink);
+}
+.drawer .compose-body textarea[data-slot]:focus,
+.workspace input[data-slot]:focus {
+  outline: none;
+  border-color: var(--ap-link);
+  box-shadow: none;
+}
+.drawer .compose-body [data-slot='select-trigger'] {
+  height: 34px;
+}
+.drawer .compose-body :is(.compose-hint, .cs-header, .facts18, .full18) {
+  background: var(--ap-base);
+  color: var(--dim);
+}
+.drawer .compose-body :is(.primary18, .same18) {
+  background: var(--workbench-success-bg);
+  color: var(--ap-good);
+}
+.drawer .compose-body .notice18:not(.same18) {
+  background: var(--workbench-warning-bg);
+  color: var(--ap-wait);
+}
+.drawer .compose-body .steps18 .reached {
+  color: var(--ap-link);
+}
+.drawer .compose-body .clause-scope {
+  border-radius: var(--grok-radius);
+  border-color: var(--line);
+}
+.drawer .compose-body .cs-line b {
+  color: var(--ink);
+}
+.drawer .compose-body .cs-line > span {
+  color: var(--dim);
+}
+.drawer .compose-body .match18 {
+  border-color: var(--ap-edge);
+}
+.drawer .compose-body .purpose18 button {
+  height: 28px;
+  min-height: 28px;
+}
+.drawer .compose-foot button[data-slot] {
+  height: 32px;
+  min-height: 32px;
+}
+.bt-space .bt-rail {
+  background: var(--grok-sidebar);
+  border-color: var(--line);
+}
+.bt-space .bt-people button[aria-pressed='true'][data-slot] {
+  background: var(--grok-selection);
+  color: var(--ink);
+  border-color: transparent;
+}
+.finder {
+  width: min(560px, 94vw);
+  margin: 10dvh auto 0;
+  color: var(--ink);
+  padding: 0;
+  background: var(--ap-bg);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--ap-shadow);
+}
+.finder::backdrop {
+  background: var(--workbench-glass-overlay);
+}
+.findbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.findbar input[data-slot] {
+  flex: 1;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  font-size: 14px;
+}
+.findbar button[data-slot] {
+  padding: 0;
+  width: 30px;
+}
+.found {
+  max-height: 60dvh;
+  overflow: auto;
+  padding: 6px;
+}
+.found small,
+.found p {
+  display: block;
+  padding: 8px;
+}
+.found button[data-slot] {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 13px;
+  height: auto;
+  padding: 7px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.found button span {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+}
+.found button:hover {
+  background: var(--ap-sub);
+}
+
+.workspace .scroll .flag {
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 17px;
+  gap: 5px;
+  color: var(--dim);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.workspace .scroll .flag:before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  border-radius: 50%;
+  flex: none;
+}
+.workspace .scroll .flag.f1 {
+  color: var(--ink);
+}
+.workspace .scroll .flag.f2 {
+  color: var(--ap-wait);
+}
+.workspace .scroll .flag.f3 {
+  color: var(--ap-purple);
+}
+.workspace .scroll .flag.f4 {
+  color: var(--ap-good);
+}
+.workspace .todos section h3 {
+  color: var(--ink);
+  font-size: 13px;
+  border-radius: 0;
+}
+.workspace .scroll .clause-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+.workspace .scroll .clause-title small {
+  font-weight: 400;
+}
+.workspace .treeaction button[data-slot='button'] {
+  color: var(--dim);
+}
+.workspace .treeaction:not(.handled) button:hover {
+  color: var(--ap-link);
+}
+.workspace .treeaction:not(.handled) small {
+  color: var(--ap-link);
+}
+.drawer .compose-body .primary18 b {
+  color: var(--ap-good);
+}
+.bt-space .bt-search input {
+  background: var(--ap-bg);
+  border-radius: var(--grok-pill);
+  border-color: var(--line);
+}
+.bt-space .bt-info {
+  background: var(--ap-bg);
+}
+.compact-project {
+  display: none;
+}
+@media (max-width: 1119px) {
+  .workspace {
+    --pad: 16px;
+  }
+  .rails19 .project-rail {
+    display: none;
+  }
+  .workspace .toolbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .chrome .topbar-search-pill[data-slot] {
+    margin-right: 4px;
+  }
+  .wide19 .workbench-rail {
+    width: var(--workbench-rail-compact-width);
+  }
+  .wide19 .workbench-rail .rail-link {
+    width: 40px;
+    padding-left: 8px;
+  }
+  .wide19 .workbench-rail .rail-link span {
+    display: none;
+  }
+  .chrome .railbutton[data-slot],
+  .rails19 .rail-link:last-child {
+    display: none;
+  }
+}
+@media (max-width: 890px) {
+  .chrome .topbar-search-pill[data-slot] {
+    width: 28px;
+    justify-content: center;
+    padding: 0;
+  }
+  .chrome .topbar-search-pill :is(kbd, span),
+  .rails19,
+  .chrome .pagepath {
+    display: none;
+  }
+  .chrome .module-btn[data-slot] {
+    display: flex;
+    font-size: 12px;
+    color: var(--ink);
+    background: var(--ap-sub);
+    padding-inline: 6px;
+    height: 26px;
+    min-height: 26px;
+  }
+}
+@media (max-width: 760px) {
+  .workspace {
+    --pad: 12px;
+  }
+  .workspace .toolbar .search input,
+  .workspace .toolbar .filters17 [data-slot='select-trigger'] {
+    min-height: 35px;
+    height: 35px;
+  }
+  .workspace .toolbar .taskmode button {
+    height: 30px;
+    min-height: 30px;
+  }
+  .workspace .heading button[data-slot='button'] {
+    height: 32px;
+    min-height: 32px;
+  }
+  .chrome.workbench-topbar button.small svg {
+    display: block;
+  }
+  .workspace .heading {
+    padding: 8px var(--pad) 5px;
+    gap: 7px;
+  }
+  .workspace .heading h1 {
+    font-size: 18px;
+  }
+  .channel19 {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .workspace .heading button.settings {
+    padding: 0;
+    width: 28px;
+  }
+  .workspace .tabs {
+    gap: 14px;
+  }
+  .workspace .tabs button {
+    font-size: 13px;
+  }
+  .workspace .toolbar {
+    margin-block-start: 8px;
+  }
+  .workspace .toolbar .search {
+    max-width: none;
+    flex: 1 1 110px;
+  }
+  .workspace .stats17 {
+    margin-block: 5px;
+  }
+  .workspace .stats17 button[data-slot] {
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
+  .workspace .stats17 button b {
+    font-size: 12px;
+  }
+  .workspace .scroll :is(.treeheader, .treeline, .reqrow) {
+    padding-inline: 8px;
+  }
+  .project19 [data-slot='select-trigger'] {
+    width: 112px;
+  }
+  .chrome .viewas button[data-slot] {
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
+  .chrome .nav-history,
+  .chrome .bell19 {
+    display: none;
+  }
+  .chrome.workbench-topbar {
+    padding-inline: 6px;
+    gap: 2px;
+  }
+  .local19 {
+    display: none;
+  }
+}
+@media (max-width: 580px) {
+  .workspace[data-page='0'] .toolbar.expanded .filters17 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workspace[data-page='0'] .filters17 [data-slot='select-trigger'] {
+    width: 100%;
+    min-width: 0;
+  }
+  .compact-project {
+    display: block;
+    min-width: 0;
+  }
+  .compact-project [data-slot] {
+    max-width: 100%;
+  }
+  .project19,
+  .channel19 svg,
+  .chrome .topbar-search-pill[data-slot] {
+    display: none;
+  }
+  .workspace .heading .grow {
+    display: block;
+  }
+  .workspace .stats17 button[data-slot] {
+    font-size: 11px;
+  }
+  .workspace .scroll .flag {
+    gap: 3px;
+    padding: 2px 5px;
+    font-size: 11px;
+  }
+  .chrome .viewas {
+    margin: 0;
+  }
+  .chrome.workbench-topbar :is(.small, .home19) {
+    min-width: 24px;
+    padding-inline: 3px;
+  }
+  .chrome .home19 svg {
+    display: none;
+  }
+  .workspace .tabs {
+    justify-content: space-between;
+    gap: 2px;
+  }
+  .workspace .tabs .grow {
+    display: none;
+  }
+  .drawer .compose-body {
+    padding: 12px;
+  }
+  .drawer .compose-foot {
+    padding: 8px 12px 12px;
+  }
+  .drawer .compose-foot button[data-slot] {
+    padding-inline: 7px;
+  }
+}
+
+@media (max-width: 350px) {
+  .chrome.workbench-topbar .module-btn svg {
+    display: none;
+  }
+  .chrome .viewas .seg button[data-slot] {
+    padding-inline: 3px;
+  }
+}

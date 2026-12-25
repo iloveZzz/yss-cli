@@ -263,7 +263,7 @@ function onSourceEscape(event: KeyboardEvent) {
               :bot-history="botHistory" :source-length="effectiveText.length"
               :fade-tail-length="fadeTailLength"
               :assistant-ui="allowAssistantUi" :append-assistant-ui="appendAssistantUi"
-              :assistant-ui-owner="jobId && rowId !== undefined ? jobId + ':' + rowId : undefined"
+              :assistant-ui-owner="jobId && rowId !== undefined ? JSON.stringify([conversationId,readOnlyDsh,jobId,rowId]) : undefined"
               :allow-canvas="allowCanvas"
               :conversation-id="conversationId"
               :read-only-dsh="readOnlyDsh"

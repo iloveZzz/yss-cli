@@ -93,7 +93,7 @@ function applySuggestion(suggestion: AssistantDraftSuggestion) {
     <AssistantDraftSuggestionPanel v-if="draftTools" :fields="fields" :disabled="pending" @apply="applySuggestion" />
     <p class="border-t pt-2 text-muted-foreground">未单独设置的所有话题跟随此模型。已有任务的话题切换前需确认。频道按接手助手派发。</p>
     <BotRuntimeFields v-model="fields.runtime" :host-label="draftTools ? '默认 Agent' : '默认宿主'"
-      model-label="默认模型" :allow-test="draftTools || fields.runtime.host === 'opencode'" :disabled="pending" />
+      model-label="默认模型" :allow-test="draftTools" :disabled="pending" />
   </div>
 </template>
 

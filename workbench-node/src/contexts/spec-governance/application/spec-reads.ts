@@ -105,7 +105,9 @@ function specRows(workbench: Workbench, scope?: ObservationScope) {
       sourceTitle: source && documentTitle(source.text), sourceModifiedAt: source?.modifiedAt,
       sourcePath: String(spec.sourcePath), active: !!(project.active && spec.active),
       updatedAt: source?.modifiedAt || String(spec.updatedAt), hasSourceProblem: !source,
-      sourceProblem: source ? undefined : { message: '主规格原文暂不可读。', code: 'UNREADABLE' },
+      sourceProblem: source ? undefined : spec.sourceRemoved === true
+        ? { message: '主规格已从原路径移除，登记已自动停用，历史已保留。', code: 'REMOVED' }
+        : { message: '主规格原文暂不可读。', code: 'UNREADABLE' },
       registrationToken: project.active && !source ? sha256(JSON.stringify([spec, project.rootPath])) : undefined,
     }
     return [{ item, contentVersion: source?.digest ?? '', files: { paths, bundles }, warnings, stateVersion: sha256(JSON.stringify([hashes, warnings])) }]

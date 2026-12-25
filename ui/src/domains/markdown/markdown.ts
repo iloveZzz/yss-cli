@@ -307,6 +307,8 @@ markdown.renderer.rules.paragraph_open = (tokens, index, options, rawEnv, render
 
 markdown.renderer.rules.list_item_open = (tokens, index, options, rawEnv, renderer) => {
   const env = rawEnv as MarkdownEnvironment
+  const token = tokens[index]
+  if (env.documentPreview && token?.map) token.attrSet('data-source-line', String(token.map[0] + 1))
   if (env.documentPreview && env.inAcceptanceSection && !env.inResultWriteback) {
     for (let i = index + 1; i < Math.min(tokens.length, index + 6); i++) {
       const t = tokens[i]

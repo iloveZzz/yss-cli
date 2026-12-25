@@ -98,9 +98,9 @@ const scopeTitle = computed(() => catalog.value?.homeTitle || (inProject.value
   ? workbenchCatalog.value?.projects.find(project => project.id === scope.value?.id)?.name || '工程 Wiki'
   : '产品 Home'))
 const listLocation = '/wiki?list=1'
-const homeLocation = computed(() => '/projects?home=' + encodeURIComponent(homeId.value ?? ''))
+const homeLocation = computed(() => '/settings?section=homes&home=' + encodeURIComponent(homeId.value ?? ''))
 const ancestors = computed(() => inProject.value ? [{ label: '知识库', to: listLocation }] : [
-  { label: '产品工程', to: '/projects' },
+  { label: '本机设置', to: '/settings?section=homes' },
   { label: scopeTitle.value, to: homeLocation.value }
 ])
 const backLocation = computed(() => inProject.value ? listLocation : homeLocation.value)
@@ -137,7 +137,7 @@ watch([graphView, libraryKey], ([visible, key], [, previous]) => {
 })
 const wikiHref = computed(() => ({ path: route.path,
   query: { repo: repo.value || undefined, directory: directory.value || undefined, q: queryText.value || undefined } }))
-const bindingHref = computed(() => ({ path: '/projects', query: { home: homeId.value ?? '', wikiReturn: returnPath.value } }))
+const bindingHref = computed(() => ({ path: '/settings', query: { section: 'homes', home: homeId.value ?? '', wikiReturn: returnPath.value } }))
 const specLocation = computed(() => work.value?.kind === 'markdown' && work.value.specId
   ? { path: '/specs/' + work.value.specId, query: { section: work.value.fragment || undefined, return: returnPath.value } }
   : undefined)

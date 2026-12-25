@@ -1,26 +1,27 @@
+import { assignedIssue, personalReview } from './personal-tasks.js'
 import { z } from 'zod'
 import { connectForge, type Forge, ForgeReadError, forgeText as text, malformed, nextPage,
   problem, record, records, type Repository } from './forge.js'
 import { digest, sha256, WorkbenchError } from '../../../protocol.js'
-import { issueSources, mergeRequestSources } from './repository-sources.js'
+import { issueSources, mergeRequestSources, type RepoSourcesSpecPort } from './repository-sources.js'
 import type { WorkbenchStore } from '../../../store.js'
 
 const positive = z.int().positive().max(2_147_483_647)
 const mrPage = z.object({
-  repositoryId: digest, page: positive, order: z.enum(['created', 'updated']),
+  oldest: z.boolean().optional(), personal: z.boolean().optional(), repositoryId: digest, page: positive, order: z.enum(['created', 'updated']),
   status: z.enum(['open', 'merged', 'closed', 'all']).default('all'), number: positive.optional(),
 }).strict()
 const mrDetail = z.object({
   repositoryId: digest, number: positive, section: z.enum(['base', 'review', 'ci', 'history']).optional(),
 }).strict()
 const issuePage = z.object({
-  sourceId: digest, state: z.enum(['open', 'closed', 'all']),
+  oldest: z.boolean().optional(), personal: z.boolean().optional(), sourceId: digest, state: z.enum(['open', 'closed', 'all']),
   query: z.string().trim().max(256).refine(value => !/\p{Cc}/u.test(value)), page: positive,
 }).strict()
 const issueDetail = z.object({ sourceId: digest, number: positive }).strict()
 const pageSize = 25
 
-type ForgeContext = { repo: Repository, client: Forge, base: string, project: number }
+type ForgeContext = { viewer: number, repo: Repository, client: Forge, base: string, project: number }
 type Data = Record<string, unknown>
 type Signal = { status: string, message?: string, commit?: string | null, at?: string | null }
 type IssueState = z.infer<typeof issuePage>['state']
@@ -70,8 +71,8 @@ async function readRepository<T>(resolve: () => Promise<Repository | undefined>,
     const repo = await resolve()
     if (!repo) throw problem('invalidSource', '仓库来源已失效，请重新读取来源。')
     const client = await connectForge(repo, signal)
-    const [identity, project] = await Promise.all([client.identity(), verifyRepository(repo, client)])
-    const result = await read({ repo, client, base: repositoryPath(repo), project })
+    const [{ id: viewer, identity }, project] = await Promise.all([client.viewer(), verifyRepository(repo, client)])
+    const result = await read({ viewer, repo, client, base: repositoryPath(repo), project })
       .then(data => ({ data }), cause => ({ failure: readFailure(cause) }))
     if ('failure' in result && lostAccess(result.failure) && result.failure.problem.scope !== 'item')
       return failSource(result.failure)
@@ -134,9 +135,27 @@ async function mergeList(context: ForgeContext, request: z.infer<typeof mrPage>)
   const state = github
     ? (request.status === 'merged' ? 'closed' : request.status)
     : (request.status === 'open' ? 'opened' : request.status)
-  const ordering: Record<string, string> = github ? { sort: request.order, direction: 'desc' }
-    : { scope: 'all', order_by: request.order + '_at', sort: 'desc' }
+  const direction = request.oldest ? 'asc' : 'desc'
+  const ordering: Record<string, string> = github ? { sort: request.order, direction }
+    : { scope: 'all', order_by: request.order + '_at', sort: direction }
   const result = await context.client.get(mergePath(context), { ...ordering, state, page: request.page, per_page: pageSize })
+  if (request.personal) {
+    const items = []
+    let incomplete = false
+    const rows = records(result.data)
+    // Limit concurrent CLI processes while preserving the platform's order.
+    for (let start = 0; start < rows.length; start += 3) {
+      const batch = await Promise.all(rows.slice(start, start + 3).map(async row => {
+        const summary = mergeSummary(context, row)
+        if (summary.status !== 'open' || row.state === 'locked') return
+        const decision = await personalReview(context.client, github, context.base, summary.number, row, context.viewer)
+        if (decision.uncertain) incomplete = true
+        if (decision.reasons.length || decision.uncertain) return { ...summary, ...decision }
+      }))
+      for (const item of batch) if (item) items.push(item)
+    }
+    return { items, incomplete, frontier: at(rows.at(-1)?.updated_at), ...pagination(result.headers, request.page), readAt }
+  }
   return { items: records(result.data).map(row => mergeSummary(context, row)),
     ...pagination(result.headers, request.page), readAt }
 }
@@ -190,12 +209,13 @@ async function issueList(context: ForgeContext, request: z.infer<typeof issuePag
   }
   const githubSearch = context.repo.platform === 'github' && !!query
   const filters = issueFilters(context, state)
+  if (request.oldest) filters[context.repo.platform === 'github' ? 'direction' : 'sort'] = 'asc'
   const phrase = query.replace(/["\\:]/g, ' ').trim()
   const pageLimit = 1000 / pageSize
   if (githubSearch && (!phrase || page > pageLimit)) return { items: [], nextPage: null, incomplete: true }
   const size = { page, per_page: pageSize }
   const result = githubSearch
-    ? await context.client.get('search/issues', { ...size, sort: 'updated', order: 'desc',
+    ? await context.client.get('search/issues', { ...size, sort: 'updated', order: request.oldest ? 'asc' : 'desc',
       q: '"' + phrase + '" repo:' + context.repo.slug + ' is:issue in:title,body' + (state === 'all' ? '' : ' is:' + state) })
     : await context.client.get(issuePath(context), { ...size, ...filters, ...(query && { search: query, in: 'title,description' }) })
   const search = githubSearch ? record(result.data) : undefined
@@ -205,10 +225,14 @@ async function issueList(context: ForgeContext, request: z.infer<typeof issuePag
     if (search && phrase !== query && ![row.title, row.body].some(value => text(value)?.toLowerCase().includes(query.toLowerCase())))
       return []
     const summary = issueSummary(context, row)
+    if (request.personal && summary?.status === 'open') {
+      const decision = assignedIssue(row, context.viewer)
+      return decision.reasons.length || decision.uncertain ? [{ ...summary, ...decision }] : []
+    }
     return summary && (state === 'all' || summary.status === state) ? [summary] : []
   })
   const continuation = pagination(result.headers, page)
-  return { items, nextPage: githubSearch && page >= pageLimit ? null : continuation.nextPage,
+  return { items, frontier: at(values.at(-1)?.updated_at), nextPage: githubSearch && page >= pageLimit ? null : continuation.nextPage,
     incomplete: !!continuation.continuationIssue || !!search &&
       (search.incomplete_results === true || Number(search.total_count) > 1000 || phrase !== query) }
 }
@@ -347,18 +371,20 @@ function optionalSignal(cause: unknown): Signal {
 function optionalHistory(cause: unknown) { return { signal: optionalSignal(cause), historicalCi: [] } }
 
 export class ForgeReads {
-  constructor(private readonly store: WorkbenchStore) {}
+  constructor(private readonly store: WorkbenchStore, private readonly specGovernance?: RepoSourcesSpecPort) {}
 
   private async mergeSource(id: string, signal: AbortSignal) {
-    return (await mergeRequestSources(this.store, signal)).repositories.find(repo => repo.id === id && repo.included)
+    return (await mergeRequestSources(this.store, signal, this.specGovernance)).repositories.find(repo => repo.id === id && repo.included)
   }
 
   private async issueSource(id: string, signal: AbortSignal) {
-    return (await issueSources(this.store, signal)).sources.find(repo => repo.id === id)
+    return (await issueSources(this.store, signal, this.specGovernance)).sources.find(repo => repo.id === id)
   }
 
   mergePage(input: unknown, signal: AbortSignal) {
     const request = mrPage.parse(input)
+    if (request.personal && (request.status !== 'open' || request.number !== undefined))
+      throw new WorkbenchError('INVALID_INPUT', '个人待办只读取开放中的合并请求。')
     return readRepository(() => this.mergeSource(request.repositoryId, signal), signal, ctx => mergeList(ctx, request), false)
   }
 
@@ -369,6 +395,8 @@ export class ForgeReads {
 
   issuesPage(input: unknown, signal: AbortSignal) {
     const request = issuePage.parse(input)
+    if (request.personal && (request.state !== 'open' || request.query))
+      throw new WorkbenchError('INVALID_INPUT', '个人待办只读取开放中的议题。')
     return readRepository(() => this.issueSource(request.sourceId, signal), signal,
       context => issueList(context, request), true)
   }

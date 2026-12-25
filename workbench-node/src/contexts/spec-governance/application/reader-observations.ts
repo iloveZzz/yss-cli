@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it'
+import { example, mentionCollector, tableOwnership } from './reader-mentions.js'
 import { sha256 } from '../../../protocol.js'
-import type { EvidenceStage, SpecReader } from '../../../protocol/spec-reader.js'
+import { excludedClauses, unobserved, type EvidenceStage, type SpecReader } from '../../../protocol/spec-reader.js'
 import { splitTableRow } from '../domain/spec-clauses-parser.js'
 
 const stages = new Map<string, EvidenceStage>([
@@ -11,12 +12,11 @@ const stages = new Map<string, EvidenceStage>([
 // Parse blocks only. Recognising HTML here keeps commented examples out of the
 // reader. No document HTML is rendered or fetched.
 const markdown = new MarkdownIt({ html: true })
-const example = /(?:示例|样例|范例)(?:$|[：:（ (·]|数据|格式|记录|说明)|(?:填写|记录|格式|空白)模板$|^examples?\b/i
 
 // A quotation is searchable by its original heading and line, but cannot certify
 // a decision or a test. Only purpose-specific columns may establish a scope.
 function quotation(view: SpecReader, path: string, heading: string, start: number, original: string,
-  columns: string[] = [], cells: string[] = []) {
+  columns: string[] = [], cells: string[] = [], owned = false) {
   if (!original.trim() || original.includes('<!--') || original.includes('-->')) return
   const main = path === view.sourcePath
   if (!main && /(?:^|[-/])spec\.md$/i.test(path)) return
@@ -30,10 +30,10 @@ function quotation(view: SpecReader, path: string, heading: string, start: numbe
   if (!writeback && !report && !decision && /^(?:AC|FR)-/.test(cells[0] ?? '') && !columns.includes('适用条款')) return
   if (/^(?:FR|AC)-/.test(heading) || columns.some(c => /^(对应需求|验收编号|实测结果|实际观察)$/.test(c))) return
   const field = (key: string) => cells[columns.indexOf(key)]?.trim()
-  if (field('规格路径') && field('规格路径') !== view.sourcePath || field('Spec ID') && field('Spec ID') !== view.specId) return
-  const owned = main || !!field('规格路径') || !!field('Spec ID')
   const labels = (field('适用条款') ?? field('条款') ?? (writeback ? cells[0] : '') ?? '').replaceAll('`', '').split(/[、，,\s]+/).filter(Boolean)
-  const clauses = owned && labels.every(id => /^(FR|AC)(-[A-Z0-9]+)+$/.test(id)) ? labels : []
+  const omitted = excludedClauses(original)
+  const clauses = (main || owned) && labels.every(id => /^(FR|AC)(-[A-Z0-9]+)+$/.test(id))
+    ? labels.filter(id => !omitted.has(id)) : []
   const kind = report ? '报告原文' : decision ? '正文记载' : '引用材料'
   const source = path + ' · ' + (heading ? heading + ' · ' : '') + '第 ' + (start + 1) + ' 行'
   const observation = cells.length ? cells.map((cell, i) => columns[i] + ' · ' + cell).join('\n') : original
@@ -50,15 +50,24 @@ function quotation(view: SpecReader, path: string, heading: string, start: numbe
 
 export function readObservations(view: SpecReader, text: string, path: string): string[] {
   const blocks: string[] = []
-  if (path !== view.sourcePath && !/实测|实际观察|观察结果|复验记录|核验结果|核验记录|yss-evidence/.test(text)) return blocks
+  if (path !== view.sourcePath && !view.inline?.some(item => item.path === path && item.kind === 'interaction')
+    && !/实测|实际观察|观察结果|复验|核验|报告|测试记录|yss-evidence/.test(text)) return blocks
   let section = ''
   let missingOwner = 0
   const lines = text.split(/\r?\n/)
   const tokens = markdown.parse(text, {})
+  const mention = mentionCollector(view, path, text, lines, tokens)
   let exampleLevel = 0
   let caption = false
   for (const [index, token] of tokens.entries()) {
-    if (token.level !== 0 || !token.map) continue
+    if (!token.map) continue
+    if (token.level !== 0) {
+      if (!exampleLevel && !caption && token.type === 'paragraph_open') {
+        const body = tokens[index + 1]?.content.trim() ?? ''
+        if (!example.test(body)) mention?.(token.map[0], token.map[1], section, body)
+      }
+      continue
+    }
     if (token.type === 'heading_open') {
       const level = Number(token.tag.slice(1))
       if (level <= exampleLevel) exampleLevel = 0
@@ -70,7 +79,10 @@ export function readObservations(view: SpecReader, text: string, path: string): 
     if (token.type === 'paragraph_open') {
       const body = tokens[index + 1]?.content.trim() ?? ''
       caption = example.test(body)
-      if (!caption && !exampleLevel) quotation(view, path, section, token.map[0], body)
+      if (!caption && !exampleLevel) {
+        quotation(view, path, section, token.map[0], body)
+        mention?.(token.map[0], token.map[1], section, body)
+      }
       continue
     }
     if (exampleLevel || caption) { caption = false; continue }
@@ -90,32 +102,39 @@ export function readObservations(view: SpecReader, text: string, path: string): 
       if (line.includes('<!--') || line.includes('-->')) continue
       const cells = splitTableRow(line)
       if (!cells || cells.length !== headers.length) continue
+      const ownership = tableOwnership(view, headers, cells)
+      if (ownership === 'foreign') continue
+      const owned = ownership === 'own'
+      const clue = (direct?: string[]) => mention?.(i, i + 1, section, line, headers, cells, direct, owned)
       if (observationIndex < 0) {
-        quotation(view, path, section, i, heading + '\n' + line, headers, cells)
+        const before = view.evidence.length
+        quotation(view, path, section, i, heading + '\n' + line, headers, cells, owned)
+        clue(view.evidence[before]?.clauses)
         continue
       }
       const field = (key: string) => cells[headers.indexOf(key)]?.trim() || undefined
-      if (field('Spec ID') && field('Spec ID') !== view.specId) continue
-      if (field('规格路径') && field('规格路径') !== view.sourcePath) continue
-      if (path !== view.sourcePath && !field('Spec ID') && !field('规格路径')) {
+      if (path !== view.sourcePath && !owned) {
+        clue()
         if (!/(?:^|[-/])spec\.md$/i.test(path)) missingOwner ||= i + 1
         continue
       }
       const stage = stages.get(field('阶段') ?? (headers[observationIndex] === '实测结果' ? '验证' : ''))
       const observation = cells[observationIndex]!
-      if (!stage || !observation || /^(?:[-—]$|未开始|待验|未验证|未执行|未运行|预期|预计|应当|待定|待确认|已完成$|进行中$)/.test(observation)) continue
+      if (!stage || !observation || unobserved(observation)) { clue(); continue }
       const labels = field('条款') ?? field('AC') ?? field('验收编号') ?? ''
-      const clauses = labels.split(/[、，,\s]+/).map(s => s.replaceAll('\x60', '')).filter(Boolean)
-      if (clauses.some(c => !/^(FR|AC)(-[A-Z0-9]+)+$/.test(c)) || (!clauses.length && !field('场景'))) continue
+      const omitted = excludedClauses(line)
+      const clauses = labels.split(/[、，,\s]+/).map(s => s.replaceAll('\x60', '')).filter(id => id && !omitted.has(id))
+      if (clauses.some(c => !/^(FR|AC)(-[A-Z0-9]+)+$/.test(c)) || (!clauses.length && !field('场景'))) { clue(); continue }
+      clue(clauses)
       const source = path + ' · 第 ' + (i + 1) + ' 行'
       view.evidence.push({
         id: 'row:' + sha256(JSON.stringify([path, heading, line])), stages: [stage],
         kind: '原文记载', source, observation, clauses, version: field('版本'), environment: field('环境'),
-        action: field('操作') ?? field('场景'), actor: field('提供者'), at: field('时间'), limits: field('限制'),
+        action: field('操作'), scenario: field('场景'), actor: field('提供者'), at: field('时间'), limits: field('限制'),
         original: heading + '\n' + line,
       })
     }
   }
-  if (missingOwner) view.notices.push(path + ' · 第 ' + missingOwner + ' 行等记录缺少规格归属，仅保留报告引用。')
+  if (missingOwner) view.notices.push(path + ' · 第 ' + missingOwner + ' 行等记录缺少规格归属，不计作直接证据。')
   return blocks
 }

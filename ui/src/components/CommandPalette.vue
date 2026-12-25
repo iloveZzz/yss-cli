@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useEventListener, useIntervalFn } from '@vueuse/core'
+import { readBoard } from '@/services/acceptance-board'
 import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRouter, type LocationQueryRaw } from 'vue-router'
 import {
@@ -14,6 +16,7 @@ import {
   GitPullRequest,
   Hash,
   LayoutDashboard,
+  ListTodo,
   Pin,
   PinOff,
   RefreshCw,
@@ -56,6 +59,7 @@ type PaletteGroup =
   | '知识库'
   | '助手与频道'
   | '记忆与对话命中'
+  | '交付任务'
   | '委派'
   | '跨模块搜索'
   | '快捷操作'
@@ -72,6 +76,7 @@ interface PaletteItem {
     | 'specs'
     | 'wiki'
     | 'mr'
+    | 'tasks'
     | 'issues'
     | 'bots'
     | 'settings'
@@ -107,6 +112,7 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const boardHits = shallowRef<PaletteItem[]>([])
 const query = shallowRef('')
 const activeIndex = shallowRef(0)
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
@@ -131,6 +137,7 @@ const EMPTY_QUERY_GROUP_LIMITS: Record<PaletteGroup, number> = {
   知识库: 4,
   助手与频道: 5,
   记忆与对话命中: 4,
+  交付任务: 4,
   委派: 4,
   跨模块搜索: 4,
   快捷操作: 4,
@@ -176,11 +183,13 @@ function openSearchHit(hit: BotSearchHit) {
 const staticItems = computed<PaletteItem[]>(() => {
   const items: PaletteItem[] = [
     { id: 'nav-workbench', group: '导航', title: '工作台首页', subtitle: '查看规格、AI 审批与作业', keywords: 'workbench home 首页 工作台', icon: 'workbench', run: () => go('/workbench') },
-    { id: 'nav-projects', group: '导航', title: '产品工程', subtitle: '已登记工程与 Home 地图', keywords: 'projects repos 工程 项目', icon: 'projects', run: () => go('/projects') },
-    { id: 'nav-specs', group: '导航', title: '规格管理', subtitle: '按标题、工程、正文或条款查找规格', keywords: 'specs 规格 需求 clauses FR AC 条款 验收', icon: 'specs', run: () => go('/specs') },
+    { id: 'nav-projects', group: '导航', title: '工程登记', subtitle: '本机设置 · 停用、归档与恢复', keywords: 'projects repos 工程 项目 移除 删除 初始化', icon: 'projects', run: () => go('/settings?section=projects') },
+    { id: 'nav-homes', group: '导航', title: '产品 Home', subtitle: '本机设置 · 仓库地图与绑定', keywords: 'home 工程 绑定', icon: 'projects', run: () => go('/settings?section=homes') },
+    { id: 'nav-specs', group: '导航', title: '规格', subtitle: '按标题、工程、正文或条款查找规格', keywords: 'specs 规格 需求 clauses FR AC 条款 验收', icon: 'specs', run: () => go('/specs') },
     { id: 'nav-wiki', group: '导航', title: '知识库', subtitle: '工程与产品 Wiki 文档', keywords: 'wiki docs 知识库 文档', icon: 'wiki', run: () => go('/wiki') },
-    { id: 'nav-mr', group: '导航', title: 'PR / MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
-    { id: 'nav-issues', group: '导航', title: 'Issues', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
+    { id: 'nav-tasks', group: '导航', title: '任务', subtitle: '团队任务、需求进展、我的待办', keywords: 'tasks 待办 需求 验收', icon: 'tasks', run: () => go('/tasks') },
+    { id: 'nav-mr', group: '导航', title: '仓库 · PR/MR', subtitle: '合并请求列表', keywords: 'merge requests pr mr 合并请求', icon: 'mr', run: () => go('/merge-requests') },
+    { id: 'nav-issues', group: '导航', title: '仓库 · 议题', subtitle: '问题与工单追踪', keywords: 'issues 工单 缺陷', icon: 'issues', run: () => go('/issues') },
     { id: 'nav-bots', group: '导航', title: 'Bot 工作区', subtitle: '助手、频道、对话画布', keywords: 'bots assistant agent 助手 频道 机器人', icon: 'bots', run: () => go('/bots') },
     { id: 'nav-settings', group: '导航', title: '本机设置', subtitle: '诊断、桌面控制、移动设备与备份恢复', keywords: 'settings config cua mobile 设置 配置', icon: 'settings', run: () => go('/settings') },
   ]
@@ -211,10 +220,12 @@ const staticItems = computed<PaletteItem[]>(() => {
   }
 
   for (const project of props.projects) {
+    if (project.disposition === 'removed') continue
+    const suffix = project.disposition === 'archived' ? '（已归档）' : project.active ? '' : '（已停用）'
     items.push({
       id: `proj-${project.id}`,
       group: '工程',
-      title: project.active ? project.name : `${project.name}（已停用）`,
+      title: project.name + suffix,
       subtitle: project.rootPath,
       keywords: `${project.name} ${project.rootPath} project 工程`,
       icon: 'project',
@@ -377,7 +388,7 @@ const filteredItems = computed<PaletteItem[]>(() => {
       id: 'jump-specs',
       group: '跨模块搜索',
       title: `在 Spec 列表搜索「${rawQuery}」`,
-      subtitle: '跳转到规格管理全文筛选',
+      subtitle: '在规格中搜索全文',
       keywords: rawQuery,
       icon: 'search',
       run: () => go({ path: '/specs', query: { q: rawQuery, ...projectParam } }),
@@ -397,7 +408,7 @@ const filteredItems = computed<PaletteItem[]>(() => {
       id: 'jump-mr',
       group: '跨模块搜索',
       title: `在 PR / MR 中搜索「${rawQuery}」`,
-      subtitle: '按需打开 PR/MR 页检索（不自动拉远端）',
+      subtitle: '打开仓库中的 PR/MR 列表检索',
       keywords: rawQuery,
       icon: 'mr',
       run: () => go({ path: '/merge-requests', query: { q: rawQuery, ...projectParam } }),
@@ -405,8 +416,8 @@ const filteredItems = computed<PaletteItem[]>(() => {
     {
       id: 'jump-issues',
       group: '跨模块搜索',
-      title: `在 Issues 中搜索「${rawQuery}」`,
-      subtitle: '按需打开 Issues 页检索（不自动拉远端）',
+      title: `在议题中搜索「${rawQuery}」`,
+      subtitle: '打开仓库中的议题列表检索',
       keywords: rawQuery,
       icon: 'issues',
       run: () => go({ path: '/issues', query: { q: rawQuery, ...projectParam } }),
@@ -415,6 +426,7 @@ const filteredItems = computed<PaletteItem[]>(() => {
 
   const remoteMatches = [...memoryItems, ...delegationItems].slice(0, 20)
   return [
+    ...boardHits.value,
     ...localMatches.slice(0, 32),
     ...remoteMatches,
     ...crossModuleJumps,
@@ -435,9 +447,38 @@ watch(filteredItems, (list) => {
   if (activeIndex.value >= list.length) activeIndex.value = 0
 })
 
+let boardController: AbortController | undefined
+function refreshBoardHits() {
+  boardController?.abort()
+  const trimmed = query.value.trim()
+  if (!open.value || trimmed.length < 2 || document.hidden) return
+  const controller = new AbortController()
+  boardController = controller
+  const { team } = router.currentRoute.value.query
+  const scope = typeof team === 'string' ? team : ''
+  void readBoard(scope, controller.signal).then(board => {
+    if (controller.signal.aborted || !open.value || team !== router.currentRoute.value.query.team) return
+    const words = trimmed.toLowerCase().split(/\s+/)
+    boardHits.value = board.tasks.filter(t => {
+      const text = [`#${t.number}`, t.title, t.next, t.owner, t.product, ...t.scope?.clauses ?? [],
+        ...t.scope?.requirements ?? [], ...t.attempts.map(a => a.actor), ...t.proofs.map(p => p.scenario)].join(' ').toLowerCase()
+      return words.every(w => text.includes(w))
+    }).slice(0, 6).map(t => ({
+      id: 'board-' + t.id, group: '交付任务', title: `#${t.number} ${t.title}`, icon: 'tasks',
+      subtitle: [t.personal ? '个人计划' : t.shared ? '团队' : '本机', t.stage, t.next].join(' · '),
+      keywords: '', run: () => go({path:'/tasks',query:{team:scope || undefined,work:t.id}}),
+    }))
+  }).catch(() => { if (!controller.signal.aborted) boardHits.value = [] })
+}
+const boardPoll = useIntervalFn(refreshBoardHits, 15000, { immediate: false })
+useEventListener(window, 'focus', refreshBoardHits)
+onBeforeUnmount(() => boardController?.abort())
+
 watch(query, (val) => {
+  boardController?.abort()
   if (deepSearchTimer) clearTimeout(deepSearchTimer)
   deepSearchController?.abort()
+  boardHits.value = []
   const trimmed = val.trim()
   if (!open.value || trimmed.length < 2) {
     deepSearchHits.value = []
@@ -449,6 +490,7 @@ watch(query, (val) => {
   deepSearchTimer = setTimeout(() => {
     const controller = new AbortController()
     deepSearchController = controller
+    refreshBoardHits()
     void Promise.allSettled([
       searchBotRecords(trimmed, { limit: 8 }, controller.signal),
       listOverviewDelegations({ q: trimmed, limit: 6 }, controller.signal),
@@ -466,7 +508,17 @@ watch(query, (val) => {
   }, 200)
 })
 
+watch(() => router.currentRoute.value.fullPath, () => {
+  boardController?.abort()
+  boardHits.value = []
+})
 watch(open, (visible) => {
+  if (visible) boardPoll.resume()
+  else {
+    boardPoll.pause()
+    boardController?.abort()
+  }
+  boardHits.value = []
   if (!visible) {
     query.value = ''
     activeIndex.value = 0
@@ -613,6 +665,7 @@ onBeforeUnmount(() => {
                 <FileText v-else-if="item.icon === 'specs' || item.icon === 'spec'" :size="14" />
                 <BookOpen v-else-if="item.icon === 'wiki'" :size="14" />
                 <GitPullRequest v-else-if="item.icon === 'mr'" :size="14" />
+                <ListTodo v-else-if="item.icon === 'tasks'" :size="14" />
                 <CircleDot v-else-if="item.icon === 'issues'" :size="14" />
                 <Bot v-else-if="item.icon === 'bots' || item.icon === 'assistant'" :size="14" />
                 <Hash v-else-if="item.icon === 'channel'" :size="14" />

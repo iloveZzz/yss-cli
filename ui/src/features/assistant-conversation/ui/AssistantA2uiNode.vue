@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed,defineAsyncComponent } from 'vue'
 import { Check, ChevronDown } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { AssistantA2uiNode, AssistantA2uiSelection } from '../model/assistant-a2ui'
 
+const DraftForm=defineAsyncComponent(()=>import('./DraftForm.vue'))
 type Container = Extract<AssistantA2uiNode, { children: AssistantA2uiNode[] }>
 type OptionLayout = 'row' | 'comparison'
 
 const props = defineProps<{
   node: AssistantA2uiNode
   interactive: boolean
+  owner?:string
+  append?:(text:string)=>boolean|Promise<boolean>
   selectionBusy: boolean
   selectedId?: string
   heading?: 'h3' | 'h4'
@@ -81,7 +84,7 @@ function childHeading(child: AssistantA2uiNode) {
     <AssistantA2uiNode
       v-for="child in container.children"
       :key="child.id"
-      :node="child"
+      :node="child" :owner="owner" :append="append"
       :interactive="interactive"
       :selection-busy="selectionBusy"
       :selected-id="selectedId"
@@ -92,6 +95,8 @@ function childHeading(child: AssistantA2uiNode) {
       @select="emit('select', $event)"
     />
   </component>
+  <DraftForm v-else-if="node.kind==='YssForm'" :fields="node.fields"
+    :owner="owner?JSON.stringify([owner,node.id]):undefined" :append="interactive?append:undefined" />
   <hr v-else-if="node.kind === 'Divider'" class="a2ui-divider" />
   <component
     :is="heading || (node.heading ? 'h4' : 'p')"

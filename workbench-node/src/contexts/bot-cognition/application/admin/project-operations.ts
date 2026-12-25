@@ -75,7 +75,7 @@ export class ProjectOperations {
     const existing = this.ctx.workbench.catalog().projects.find((p) => p.rootPath === root)
     if (checkId && existing?.id !== checkId) rejectHome('登记工程已变化，请重新核对。')
     if (existing && (!existing.active || (existing.disposition ?? 'registered') !== 'registered'))
-      rejectHome('工程处于停用、归档或移除状态，请先在工程管理中核对。')
+      rejectHome('工程处于停用、归档或移除状态，请先在「本机设置 → 工程登记」中核对。')
     const id = existing ? String(existing.id) : undefined
     await access(id, 'write')
     return id

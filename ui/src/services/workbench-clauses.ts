@@ -19,6 +19,7 @@ export interface GlobalClause {
   projectId: string | null
   projectName: string
   specTitle: string
+  specVersion?: string
   id: string
   title: string
   summary: string

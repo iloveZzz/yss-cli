@@ -395,7 +395,7 @@ export function assembleTurnPromptAndSession(
 
   const composedBase = composeBotPrompt({
     onBudget: budget => Object.assign(trace, { budget }),
-    prompt: trimmedPrompt || (host === 'opencode' && Array.isArray(rawDraft.images) && rawDraft.images.length ? '请根据本轮附图回答。' : '请使用本轮选中的技能处理当前会话中的任务。'),
+    prompt: trimmedPrompt || '请使用本轮选中的技能处理当前会话中的任务。',
     assistantName,
     profileInstruction: turnContext.profileInstruction,
     assistantInstruction: turnContext.assistantInstruction,
@@ -453,7 +453,7 @@ export function assembleTurnPromptAndSession(
       skill.content,
     )
   })
-  const retryGuide = checkoutSnapshot && ['pi', 'opencode', 'mcode'].includes(host)
+  const retryGuide = checkoutSnapshot && registry.get(host)?.tracksWorkspaceWrites
     ? '宿主或工作台拒访时停止原样重试，不换工具绕过。参数错误先按当前工具定义修正。文件版本冲突须重新读取，勿拼接旧片段或覆盖并发修改。'
     : ''
   const homePrompt = useHome
@@ -472,9 +472,6 @@ export function assembleTurnPromptAndSession(
     : ''
   const delegationSummarySection = !isDelegationRun && !isolated
     ? (ctx.getDelegation()?.getActiveSummaryForPrompt(convId, input.matterId) ?? '')
-    : ''
-  const directWrite = host === 'opencode' && accessMode === 'fullAccess' && checkoutSnapshot
-    ? '对用户已要求的普通文件修改，直接使用 YSS 工具读写允许目录和子目录。首次写入、换文件或续办时均无需另问写入许可。只读要求、文件保护和事项范围始终有效。'
     : ''
   const toolLimits = restricted
     ? '仅可使用当前轮列出的 YSS 受控工具（例如 ' + registry.resolveToolName(host, 'read') + '）。禁止使用原生工具、通用搜索与转调、命令执行、设备操控。' + (channel ? '频道委派和回报仅使用本轮实际提供的 yss_ 工具，不得调用原生子代理。' : '不得跨 Bot 委派。') + '对用户要求但无法执行的测试、截图等明确说明未执行及原因。'
@@ -547,7 +544,7 @@ export function assembleTurnPromptAndSession(
     ? '工程概况与风险咨询优先使用本轮摘要，按问题简短回答。混合提问先回答数量、名称或分工，再列相关风险和建议。无需逐仓罗列技能、版本或 Git 细节。模块声明和生成记录不能证明当前功能已实现或未实现，缺少验证记录不等于验证失败。仅在用户要求核对文件或规格细节时按原权限补查。'
     : ''
   const clarify = channel ? '澄清时优先少量关键问题。澄清卡用 cardType=form、title、reason 和 interaction，interaction 必含 key、purpose=clarify、questions 数组。每题包含 id、prompt 和 choices，开放题用空数组。每题 recommend 须逐字匹配选项 label 并同时填写 reason，也可省略推荐。不要索取真实凭据。发卡失败时改用 ask_bot_question 在原轮等待答复，不输出 A2UI 或工具参数 JSON。' : ''
-  const fullPrompt = [clarify, continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, directWrite, shapingGuidance, receiptSection, channelMemory, topicGuide, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide, input.channelBrief]
+  const fullPrompt = [clarify, continuation, materialGuide, verify, input.historyBlock, earlier, toolLimits, retryGuide, receiptGuide, shapingGuidance, receiptSection, channelMemory, topicGuide, composedBase, homePrompt, delegationSummarySection, referenceSection, ...skillSections, decisionBlock, interactionGuide, writeGuidance, revisionNotice, input.projectSummary, summaryGuide, input.channelBrief]
     .filter(Boolean).join('\n\n')
 
   return {

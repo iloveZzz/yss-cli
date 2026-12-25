@@ -520,7 +520,10 @@ function followLink(event: MouseEvent) {
       role="status"
     >
       <span>
-        <template v-if="clauseNotice.fallback">
+        <template v-if="documentPath && supplied && sourceLine">
+          {{ clauseNotice.fallback ? '未找到对应位置，请核对现文。' : '已定位原文 · ' + clauseNotice.id }}
+        </template>
+        <template v-else-if="clauseNotice.fallback">
           原条款 <strong>{{ clauseNotice.id }}</strong> 位置已变化，已定位至邻近章节并建议刷新。
         </template>
         <template v-else>

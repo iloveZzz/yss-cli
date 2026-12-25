@@ -1,3 +1,5 @@
+import { assertRuntimeNotRetired } from '../../../agent-runtime/index.js'
+import { executableAgentHostSchema } from '../../../../protocol/contracts/bot-cognition.js'
 import { reviewLegacy, isActiveMemory, withPendingConflicts } from '../../domain/memory-policy.js'
 import { detectLiveWorkStatePollution } from '../../domain/bot-memory-security.js'
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
@@ -135,7 +137,7 @@ export const piModelSchema = z.object({
 }).strict()
 
 export const botRuntimeSchema = z.object({
-  host: z.enum(['pi', 'dsh', 'mcode', 'opencode', 'grok']),
+  host: executableAgentHostSchema,
   model: piModelSchema.nullable().default(null),
   thinkingLevel: z.string().max(32).optional(),
 })
@@ -371,6 +373,7 @@ export function occupiedBotAvatars(catalog: StoredCatalog): BotAvatarChoice[] {
 }
 
 export function freshConversation(ownerId: string, title: string, runtime: unknown): ModelRow {
+  assertRuntimeNotRetired((runtime as ModelRow | null)?.host)
   return {
     id: newId(),
     ownerId,

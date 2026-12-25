@@ -3,7 +3,8 @@ const drafts = new Map<string, string>()
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { boardQuestionKey } from '../hooks/boardQuestion'
+import { computed, inject, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -20,6 +21,13 @@ const props = defineProps<{
   channelContinuation?: boolean; prepareContinuation?: (answer: string) => Promise<boolean>;
 }>()
 const emit = defineEmits<{ accepted: [] }>()
+const destination = inject(boardQuestionKey, undefined)
+const target = computed(() => {
+  const slot = destination?.value
+  if (slot && slot.conversation === props.conversationId && slot.job === props.jobId &&
+      slot.input === props.question.id && props.question.state === 'open') return slot.target
+  return undefined
+})
 const localId = useId()
 const key = computed(() => props.jobId + ':' + props.question.id)
 const heading = useTemplateRef<HTMLElement>('heading')
@@ -138,6 +146,7 @@ async function submit() {
 </script>
 
 <template>
+  <Teleport :to="target || 'body'" :disabled="!target">
   <Card class="bot-question" :aria-labelledby="localId + '-question'">
     <h3 :id="localId + '-question'" ref="heading" tabindex="-1" :data-bot-question="question.id">{{ question.prompt }}</h3>
     <p v-if="question.reason" class="muted">{{ question.reason }}</p>
@@ -177,4 +186,5 @@ async function submit() {
       </div>
     </template>
   </Card>
+  </Teleport>
 </template>

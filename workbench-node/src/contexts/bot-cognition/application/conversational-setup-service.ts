@@ -2001,7 +2001,8 @@ export class BotConversationalSetupService {
     return {
       snapshot: snap,
       currentVersion: Number(current.version ?? 0),
-      blockedReason,
+      blockedReason: getDefaultAgentRuntimeRegistry().isSupportedHost(asObject(snap.snapshot.settings.runtime).host)
+        ? null : '快照中的运行时已不可用。请保留当前配置并手动选择 Pi 或 DeepSeek Harness。',
       warnings,
       riskWarnings,
       requiresConfirm: warnings.length > 0,

@@ -3,8 +3,7 @@ import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vu
 import { Check, ChevronDown, Search, Sparkles, X } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { AgentModelOption } from '@/services/workbench-agent'
-import { agentHostLabels, isControlledBotHost, type AgentHost, type PiModel } from '@/services/workbench-platform'
-import { controlledModelLabel } from './bot-runtime-label'
+import { agentHostLabels, type AgentHost, type PiModel } from '@/services/workbench-platform'
 
 interface ModelChoiceItem {
   key: string
@@ -12,8 +11,6 @@ interface ModelChoiceItem {
   prefix?: string
   name: string
   displayName?: string
-  route?: string
-  title?: string
 }
 
 const props = defineProps<{
@@ -49,10 +46,6 @@ const choices = computed<AgentModelOption[]>(() =>
 
 const searchable = computed(() => choices.value.length >= 6)
 const selectedKey = computed(() => (model.value ? modelKey(model.value) : (allowDefault.value ? 'default' : '')))
-const selectedLabel = computed(() => {
-  if (!isControlledBotHost(props.host) || !model.value) return
-  return controlledModelLabel(props.host, choices.value.find(item => modelKey(item) === selectedKey.value) ?? model.value)
-})
 
 function splitModelId(id: string) {
   const slash = id.indexOf('/')
@@ -79,8 +72,7 @@ const groupedModels = computed(() => {
   for (const option of choices.value) {
     const searchText = `${option.provider} ${option.id} ${option.displayName ?? ''}`
     if (!matchesQuery(searchText)) continue
-    const compact = isControlledBotHost(props.host) ? controlledModelLabel(props.host, option) : undefined
-    const displayName = !compact && option.displayName
+    const displayName = option.displayName
       && option.displayName !== option.id
       && option.displayName !== `${option.provider} / ${option.id}`
       ? option.displayName
@@ -88,12 +80,12 @@ const groupedModels = computed(() => {
     const item: ModelChoiceItem = {
       key: modelKey(option),
       option,
-      ...(compact ?? splitModelId(option.id)),
+      ...splitModelId(option.id),
       displayName,
     }
     const group = groups.get(option.provider)
     if (group) group.items.push(item)
-    else groups.set(option.provider, { provider: option.provider, label: compact?.source ?? option.provider, items: [item] })
+    else groups.set(option.provider, { provider: option.provider, label: option.provider, items: [item] })
   }
   return Array.from(groups.values())
 })
@@ -132,7 +124,7 @@ const optionIdMap = computed(() => {
 })
 
 const triggerTitle = computed(() =>
-  selectedLabel.value?.title ?? (model.value ? `${model.value.provider} / ${model.value.id}` : defaultLabel.value),
+  model.value ? `${model.value.provider} / ${model.value.id}` : defaultLabel.value,
 )
 
 watch(() => props.host, () => {
@@ -276,9 +268,8 @@ function onListKeydown(event: KeyboardEvent) {
       >
         <span class="bot-model-trigger-value">
           <template v-if="model">
-            <span class="bot-model-trigger-provider">{{ selectedLabel?.service ?? model.provider }}</span>
-            <span class="bot-model-trigger-id">{{ selectedLabel?.name ?? model.id }}</span>
-            <span v-if="selectedLabel?.route" class="bot-model-route">{{ selectedLabel.route }}</span>
+            <span class="bot-model-trigger-provider">{{ model.provider }}</span>
+            <span class="bot-model-trigger-id">{{ model.id }}</span>
           </template>
           <template v-else>
             <span :class="allowDefault ? 'bot-model-trigger-default' : 'bot-model-trigger-placeholder'">{{ defaultLabel }}</span>
@@ -336,8 +327,7 @@ function onListKeydown(event: KeyboardEvent) {
         :aria-label="label"
         :aria-activedescendant="activeOptionId"
         tabindex="-1"
-        class="bot-model-list workbench-scroll"
-        :class="isControlledBotHost(host) ? 'bot-model-list-compact' : 'scroll-fade-y'"
+        class="bot-model-list workbench-scroll scroll-fade-y"
         @keydown="onListKeydown"
       >
         <div
@@ -373,15 +363,13 @@ function onListKeydown(event: KeyboardEvent) {
         >
           <div class="bot-model-group-header">
             <span class="bot-model-group-title" :title="group.label">{{ group.label }}</span>
-            <span v-if="!isControlledBotHost(host) || groupedModels.length > 1" class="bot-model-group-count">{{ group.items.length }}</span>
+            <span class="bot-model-group-count">{{ group.items.length }}</span>
           </div>
           <div
             v-for="item in group.items"
             :id="optionIdMap.get(item.key)"
             :key="item.key"
             role="option"
-            :title="item.title"
-            :aria-label="item.title"
             :aria-selected="selectedKey === item.key"
             :data-state="selectedKey === item.key ? 'checked' : 'unchecked'"
             :data-highlighted="activeKey === item.key || undefined"
@@ -402,7 +390,6 @@ function onListKeydown(event: KeyboardEvent) {
               </span>
               <span v-if="item.displayName" class="bot-model-item-sub">{{ item.option?.id }}</span>
             </span>
-            <span v-if="item.route" class="bot-model-route">{{ item.route }}</span>
             <span class="bot-model-check" aria-hidden="true">
               <Check v-if="selectedKey === item.key" :size="14" :stroke-width="2.25" />
             </span>
@@ -476,10 +463,6 @@ function onListKeydown(event: KeyboardEvent) {
   border: 1px solid rgba(15, 23, 42, 0.1);
   background-color: var(--workbench-glass-popup);
   box-shadow: 0 16px 38px -12px rgba(15, 23, 42, 0.2), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
-}
-
-:global(.bot-model-popover:is([data-host='mcode'], [data-host='opencode'])) {
-  max-height: min(282px, var(--reka-popover-content-available-height, 282px));
 }
 
 .bot-model-search {
@@ -588,18 +571,7 @@ function onListKeydown(event: KeyboardEvent) {
   padding: 3px 8px 4px;
 }
 
-.bot-model-list-compact {
-  scroll-padding-block-start: 26px;
-}
-
-.bot-model-list-compact .bot-model-group-header {
-  position: sticky;
-  top: -6px;
-  z-index: 1;
-  background: var(--brand-color-bg-elevated);
-}
-
-.bot-model-list:not(.bot-model-list-compact) .bot-model-group-title {
+.bot-model-list .bot-model-group-title {
   letter-spacing: 0.03em;
   text-transform: uppercase;
 }
@@ -691,17 +663,6 @@ function onListKeydown(event: KeyboardEvent) {
   font-weight: 480;
 }
 
-.bot-model-route {
-  flex: none;
-  max-width: 42%;
-  margin-inline-start: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--brand-color-text-secondary);
-  font-size: 11.5px;
-  font-weight: 400;
-}
 
 .bot-model-item-sub {
   min-width: 0;

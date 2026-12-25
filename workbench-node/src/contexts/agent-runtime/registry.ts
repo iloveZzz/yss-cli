@@ -2,10 +2,9 @@ import { runWithExploration } from './shared/native-exploration.js'
 import { WorkbenchError } from '../../protocol.js'
 import { CapabilityPolicy } from '../../runtime/capability-policy.js'
 import { DshExecutionAdapter, type DshAdapterDeps } from './dsh/dsh-adapter.js'
-import { OpenCodeAdapter } from './opencode/adapter.js'
-import { MiniMaxCodeAdapter } from './mcode/adapter.js'
 import { PiExecutionAdapter, type PiAdapterDeps } from './pi/pi-adapter.js'
 import {
+  assertRuntimeNotRetired,
   isLegacyReadOnlyHost,
   normalizeActiveAgentHost,
   type AgentCanonicalTool,
@@ -43,8 +42,6 @@ export class AgentRuntimeRegistry {
   constructor(capabilities: CapabilityPolicy = new CapabilityPolicy(), options: AgentRuntimeRegistryOptions = {}) {
     this.register(new PiExecutionAdapter(options.pi))
     this.register(new DshExecutionAdapter(capabilities, options.dsh))
-    this.register(new MiniMaxCodeAdapter())
-    this.register(new OpenCodeAdapter())
   }
 
   channelCapabilities() {
@@ -80,7 +77,9 @@ export class AgentRuntimeRegistry {
   }
 
   resolveDefaultHost(preferred?: unknown): AgentHostKind {
-    if (this.isSupportedHost(preferred)) return preferred
+    assertRuntimeNotRetired(preferred)
+    const host = normalizeActiveAgentHost(preferred)
+    if (host && this.ports.has(host)) return host
     return this.ports.has('pi') ? 'pi' : (this.listSupportedHosts()[0] ?? 'pi')
   }
 
@@ -132,6 +131,7 @@ export class AgentRuntimeRegistry {
   ): Promise<{ readonly host: AgentHostKind, readonly probe: AgentProbeResult, readonly model: { readonly provider: string, readonly id: string } | null } | null> {
     const baseOrder = options?.preferredOrder?.length ? [...options.preferredOrder] : this.listSupportedHosts()
     const preferred = normalizeActiveAgentHost(options?.preferredHost)
+    if (options?.preferredHost && !preferred) return null
     const purpose = options?.analysisPurpose
     const specific = purpose && preferred && this.get(preferred)?.supportsMemoryAnalysis?.(purpose)
     if (purpose && !preferred) return null

@@ -6,7 +6,7 @@ import { WorkbenchError } from '../../../../protocol.js'
 import { composerReferences } from '../../../../protocol/contracts/bot-composer.js'
 import { BOT_MAX_USER_IMAGES_PER_TURN, userImageAttachmentsSchema, type UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
 import { newId, type ModelRow } from '../../../../store.js'
-import { normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
+import { assertRuntimeNotRetired, normalizeActiveAgentHost } from '../../../agent-runtime/index.js'
 import { applyDefaults, type RunInheritance } from '../admin/run-inheritance.js'
 import { asArray, asObject, sendSchema } from '../local-bot-prompt.js'
 import { draftFor, matterRequest } from './channel-message.js'
@@ -190,6 +190,11 @@ export function prepareRoundDraft(
   const jobId = newId()
   const rawDraft = internal?.queuedDraft ?? (usesDesktopDraft ? draftFor(conv, parsed.draftMatterId) : {})
   const continuation = asObject(rawDraft.continuation)
+  const retryId = internal?.directRetryOf ?? parsed.retryRoundId
+  if (retryId) {
+    const prior = rounds.find(row => row.id === retryId)
+    assertRuntimeNotRetired(asObject(asObject(prior?.bot).runtime).host ?? prior?.agentHost)
+  }
   if (parsed.retryRoundId && view.unreviewedRoundIds.includes(parsed.retryRoundId))
     throw new WorkbenchError('CONCURRENT_CHANGE', '原任务执行结果待核对，请先查看回执。', 409)
   if (continuation.sourceRoundId) {
@@ -251,7 +256,7 @@ export function prepareRoundDraft(
 }
 
 export function resolveRoundRecipient(
-  { parsed, isMobileClient }: ReturnType<typeof prepareRoundRequest>,
+  { parsed }: ReturnType<typeof prepareRoundRequest>,
   { channel, conv, assistants, pickedReferences }: ReturnType<typeof prepareRoundDraft>,
 ) {
   if (channel && pickedReferences.some(item => item.kind === 'assistant')) {
@@ -276,6 +281,7 @@ export function resolveRoundRecipient(
   }
   const assistantSettings = asObject(assistant.settings)
   const runtime = asObject(channel ? assistantSettings.runtime : conv.runtime ?? assistantSettings.runtime)
+  assertRuntimeNotRetired(runtime.host)
   const host = normalizeActiveAgentHost(runtime.host)
   if (!host) {
     throw new WorkbenchError('NOT_IMPLEMENTED', `暂不支持宿主：${String(runtime.host ?? 'unknown')}`, 501)
@@ -286,9 +292,6 @@ export function resolveRoundRecipient(
   const requestedModel = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.id === 'string'
     ? { provider: rawModel.provider, id: rawModel.id }
     : null
-  if (host === 'opencode' && isMobileClient) {
-    throw new WorkbenchError('FORBIDDEN', 'OpenCode 未开放移动端执行。', 403)
-  }
   return { assistant, assistantSettings, runtime, host, requestedModel }
 }
 

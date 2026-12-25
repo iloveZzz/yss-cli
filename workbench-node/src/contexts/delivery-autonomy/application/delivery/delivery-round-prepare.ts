@@ -2,7 +2,6 @@ import { requireScope, requireLive } from './delivery-access.js'
 import {
   getDefaultAgentRuntimeRegistry,
   isActiveAgentHost,
-  type AgentHostKind,
 } from '../../../agent-runtime/index.js'
 import { encodeDshRecord, recordedJob, terminalJobStatus } from '../../../../kernel/storage/history.js'
 import { opaqueId, WorkbenchError } from '../../../../protocol.js'
@@ -50,10 +49,10 @@ export function readDeliveryRound(ctx: DeliveryRuntimeContext, id: string, attem
     DELIVERY_SESSION_KIND,
     sessionKey(task.id, attempt.revision, attempt.input.role),
   )
-  const sessionHost: AgentHostKind = isActiveAgentHost(sess?.host) ? sess.host : (attempt.runtimeHost ?? 'dsh')
+  const sessionHost = sess?.host ?? attempt.runtimeHost ?? 'dsh'
   const sessionId = typeof sess?.sessionId === 'string' ? sess.sessionId : null
   const sessionAvailable =
-    sessionId !== null &&
+    sessionId !== null && isActiveAgentHost(sessionHost) &&
     getDefaultAgentRuntimeRegistry().prepareSession(sessionHost, {
       sessionsDir: sessionsDirForRound(ctx.store.directory, task.id, attempt.revision, attempt.input.role, sess?.contextGeneration),
       sessionId,

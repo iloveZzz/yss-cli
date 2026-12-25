@@ -233,11 +233,15 @@ export class DelegationToolPack {
       && (!policy || policy.canDelegate(caller))
     if (!mayDispatch && !((caller.matterId || caller.channelId) && caller.receivingSummary)) return null
 
+    const relay = caller.channelId && caller.parentDelegationId && !caller.matterId
+    const definitions = !mayDispatch ? DELEGATION_TOOL_DEFINITIONS.filter(t => t.name === 'read_delegation_result')
+      : relay ? DELEGATION_TOOL_DEFINITIONS.filter(t => ['list_delegate_bots', 'delegate_to_bot'].includes(t.name))
+      : DELEGATION_TOOL_DEFINITIONS
     return {
-      definitions: mayDispatch ? DELEGATION_TOOL_DEFINITIONS : DELEGATION_TOOL_DEFINITIONS.filter(t => t.name === 'read_delegation_result'),
+      definitions,
       invoke: async (name, args, signal) => {
         try {
-          if (!mayDispatch && name !== 'read_delegation_result') throw new WorkbenchError('FORBIDDEN', '本轮只能核对原回执。', 403)
+          if (!definitions.some(t => t.name === name)) throw new WorkbenchError('FORBIDDEN', '本轮只能核对原回执。', 403)
           if (name === 'list_delegate_bots') {
             const list = this.discoverDelegateBots(caller)
             return {

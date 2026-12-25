@@ -17,8 +17,7 @@ export function coverageNotice(src: DistillSource) {
     skipped.unknown && '来源不明 ' + skipped.unknown + ' 轮',
     skipped.obsolete && '失效决定或冲突 ' + skipped.obsolete + ' 轮',
   ].filter(Boolean).join('、') : ''
-  const scope = src.material.userOnly ? '仅使用原模型处理的用户原话及有效决定，已排除助手复述。' : ''
-  return prefix + scope + (breakdown ? '跳过' + breakdown + '。' : '') + '共 ' + total + ' 项来源，覆盖 ' + (total - omitted) + ' 项（含 ' + partial + ' 项摘录），省略 ' + omitted + ' 项。'
+  return prefix + (breakdown ? '跳过' + breakdown + '。' : '') + '共 ' + total + ' 项来源，覆盖 ' + (total - omitted) + ' 项（含 ' + partial + ' 项摘录），省略 ' + omitted + ' 项。'
 }
 
 // Called only inside the same SQLite transaction as the final run record.

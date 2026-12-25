@@ -78,6 +78,7 @@ export interface HomeRow {
 export interface HomeImport {
   id: string
   removalRevision?: string
+  importedAt?: string
   root: string
   name?: string | null
   projectIds?: string[]
@@ -141,8 +142,9 @@ export const removeHome = (homeId: string, revision: string) =>
 export const bindHome = (
   homeId: string,
   sourceDigest: string,
-  bindings: { entryId: string; rootPath: string }[]
-) => apiRequest<HomeImport>('/api/home/bind', { body: { homeId, sourceDigest, bindings } })
+  bindings: { entryId: string; rootPath: string }[],
+  expectedRevision: string
+) => apiRequest<HomeImport>('/api/home/bind', { body: { homeId, sourceDigest, bindings, expectedRevision } })
 export const getExternalLinks = (signal?: AbortSignal) => apiRequest<ExternalLink[]>('/api/external', { signal })
 export const getProjectGitRemotes = (projectId: string, signal: AbortSignal) =>
   apiRequest<ProjectGitRemotes>('/api/external/remotes/' + encodeURIComponent(projectId), { signal })

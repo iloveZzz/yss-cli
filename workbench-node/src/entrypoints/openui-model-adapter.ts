@@ -109,7 +109,7 @@ export function createOpenUiModelPort(
           : null
 
     if (candidate) {
-      if (candidate.model.host && registry.get(candidate.model.host)?.ordinaryOnly) return null
+      if (candidate.model.host && (!registry.isSupportedHost(candidate.model.host) || registry.get(candidate.model.host)?.ordinaryOnly)) return null
       const matched = await findHostSupportingModel(candidate.model, options?.signal)
       if (matched) {
         return {

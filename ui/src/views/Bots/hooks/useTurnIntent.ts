@@ -14,7 +14,7 @@ export function useTurnIntent(state: ReturnType<typeof useBots>, permission: () 
   const { editor, view, selectedRecipients, channelOwner, channelRoster, effectiveChannelProject, intent, recipient, active } = state
   const panel = shallowRef<Panel>()
   const draft = computed(() => editor.value?.text.trim() ?? '')
-  const preview = computed(() => editor.value?.previewOnly || topicPreviewOnly(draft.value))
+  const preview = computed(() => editor.value?.previewOnly || draft.value.startsWith('【只读交办 ') || topicPreviewOnly(draft.value))
   const question = computed(() => operationIntent(draft.value).readOnly)
   const writing = computed(() => !preview.value && !brief.value && (editor.value?.prepared || requestsFileChange(draft.value)))
   const project = computed(() => channelOwner.value ? effectiveChannelProject.value : view.value?.conversation.checkout?.projectId)

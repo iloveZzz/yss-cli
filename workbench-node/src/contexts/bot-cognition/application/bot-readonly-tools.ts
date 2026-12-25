@@ -444,7 +444,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
       const matchingHomes = homes.filter(home => matchesProject(home) ||
         home.bindings.some(binding => binding.projectId === projectId && binding.rootPath === targetRoot))
       if (matchingHomes.length > 1) {
-        return deny('当前工程关联多个产品 Home，请在「产品工程 → 产品 Home」核对绑定后再读取 Wiki（403）。')
+        return deny('当前工程关联多个产品 Home，请在「本机设置 → 产品 Home」核对绑定后再读取 Wiki（403）。')
       }
       const imported = matchingHomes[0]
       // A stale map cannot confer access. An interactive turn already pinned to
@@ -455,7 +455,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         imported.root === targetRoot && config.skillCheckoutRoot === targetRoot &&
         imported.bindings.some(b => b.projectId === projectId && b.rootPath === targetRoot && b.available)
       if (imported && ((imported.stale && !ownWikiOnly) || !matchesProject(imported))) {
-        return deny('产品 Home 地图或本机绑定待核对，请在「产品工程 → 产品 Home」重新读取地图并核对绑定（403）。')
+        return deny('产品 Home 地图或本机绑定待核对，请在「本机设置 → 产品 Home」重新读取地图并核对绑定（403）。')
       }
       // Discovery and import have separate IDs. Only alias a verified same-root map;
       // a missing or invalid cross-project binding must never widen the read scope.
@@ -470,7 +470,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         }
       }
       if (!uniqueHome) {
-        return deny('当前工程未关联可读取的产品 Home。请在「产品工程 → 产品 Home」导入地图并核对绑定。读取当前工程 Wiki 请使用 target=project。', 'not_found')
+        return deny('当前工程未关联可读取的产品 Home。请在「本机设置 → 产品 Home」导入地图并核对绑定。读取当前工程 Wiki 请使用 target=project。', 'not_found')
       }
       const projects = config.store.rows('projects')
       const homeKey = wikiPathKey(uniqueHome.root)
@@ -486,7 +486,7 @@ export function createScopedReadOnlyTools(config: ScopedReadOnlyToolsConfig): Sc
         }
       }
       if (ownWikiOnly) {
-        targetLabel += '（仅当前工程，Home 地图或绑定待复核。请在「产品工程 → 产品 Home」重新读取地图并核对绑定）'
+        targetLabel += '（仅当前工程，Home 地图或绑定待复核。请在「本机设置 → 产品 Home」重新读取地图并核对绑定）'
       } else {
         targetRoot = uniqueHome.root
         targetLabel = `产品 Home（${uniqueHome.id} · 仅自身 wiki/）`

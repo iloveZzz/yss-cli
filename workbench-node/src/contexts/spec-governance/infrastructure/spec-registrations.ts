@@ -3,6 +3,18 @@ import { isDeepStrictEqual } from 'node:util'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { documentTitle } from '../domain/spec-governance-helpers.js'
+import { listPendingLedgerEvents } from './spec-ledger.js'
+
+export function assertRegistrationSettled(store: WorkbenchStore, specId: string) {
+  const editing = ['nodeSpecEdit', 'specFileEdit'].some(kind =>
+    store.extensionRows(kind, '$.specId', specId).some(row => row.status === 'recoveryRequired'))
+  const proposal = store.extensionRows('specDshProposal', '$.basis.specId', specId)
+    .some(row => ['generating', 'proposed', 'applying'].includes(String(row.status)))
+  if (editing || proposal || listPendingLedgerEvents(store, specId).length)
+    throw new WorkbenchError('LOCKED', '所选 Spec 有待处理的文件写入、修改建议或账本记录，请先完成核对。', 409)
+}
+
+export type RegistrationUpdate = { before: ModelRow, sourcePath: string, title: string, sourceRemoved?: boolean }
 
 export function registrationKey(projectId: string, sourcePath: string) {
   return sha256(JSON.stringify([projectId, sourcePath.normalize('NFD').toLowerCase()]))
@@ -25,7 +37,7 @@ export function reconcileRegistrations(
   store: WorkbenchStore,
   projectId: string,
   root: string,
-  updates: ReadonlyArray<{ before: ModelRow, sourcePath: string, title: string }>,
+  updates: ReadonlyArray<RegistrationUpdate>,
   entries: ReadonlyArray<{ readonly sourcePath: string, readonly text: string }>,
 ): { readonly registeredCount: number, readonly specIds: string[] } {
   if (!entries.length && !updates.length) return { registeredCount: 0, specIds: [] }
@@ -41,16 +53,17 @@ export function reconcileRegistrations(
     )
     const time = new Date().toISOString()
     const specIds: string[] = []
-    for (const { before, sourcePath, title } of updates) {
+    for (const { before, sourcePath, title, sourceRemoved } of updates) {
       const id = String(before.id)
-      if (!isDeepStrictEqual(store.find('specs', id), before) || before.active !== true ||
+      if (!isDeepStrictEqual(store.find('specs', id), before) || (before.active !== true && before.sourceRemoved !== true) ||
           before.projectId !== projectId) throw new WorkbenchError('CONCURRENT_CHANGE', '规格登记已变化，请重新核对。', 409)
       const key = sourcePath.normalize('NFD').toLowerCase()
       if (before.sourcePath !== sourcePath &&
           (existingKeys.has(key) || store.hasExtension('specAutoExclusion', registrationKey(projectId, key))))
         throw new WorkbenchError('CONFLICT', '更名目标已登记或已解除关联。', 409)
       existingKeys.add(key)
-      const after = { ...before, id, projectId, sourcePath, title, updatedAt: time }
+      const after = { ...before, id, projectId, sourcePath, title, updatedAt: time,
+        ...(sourceRemoved === undefined ? {} : { active: !sourceRemoved, sourceRemoved }) }
       store.saveSpec(after)
       store.appendHistory({ id: newId(), projectId, specId: id, taskId: null, lifecycleStage: null, at: time,
         changes: historyField(before, after) })

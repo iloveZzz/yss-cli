@@ -7,7 +7,7 @@ const readOptions = {
   verify: { type: 'boolean', description: '主动复核原文或写后验证时设为 true，允许有界重复读取' },
 }
 
-type HomeMode = { host?: string, readOnly?: boolean, filesOnly?: boolean }
+type HomeMode = { readOnly?: boolean, filesOnly?: boolean }
 
 export function homeActions({ readOnly, filesOnly }: HomeMode) {
   const actions = filesOnly ? HOME_FILE_ACTIONS : HOME_ACTIONS
@@ -31,9 +31,8 @@ export function homeInputHint(field: string | undefined, mode: HomeMode) {
 }
 
 export function homeWorkspaceDefinition(mode: HomeMode) {
-  const path = mode.host === 'mcode' ? 'projectPath' : 'path'
   const description = [
-    '访问本轮关联工程。project 传地图中的成员标识，' + path + ' 传工程内相对路径。每轮先 select 核对目标规则和检出。',
+    '访问本轮关联工程。project 传地图中的成员标识，path 传工程内相对路径。每轮先 select 核对目标规则和检出。',
     homeActionHint(mode),
     'search 在指定目录或文件内按区分大小写的单行字面量查找，省略路径从工程根开始。每文件最多 3 行，总计最多 40 行。结果不完整时缩小范围。',
     mode.readOnly ? '' : '编辑前 read 目标原文。edit 用唯一的 oldText 和 newText，write 用 content。',
@@ -47,7 +46,7 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
       properties: {
         action: { type: 'string', enum: homeActions(mode) },
         project: { type: 'string', minLength: 1, maxLength: 128, description: '使用当前 Home 地图的成员标识，不填目录或仓库名' },
-        [path]: { type: 'string', maxLength: 4096 },
+        path: { type: 'string', maxLength: 4096 },
         inventory: { type: 'boolean', description: '仅 list 盘点规格时设 true，按可见清单逐份核对本版状态' },
         query: { type: 'string', maxLength: 256, description: mode.filesOnly ? 'search 必填的非空关键词' : 'search 必填的非空关键词，或 spec_list 的筛选词' },
         ...(mode.readOnly ? {} : { oldText: { type: 'string' }, newText: { type: 'string' }, content: { type: 'string' } }),
@@ -63,10 +62,8 @@ export function homeWorkspaceDefinition(mode: HomeMode) {
 }
 
 export function fileToolDefinitions(options: {
-  host?: string; readOnly?: boolean; excerpts: boolean; workspaceFiles: boolean; search?: boolean
+  readOnly?: boolean; excerpts: boolean; workspaceFiles: boolean; search?: boolean
 }, allowFileTools: boolean) {
-  const projectPath = options.host === 'mcode' ? 'projectPath' : 'path'
-  const projectDir = options.host === 'mcode' ? 'projectDir' : 'dir'
   const tools: Array<Record<string, unknown>> = []
   const search = options.excerpts && options.search !== false
   if (options.workspaceFiles) tools.push(homeWorkspaceDefinition({ ...options, filesOnly: true }))
@@ -78,7 +75,7 @@ export function fileToolDefinitions(options: {
         type: 'object', required: ['query'], additionalProperties: false,
         properties: {
           query: { type: 'string', minLength: 1, maxLength: 256 },
-          [projectDir]: { type: 'string', maxLength: 4096, description: '可选相对目录或文件，默认从工程根查询' },
+          dir: { type: 'string', maxLength: 4096, description: '可选相对目录或文件，默认从工程根查询' },
         },
       },
     })
@@ -89,7 +86,7 @@ export function fileToolDefinitions(options: {
         inputSchema: {
           type: 'object',
           properties: {
-            [projectDir]: { type: 'string', description: '可选相对目录路径，默认工作区根路径' },
+            dir: { type: 'string', description: '可选相对目录路径，默认工作区根路径' },
             ...(options.excerpts ? { inventory: { type: 'boolean', description: '盘点规格时设 true，按可见清单逐份核对本版状态' } } : {}),
           },
         },
@@ -103,7 +100,7 @@ export function fileToolDefinitions(options: {
         inputSchema: {
           type: 'object',
           properties: {
-            [projectPath]: { type: 'string', description: '相对工作区根路径的文件路径' },
+            path: { type: 'string', description: '相对工作区根路径的文件路径' },
             ...(options.excerpts ? {
               ...readOptions,
               ...(search ? { locationRef: { type: 'string', pattern: '^loc_[a-f0-9]{24}$', description: '本轮当前工程内服务端返回的同版定位引用' } } : {}),
@@ -111,7 +108,7 @@ export function fileToolDefinitions(options: {
               digest: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时使用上一段返回的完整 SHA-256（64 位小写十六进制），首次省略' },
             } : {}),
           },
-          ...(search ? {} : { required: [projectPath] }),
+          ...(search ? {} : { required: ['path'] }),
         },
       },
     )
@@ -123,11 +120,11 @@ export function fileToolDefinitions(options: {
           inputSchema: {
             type: 'object',
             properties: {
-              [projectPath]: { type: 'string' },
+              path: { type: 'string' },
               oldText: { type: 'string' },
               newText: { type: 'string' },
             },
-            required: [projectPath, 'oldText', 'newText'],
+            required: ['path', 'oldText', 'newText'],
           },
         },
         {
@@ -136,10 +133,10 @@ export function fileToolDefinitions(options: {
           inputSchema: {
             type: 'object',
             properties: {
-              [projectPath]: { type: 'string' },
+              path: { type: 'string' },
               content: { type: 'string' },
             },
-            required: [projectPath, 'content'],
+            required: ['path', 'content'],
           },
         },
       )

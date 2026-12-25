@@ -1,7 +1,7 @@
 .playbook { display:flex; flex-direction:column; height:max(520px,calc(100dvh - 211px - var(--notice-height, 0px))); gap:16px }
 .questions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px }
-.questions button { display:flex; align-items:center; justify-content:center; gap:18px; background:var(--workbench-surface); text-align:left;
-  min-height:83px; padding:10px; border-radius:12px; border:1px solid var(--line); color:var(--workbench-title); cursor:pointer;
+.questions button { display:flex; align-items:center; justify-content:center; gap:14px; background:var(--workbench-surface); text-align:left;
+  min-height:70px; padding:8px; border-radius:12px; border:1px solid var(--line); color:var(--workbench-title); cursor:pointer;
   box-shadow:0 2px 6px rgb(36 74 128 / 3%); transition:background-color .14s,border-color .14s }
 .questions button:hover { border-color:var(--soft-edge); background:var(--rail) }
 .questions button[aria-pressed=true] { color:var(--accent-ink); border-color:var(--workbench-action); background:var(--tint); box-shadow:inset 0 0 0 1px var(--soft-edge) }

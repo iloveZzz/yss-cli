@@ -355,6 +355,11 @@ export class DelegationDispatcher {
     const targetId = 'targetAssistantId' in input ? input.targetAssistantId : previous!.calleeAssistantId
     const scanText = 'taskBrief' in input ? [input.title, input.taskBrief, input.expectedOutputHint].join('\n') : input.prompt
     const options = this.assertCanDispatch(caller, targetId, scanText, kind)
+    if (caller.channelId && caller.parentDelegationId && !caller.matterId &&
+        (kind !== 'initial' || input.executionMode !== 'sync_wait' || !('targetAssistantId' in input) ||
+         (input.permissionCap && input.permissionCap !== 'readOnly') || input.relayFrom || input.linkedFrom ||
+         input.dependsOn?.length || input.requiredChecks?.length || input.requiredVerifierIds?.length))
+      throw new WorkbenchError('FORBIDDEN', '频道成员仅可同步转交只读问题，不得转交写入、工作树或异步续办。', 403)
     const explicit = 'projectTarget' in input ? input.projectTarget : previous ? previous.targetProjectId ?? 'no_project' : undefined
     const target = caller.matterId ? this.ledger.matterPolicy(caller.matterId)?.targetProject?.(caller.matterId, targetId, explicit) : undefined
     const member = caller.channelId && !caller.matterId ? this.ledger.channelMember(caller, targetId) : undefined

@@ -1,3 +1,4 @@
+import {structuredFields, type StructuredField} from '@yss/protocol/structured-fields'
 import {
   CreateSurfaceMessageSchema,
   UpdateComponentsMessageSchema,
@@ -27,6 +28,7 @@ type Action =
 type Definition =
   | { kind: 'Card' | 'Column' | 'Row'; children: string[] }
   | { kind: 'Divider' }
+  | { kind:'YssForm'; fields:StructuredField[] }
   | { kind: 'Text'; text: DynamicText; variant: TextVariant }
   | { kind: 'Button'; child: string; action: Action; variant: ButtonVariant }
 
@@ -42,6 +44,7 @@ export type AssistantA2uiSelection = {
 export type AssistantA2uiNode =
   | { id: string; kind: 'Card' | 'Column' | 'Row'; children: AssistantA2uiNode[] }
   | { id: string; kind: 'Divider' }
+  | { id:string; kind:'YssForm'; fields:StructuredField[] }
   | { id: string; kind: 'Text'; text: string; caption: boolean; heading?: boolean }
   | { id: string; kind: 'details'; buttonLabel: string; text: string }
   | AssistantA2uiSelection
@@ -201,6 +204,10 @@ function readChildrenList(node: RecordValue): string[] {
 function readDefinition(node: RecordValue): Definition {
   requireValid(typeof node.component === 'string')
   switch (node.component) {
+    case 'YssForm':
+      requireValid(hasOnlyKeys(node,['id','component','fields','@catalogId']) &&
+        (node['@catalogId']===undefined||node['@catalogId']==='urn:yss:a2ui:draft:v1'))
+      return {kind:'YssForm',fields:structuredFields.parse(node.fields)}
     case 'Card':
       return { kind: 'Card', children: readChildrenList(node) }
     case 'Column':
@@ -267,6 +274,28 @@ function updateValue(old: unknown, tokens: string[], value: unknown): unknown {
   return updated
 }
 
+// Legacy cards used ASCII punctuation and numeric prefixes. Validate a wire-only
+// projection with the SDK. Keep original IDs for graph checks, selection and replay.
+function validationPacket(packet: RecordValue) {
+  if (!Object.hasOwn(packet, 'components')) return packet
+  const nodes = packet.components
+  requireValid(Array.isArray(nodes) && nodes.length <= maxComponents)
+  const encode = (input: unknown) => {
+    const id = readId(input)
+    return id === 'root' ? id : 'id_' + id.replace(/[^a-zA-Z0-9]/g, ch => '_' + ch.charCodeAt(0).toString(16))
+  }
+  return { ...packet, components: nodes.map(node => {
+    requireValid(isRecord(node))
+    const mapped: RecordValue = { ...node, id: encode(node.id) }
+    if (typeof node.child === 'string') mapped.child = encode(node.child)
+    if (Array.isArray(node.children)) mapped.children = node.children.map(encode)
+    else if (isRecord(node.children) && Array.isArray(node.children.explicitList)) {
+      mapped.children = { ...node.children, explicitList: node.children.explicitList.map(encode) }
+    }
+    return mapped
+  }) }
+}
+
 function applyMessage(previous: SurfaceData | null, message: unknown): SurfaceData {
   validateJson(message)
   requireValid(isRecord(message))
@@ -284,20 +313,24 @@ function applyMessage(previous: SurfaceData | null, message: unknown): SurfaceDa
     }
     const { createSurface: packet } = CreateSurfaceMessageSchema.parse({
       ...normalizedMessage,
-      createSurface: createPacket,
+      createSurface: validationPacket(createPacket),
     })
     requireValid(packet.catalogId === catalogId && packet.sendDataModel !== true)
     return {
       id: readId(packet.surfaceId),
       model: packet.dataModel ?? {},
-      components: updateComponents(new Map(), packet.components ?? []),
+      components: updateComponents(new Map(), (createPacket.components ?? []) as RecordValue[]),
     }
   }
   requireValid(previous)
   if (Object.hasOwn(normalizedMessage, 'updateComponents')) {
-    const { updateComponents: packet } = UpdateComponentsMessageSchema.parse(normalizedMessage)
+    const update = normalizedMessage.updateComponents
+    requireValid(isRecord(update))
+    const { updateComponents: packet } = UpdateComponentsMessageSchema.parse({
+      ...normalizedMessage, updateComponents: validationPacket(update),
+    })
     requireValid(packet.surfaceId === previous.id)
-    return { ...previous, components: updateComponents(previous.components, packet.components) }
+    return { ...previous, components: updateComponents(previous.components, update.components as RecordValue[]) }
   }
   const { updateDataModel: packet } = UpdateDataModelMessageSchema.parse(normalizedMessage)
   requireValid(packet.surfaceId === previous.id && Object.hasOwn(packet, 'value'))
@@ -357,6 +390,7 @@ function projectSurface(data: SurfaceData): AssistantA2uiSurface {
   const rendered = new Set<string>()
   let renderedText = 0
   let readable = false
+  let hasForm = false
   function resolve(value: DynamicText, limit: number, allowBlank = false): string {
     let resolved: unknown = value
     if (typeof value !== 'string') {
@@ -382,6 +416,10 @@ function projectSurface(data: SurfaceData): AssistantA2uiSurface {
       case 'Column':
       case 'Row':
         return { id, kind: definition.kind, children: definition.children.map(child => project(child)) }
+      case 'YssForm':
+        requireValid(!hasForm)
+        hasForm=readable=true
+        return {id,kind:'YssForm',fields:definition.fields}
       case 'Divider':
         return { id, kind: 'Divider' }
       case 'Text':
@@ -494,6 +532,9 @@ export function assistantA2uiText(content: string): string {
       case 'Column':
       case 'Row':
         node.children.forEach(collect)
+        break
+      case 'YssForm':
+        node.fields.forEach(field=>lines.add(field.label))
         break
       case 'Divider':
         break

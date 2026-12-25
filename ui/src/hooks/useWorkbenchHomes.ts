@@ -13,8 +13,8 @@ export function homeName(home: { root: string; name?: string | null }) {
   return home.name || home.root.split(/[/\\]/).filter(Boolean).at(-1) || home.root
 }
 
-export function homeManagementLink(id: string, agentReturn?: string) {
-  return { path: '/projects', query: { home: id, agentReturn }, hash: '#home-heading' }
+export function homeManagementLink(id?: string, agentReturn?: string) {
+  return { path: '/settings', query: { section: 'homes', home: id, agentReturn }, hash: '#home-heading' }
 }
 
 const activeHome = computed(() => homes.value?.find(home => home.id === selectedHomeId.value))

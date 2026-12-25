@@ -1,0 +1,446 @@
+.drawer.composer18[data-slot] {
+  width: min(100%, 548px);
+}
+.composer18 .drawerhead {
+  min-height: 54px;
+  flex: none;
+}
+.composer18 .drawerbody {
+  padding: 0;
+  display: flex;
+  flex-flow: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.compose-body {
+  padding: 18px 23px 20px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  outline: none;
+}
+.compose-foot {
+  border-top: 1px solid var(--line);
+  flex: none;
+  padding: 11px 23px 16px;
+  background: white;
+}
+.footactions18,
+.footnote18,
+.compose-hint,
+.steps18,
+.steps18 b,
+.purpose18,
+.field18 label,
+.cs-header,
+.primary18,
+.route18,
+.order-receipt,
+.cs-line,
+.compose-body .match18 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.footnote18,
+.compose-hint,
+.route18,
+.field18 > small,
+.compose-body .notice18 p,
+.compose-body .notice18 small,
+.order-receipt small {
+  font-size: 12.5px;
+  color: var(--dim);
+  line-height: 1.6;
+}
+.footnote18 {
+  margin-bottom: 9px;
+  min-height: 20px;
+}
+.footnote18.warn18 {
+  color: #a04a1c;
+}
+.compose-hint {
+  background: #f3f6fb;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--dim);
+}
+.compose-hint svg {
+  color: #4566aa;
+}
+.compose-foot button[data-slot] {
+  min-height: 34px;
+  padding: 0 13px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.compose-foot button[data-slot]:disabled {
+  background: #edf0f5;
+  color: #758093;
+  opacity: 1;
+}
+.compose-body .field18 {
+  margin: 17px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.compose-body .field18 label {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+  justify-content: space-between;
+  color: var(--ink);
+  line-height: 21px;
+}
+.field18 label small {
+  font-weight: 400;
+  text-align: right;
+}
+.compose-body textarea[data-slot] {
+  font: inherit;
+  line-height: 1.62;
+  font-size: 14px;
+  min-height: 66px;
+  field-sizing: fixed;
+  resize: vertical;
+  height: auto;
+  padding: 9px 11px;
+  border: 1px solid #d1d9e5;
+  box-shadow: none;
+  border-radius: 8px;
+  max-height: 260px;
+}
+.compose-body textarea:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px #eaf0ff;
+  outline: none;
+}
+.compose-body [data-slot='select-trigger'] {
+  width: 100%;
+  height: 36px;
+  font-size: 13px;
+}
+.purpose18 {
+  background: #f0f3f8;
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+.purpose18 button[data-slot] {
+  flex: 1;
+  min-width: 0;
+  padding: 0 5px;
+  font-size: 13px;
+  height: 32px;
+  background: none;
+  color: var(--dim);
+}
+.purpose18 button[data-slot][aria-pressed='true'] {
+  color: #2856cf;
+  background: white;
+  box-shadow: 0 1px 3px #14203420;
+  font-weight: 550;
+}
+.clause-scope {
+  border: 1px solid #dfe6ef;
+  border-radius: 9px;
+  overflow: hidden;
+}
+.cs-header {
+  background: #f5f7fb;
+  font-weight: 550;
+  color: var(--ink);
+  font-size: 13px;
+  padding: 9px 12px;
+  flex-wrap: wrap;
+}
+.cs-header svg {
+  color: #456ac0;
+}
+.cs-header small,
+.cs-line small {
+  font-weight: 400;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cs-line {
+  padding: 9px 12px;
+  border-top: 1px solid #edf0f5;
+  font-size: 13px;
+}
+.cs-line span {
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--dim);
+  min-width: 72px;
+}
+.cs-line b {
+  font-weight: 450;
+  text-align: left;
+  flex: 1;
+}
+.compose-body .cs-more {
+  color: var(--blue);
+  width: 100%;
+  font-size: 12.5px;
+}
+.compose-body .link18 {
+  padding: 0;
+  font-size: 13px;
+  color: #335ec1;
+  justify-content: flex-start;
+}
+.compose-body .preview-toggle {
+  width: 100%;
+  margin-top: 11px;
+  padding: 4px;
+  height: 34px;
+}
+.preview-toggle[aria-expanded='true'] svg:last-child {
+  transform: rotate(90deg);
+}
+.full18,
+.read18 {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.65;
+}
+.full18 {
+  padding: 14px;
+  background: #f4f7fb;
+  border-radius: 8px;
+  color: var(--dim);
+  font-size: 13px;
+  user-select: text;
+}
+.compose-body .read18 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+}
+.compose-body .match18 {
+  height: auto;
+  min-height: 39px;
+  text-align: left;
+  justify-content: start;
+  white-space: normal;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+.match18 span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.match18 svg {
+  color: var(--dim);
+}
+.steps18 {
+  font-size: 13px;
+  gap: 12px;
+  color: var(--dim);
+  margin-bottom: 16px;
+}
+.steps18 b {
+  font-weight: 500;
+}
+.steps18 b span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #eef1f6;
+  font-size: 12px;
+}
+.steps18 b.reached {
+  color: #2d57ce;
+  font-weight: 600;
+}
+.steps18 .reached span {
+  background: #365fd8;
+  color: white;
+}
+.steps18 > svg {
+  color: var(--dim);
+}
+.compose-body .quickmsgs {
+  gap: 6px;
+  margin: 0;
+  flex-wrap: wrap;
+}
+.compose-body .quickmsgs button {
+  height: 29px;
+  font-size: 12px;
+  padding-inline: 10px;
+}
+.primary18 {
+  padding: 9px 12px;
+  background: #f1f6ff;
+  gap: 9px;
+  border-radius: 8px;
+}
+.primary18 svg {
+  color: #2f60d1;
+}
+.primary18 b,
+.compose-body .field18 > b,
+.order-receipt b {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.primary18 small {
+  display: block;
+  margin-top: 3px;
+}
+.route18 {
+  gap: 5px;
+}
+.notice18 {
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 11px 13px;
+  background: #fff7ed;
+  color: #91490c;
+  border-radius: 8px;
+  margin-top: 14px;
+}
+.notice18.same18 {
+  background: #eff7ff;
+  color: #2552a7;
+}
+.notice18 small {
+  display: block;
+}
+.notice18 button {
+  margin-top: 8px;
+}
+.compose-body .read18 + .clause-scope,
+.compose-body > .clause-scope {
+  margin-top: 17px;
+}
+.facts18 {
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  gap: 9px 12px;
+  padding: 14px;
+  background: #f5f7fb;
+  border-radius: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.facts18 dt {
+  color: var(--dim);
+}
+.order-receipt {
+  flex-direction: column;
+  align-items: start;
+  background: #f5f8fc;
+  border-radius: 8px;
+  padding: 12px;
+  gap: 5px;
+}
+.drawerbody .order-receipt p {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+@media (max-width: 560px) {
+  .compose-body {
+    padding: 14px;
+  }
+  .compose-foot {
+    padding: 9px 14px 13px;
+  }
+  .compose-body .field18 {
+    margin-top: 14px;
+  }
+  .compose-foot button[data-slot] {
+    font-size: 13px;
+    padding: 0 9px;
+    gap: 4px;
+  }
+  .compose-foot .footactions18 {
+    gap: 5px;
+  }
+  .compose-body .quickmsgs button {
+    padding: 0 7px;
+  }
+  .cs-header,
+  .cs-line {
+    gap: 5px;
+    padding: 8px;
+  }
+  .cs-line span {
+    min-width: 68px;
+  }
+  .cs-line small,
+  .cs-header small {
+    font-size: 11px;
+  }
+  .compose-body .match18 {
+    font-size: 12.5px;
+  }
+  .compose-body textarea[data-slot] {
+    font-size: 14px;
+  }
+  .composer18 .drawerhead {
+    padding-left: 14px;
+    gap: 6px;
+  }
+}
+@media (max-height: 540px) {
+  .compose-foot {
+    padding-block: 6px;
+  }
+  .footnote18 {
+    margin-bottom: 3px;
+  }
+  .composer18 .drawerhead {
+    min-height: 46px;
+  }
+}
+
+.composer18 > button[data-slot='dialog-close'],
+.composer18 > button.absolute {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  top: 11px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.cs-line > div {
+  flex: 1;
+  min-width: 0;
+}
+.cs-line > div small {
+  display: block;
+  font-size: 11px;
+  white-space: normal;
+  margin-top: 2px;
+}
+.cs-line > small {
+  align-self: start;
+}
+.composer18 .compose-body .quickmsgs button {
+  min-height: 31px;
+}
+@media (max-width: 450px) {
+  .composer18 .drawerhead button {
+    min-height: 32px;
+  }
+  .compose-foot button[data-slot] {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+}

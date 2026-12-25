@@ -301,9 +301,8 @@ export function finalizeRound(
   }
 
   const active = ctx.activeJobs.get(jobId)
-  const { drainedSteers, hasUnconsumedSteers, guidance, steerUnconfirmed } =
+  const { drainedSteers, hasUnconsumedSteers, steerUnconfirmed } =
     settledGuidance(active, params.host, jobId, convId)
-  if (guidance.length) resultPayload = { ...resultPayload, guidance }
 
   const finalReplyText = readLatestAgentText(ctx.store, jobId)
   const fullRoundReplyText = readFullRoundAgentText(ctx.store, jobId)

@@ -8,7 +8,7 @@ import { BOT_SESSION_KIND } from '../bot-context-sync.js'
 import { BOT_HOME_SELECTION_KIND, BotHomeWorkspaceRepository } from '../../infrastructure/home-workspace-repository.js'
 import { BotCanvasSnapshotRepository } from '../../infrastructure/canvas-snapshot-repository.js'
 import { BOT_QUEUED_NOTE_KIND } from '../../infrastructure/bot-queued-notes.js'
-import { getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
+import { assertRuntimeNotRetired, isLegacyReadOnlyHost, getDefaultAgentRuntimeRegistry } from '../../../agent-runtime/index.js'
 import {
   computeBranchGuiControlConfig,
   sanitizeConversationGuiControlConfig,
@@ -37,8 +37,8 @@ import {
 } from './admin-types-and-options.js'
 import type { AssistantConfigService } from './assistant-config-service.js'
 
-function inheritedOpenCodeScope(conv: ModelRow, targetHost?: string) {
-  return ((conv.runtime as ModelRow | undefined)?.host === 'opencode' || targetHost === 'opencode') &&
+function inheritedLegacyScope(conv: ModelRow) {
+  return isLegacyReadOnlyHost(String((conv.runtime as ModelRow | undefined)?.host)) &&
     Boolean(conv.branchSource || conv.handoffSource || conv.handoffSummary ||
       (Array.isArray(conv.branchHistory) && conv.branchHistory.length))
 }
@@ -90,7 +90,7 @@ export class ConversationMutationService {
       throw new WorkbenchError('CONFLICT', '请选择要绑定的登记项目。', 409)
     }
     if (projectId && !conv.checkout && !conv.unavailableProject && catalog.channels.some(c => c.id === conv.ownerId)) return rounds
-    if ((rounds.length || inheritedOpenCodeScope(conv) || this.ctx.delegationGuard?.hasOpenMatters?.(id)) && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
+    if ((rounds.length || inheritedLegacyScope(conv) || this.ctx.delegationGuard?.hasOpenMatters?.(id)) && projectId !== ((conv.checkout as ModelRow | null)?.projectId ?? null)) {
       throw new WorkbenchError('CONFLICT', '本段已经受理任务，换项目请开始新会话。', 409)
     }
     return rounds
@@ -408,7 +408,7 @@ export class ConversationMutationService {
         (hasContext(conv, rounds.length) || !Array.isArray(conv.runOverrides))) {
       throw new WorkbenchError('CONFLICT', '请在运行设置中核对宿主和模型。', 409)
     }
-    if (inheritedOpenCodeScope(conv, runtime.host) || (rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
+    if (inheritedLegacyScope(conv) || (rounds.length > 0 && !repairingUnsetModel) || conv.runtime == null) {
       throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
     }
     this.ctx.directoryRepo.save(BOT_CONVERSATION_KIND, id, {
@@ -579,7 +579,7 @@ export class ConversationMutationService {
       const repairingUnsetModel = runtimeRegistry.requiresExplicitModel(currentRuntime?.host)
         && !currentRuntime?.model
         && currentRuntime?.host === change.runtime.host
-      if (!confirmed && !sameTarget && (inheritedOpenCodeScope(conv, change.runtime.host) || (rounds.length && !repairingUnsetModel) || conv.runtime == null)) {
+      if (!confirmed && !sameTarget && (inheritedLegacyScope(conv) || (rounds.length && !repairingUnsetModel) || conv.runtime == null)) {
         throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
       }
     }
@@ -622,8 +622,7 @@ export class ConversationMutationService {
         throw new WorkbenchError('CONFLICT', '请新建助手会话后选择宿主和模型。', 409)
       }
     }
-    if (change.expectedRecipient || (change.permission && (change.permission !== latest.permission ||
-        ((change.runtime ?? latest.runtime) as ModelRow | undefined)?.host === 'opencode'))) {
+    if (change.expectedRecipient || (change.permission && change.permission !== latest.permission)) {
       const draft = (this.ctx.bots.conversation(change.id).conversation.draft ?? {}) as ModelRow
       const recipient = this.resolveRecipient(latestCatalog, latest, typeof draft.assistantId === 'string' ? draft.assistantId : null)
       const options = parseOptions(this.ctx.directoryRepo.find(BOT_OPTIONS_KIND, String(recipient.id)))
@@ -674,6 +673,7 @@ export class ConversationMutationService {
           different(targetOf(patch.runtime), targetOf(next.runtime)) ||
           (patch.sandboxMode ?? 'off') !== next.sandboxMode)
         throw new WorkbenchError('CONCURRENT_CHANGE', '助手默认设置有变化，请重新核对。', 409)
+      if (change.runtime || different(targetOf(latest.runtime), targetOf(patch.runtime))) assertRuntimeNotRetired(patch.runtime.host)
       Object.assign(next, patch)
       markChange()
       const switching = hasContext(latest, latestRounds.length) &&

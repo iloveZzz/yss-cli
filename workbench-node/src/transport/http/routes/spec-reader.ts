@@ -2,7 +2,7 @@ import { EvidenceReferences } from '../../../protocol/evidence-references.js'
 import type { Request, Express } from 'express'
 import { z } from 'zod'
 import { identifier, WorkbenchError } from '../../../protocol.js'
-import type { ClauseIssue, SpecReader } from '../../../protocol/spec-reader.js'
+import { matchesReaderText, type ClauseIssue, type SpecReader } from '../../../protocol/spec-reader.js'
 import { deliveryFiles, getRoot, localReader, readDecisionSource } from '../../../contexts/spec-governance/index.js'
 import type { SpecRoutesContext } from '../context.js'
 import { checkProjectAccess } from '../project-access.js'
@@ -82,7 +82,7 @@ async function reader(ctx: SpecRoutesContext, req: Request, signal: AbortSignal)
     for (const task of ctx.deliveryRepo.listLocalDeliveriesForSpec(id, active)) {
       for (const proof of task.evidences) {
         view.evidence.push({
-          id: (proof.hasBasis ? 'test:' : 'observation:') + proof.id, kind: '本机观察', stages: ['verification'],
+          id: (proof.hasBasis ? 'test:' : 'observation:') + proof.id, kind: '本机观察', stages: [proof.outcome === 'notRun' || proof.outcome === 'unverified' ? 'spec' : 'verification'],
           version: task.sourceVersion, clauses: [proof.itemId], source: '本机记录 ' + proof.id + ' · ' + task.ref.id,
           observation: [outcomes[proof.outcome], proof.observation].filter(Boolean).join(' · '),
           action: proof.method, actor: proof.actor, at: proof.at,
@@ -203,7 +203,7 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
     const allowed = await readableProjects(ctx, req)
     const needle = q.trim().toLowerCase()
     const rows: Array<{ id: string; key: string; kind: string; specId: string | null; teamSpecId: string | null
-      projectName: string; projectId?: string; specTitle: string; title: string; summary: string }> = []
+      projectName: string; projectId?: string; specTitle: string; specVersion?: string; title: string; summary: string }> = []
     const session = ctx.sessionView(req.get('authorization'))
     const add = (v: SpecReader, team: boolean) => {
       if ((projectIds.length && !projectIds.includes(v.projectId ?? '')) || (specIds.length && !specIds.includes(v.specId))) return
@@ -211,15 +211,15 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
       if (needle) for (const issue of v.issues ?? []) {
         if (issue.dimension !== dimension || !issue.clauseId) continue
         const lines = extra.get(issue.clauseId) ?? []
-        if ([issue.message, issue.excerpt].join(' ').toLowerCase().includes(needle)) lines.push(issue)
+        if (matchesReaderText([issue.message, issue.excerpt].join(' '), needle)) lines.push(issue)
         extra.set(issue.clauseId, lines)
       }
       for (const part of dimension === 'fr' ? v.frs : v.acs) {
         const matches = extra.get(part.id)
-        if (needle && !matches?.length && ![part.id, part.title, part.summary, v.title].join(' ').toLowerCase().includes(needle)) continue
+        if (needle && !matches?.length && !matchesReaderText([part.id, part.title, part.summary, v.title].join(' '), needle)) continue
         rows.push({ ...part, ...(matches?.length ? { issues: matches } : {}), kind: dimension, key: [team ? 'team' : 'local', v.specId, part.id].join(':'),
           specId: team ? null : v.specId, teamSpecId: team ? v.specId : null,
-          projectName: v.projectName || '', projectId: v.projectId, specTitle: v.title })
+          projectName: v.projectName || '', projectId: v.projectId, specTitle: v.title, specVersion: v.version })
       }
     }
     for (const spec of ctx.workbench.store.rows('specs')) {

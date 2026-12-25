@@ -13,8 +13,8 @@ export { botPermissions, botPermissionLabels, limitBotPermission, channelPermiss
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 import { apiRequest } from './workbench'
-import { getDshRuntime, getMiniMaxCodeRuntime, getOpenCodeRuntime, getPiModels, getPiRuntime } from './workbench-agent'
-import { executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
+import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
+import { agentHostLabels, executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
 import type { UserImageAttachment } from './workbench-media'
 export type { UserImageAttachment }
 
@@ -47,9 +47,7 @@ export interface BotRuntimeStatus {
 export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh = false): Promise<BotRuntimeStatus> {
   const target = { selectedModel: runtime.model ?? undefined }
   switch (runtime.host) {
-    case 'grok': return Promise.resolve({ available: false, message: 'Grok Build 已下线，请为 Bot 选择 Pi 或 DeepSeek Harness。' })
-    case 'opencode': return getOpenCodeRuntime(target, signal, refresh)
-    case 'mcode': return getMiniMaxCodeRuntime(target, signal, refresh)
+    default: return Promise.resolve({ available: false, issue: 'legacy_readonly', message: agentHostLabels[runtime.host] + ' 已下线，请选择 Pi 或 DeepSeek Harness。' })
     case 'dsh': return getDshRuntime(target, signal, refresh)
     case 'pi': return getPiRuntime(target, signal, refresh)
   }
@@ -329,6 +327,10 @@ export interface BotConversation extends ConversationSummary {
   suggestedCases?: SetupScenarioExample[]
 }
 export interface BotEffectiveSettings {
+  skillEvidence?: {
+    references: string[]
+    sources: { id: string; name: string; version: string }[]
+  }
   guiControl?: { level: BotGuiControlLevel; notice?: string }
   profileInstruction: string; assistantInstruction: string; channelInstruction: string | null
   memoryCount?: number; skills?: string[]; scope?: BotDirectoryScope
@@ -1806,15 +1808,7 @@ export interface BotSetupReceipt {
   createdAt: string
 }
 
-export interface BotStructuredInputField {
-  id: string
-  label: string
-  type: 'text' | 'textarea' | 'select' | 'date'
-  required?: boolean
-  placeholder?: string
-  options?: string[]
-  defaultValue?: string
-}
+export type BotStructuredInputField = import('@yss/protocol/structured-fields').StructuredField
 
 export interface BotStructuredInputCard {
   scopeIssue?: string
@@ -1877,8 +1871,6 @@ export interface BotSetupGuideView {
   hostAvailability: {
     pi: { available: boolean; message: string | null; model: PiModel | null }
     dsh: { available: boolean; message: string | null; model: PiModel | null }
-    mcode?: { available: boolean | null; message: string | null; model: PiModel | null }
-    opencode?: { available: boolean | null; message: string | null; model: PiModel | null }
   }
   anyHostReady: boolean
 }

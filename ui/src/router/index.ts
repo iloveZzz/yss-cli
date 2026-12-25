@@ -3,14 +3,13 @@ import { createRouter, createWebHashHistory, type RouteLocationNormalized } from
 import Workbench from '@/views/Workbench/index.vue'
 import { specRoute } from '@/services/desktop-spec-navigation'
 
-const Projects = () => import('@/views/Projects/index.vue')
 const ProjectDetail = () => import('@/views/ProjectDetail/index.vue')
 const HomeWiki = () => import('@/views/HomeWiki/index.vue')
 const WikiDirectory = () => import('@/views/HomeWiki/LibraryDirectory.vue')
 const Specs = () => import('@/views/Specs/index.vue')
 const SpecDetail = () => import('@/views/SpecDetail/index.vue')
-const MergeRequests = () => import('@/views/MergeRequests/index.vue')
-const Issues = () => import('@/views/Issues/index.vue')
+const Repositories = () => import('@/views/Repositories/index.vue')
+const Tasks = () => import('@/views/Tasks/index.vue')
 const BotWorkspace = () => import('@/views/Bots/index.vue')
 const Settings = () => import('@/views/Settings/index.vue')
 
@@ -90,14 +89,24 @@ export const router = createRouter({
   routes: [
     { path: '/', redirect: '/workbench' },
     { path: '/workbench', component: Workbench, meta: { lightweight: true } },
-    { path: '/projects', component: Projects, meta: { lightweight: true } },
+    {
+      path: '/projects',
+      redirect: ({ query, hash }) => {
+        const { home, wikiReturn, agentReturn, project } = query
+        if (home != null || wikiReturn || agentReturn || hash === '#home-heading')
+          return { path: '/settings', query: { section: 'homes', home, wikiReturn, agentReturn }, hash }
+        return { path: '/workbench', query: { project }, hash: '' }
+      }
+    },
     { path: '/projects/homes/:homeId/wiki', name: 'home-wiki', component: HomeWiki, meta: { lightweight: true } },
     { path: '/projects/:projectId', component: ProjectDetail, meta: { lightweight: true, projectDetail: true } },
     { path: '/specs', component: Specs, meta: { lightweight: true } },
     { path: '/wiki', name: 'wiki-directory', component: WikiDirectory, meta: { lightweight: true } },
     { path: '/wiki/projects/:projectId', name: 'project-wiki', component: HomeWiki, meta: { lightweight: true } },
-    { path: '/merge-requests', component: MergeRequests, meta: { lightweight: true } },
-    { path: '/issues', component: Issues, meta: { lightweight: true } },
+    { path: '/tasks', component: Tasks, meta: { lightweight: true } },
+    { path: '/repositories', component: Repositories, meta: { lightweight: true } },
+    { path: '/merge-requests', redirect: to => ({ path: '/repositories', query: { ...to.query, view: 'merges' } }) },
+    { path: '/issues', redirect: to => ({ path: '/repositories', query: { ...to.query, view: 'issues' } }) },
     { path: '/specs/team/:teamSpecId', component: () => import('@/views/SpecDetail/TeamDetail.vue'), meta: { lightweight: true } },
     { path: '/specs/:specId', component: SpecDetail, meta: { lightweight: true, specDetail: true } },
     { path: '/specs/:specId/agent', redirect: legacyAgentDestination },
@@ -122,6 +131,13 @@ export const router = createRouter({
 router.beforeEach((to, from) => {
   const query = { ...to.query }
   let changed = false
+  if (to.path === '/tasks' && (query.view === 'issues' || query.view === 'merges')) {
+    const { view, project, platform, q } = query
+    return { path: '/repositories', query: { view, project, platform, q }, hash: to.hash }
+  }
+  if (to.path === '/tasks' && query.view === 'mine') {
+    return { path: '/tasks', query: { project: query.project, view: 'inbox' }, hash: to.hash }
+  }
   if (to.path === '/specs') {
     for (const key of Object.keys(query)) {
       if (!specListParams.has(key) || (key === 'view' && query.view !== 'clauses')) {

@@ -266,13 +266,6 @@ export async function executeRound(
               if (run && run.pendingSteerRequestId === event.requestId &&
                   (event.status === 'consumed' || event.status === 'accepted' || event.status === 'rejected')) delete run.pendingSteerRequestId
             }
-            if (host === 'opencode' && kind === 'botSteerStatus') {
-              const { steerId, requestId, status } = asObject(payload)
-              const guide = ctx.activeJobs.get(jobId)?.openCodeGuidance?.get(String(steerId))
-              if (guide && guide.requestId === requestId && (status === 'consumed' || status === 'unknown' || status === 'unused')) {
-                guide.status = status
-              }
-            }
             if (kind === 'hostCompactionState') {
               if (asObject(payload).status === 'started') ctx.handoff?.contexts.cancelPreparation(convId, assistantId)
               const state = asObject(payload)
@@ -441,7 +434,7 @@ export async function executeRound(
     if (task?.frozen && !controller.signal.aborted && error instanceof WorkbenchError && error.code === 'CANCELED')
       error = new WorkbenchError('CONFLICT', task.blockedReason ?? '续办再次受阻，进度已保存。', 409)
     const msg = error instanceof Error ? error.message : String(error)
-    const receiverChanged = (host === 'opencode' || !!params.matterId) && error instanceof WorkbenchError && error.code === 'CONCURRENT_CHANGE'
+    const receiverChanged = !!params.matterId && error instanceof WorkbenchError && error.code === 'CONCURRENT_CHANGE'
     const unverified = error instanceof WorkbenchError && error.context?.nativeExit === 'unverified'
     const isCancel = (!receiverChanged && !unverified && controller.signal.aborted) || (error instanceof WorkbenchError && error.code === 'CANCELED')
     finalStatus = isCancel ? 'canceled' : 'failed'
@@ -455,7 +448,7 @@ export async function executeRound(
     if (!controller.signal.aborted && (toolBridge?.wasQuestionDisconnected() || waiters.size > 0)) {
       if (finalError?.code !== 'native_exit_unverified') {
         finalStatus = 'interrupted'
-        if ((!params.matterId && host !== 'opencode') || finalError?.code !== 'CONCURRENT_CHANGE') {
+        if (!params.matterId || finalError?.code !== 'CONCURRENT_CHANGE') {
           finalError = { code: 'INTERRUPTED', message: '等待答复时宿主连接中断。原问题可用于准备续办。' }
         }
       }

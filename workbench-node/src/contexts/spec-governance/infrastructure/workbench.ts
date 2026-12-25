@@ -1155,7 +1155,7 @@ export class Workbench {
           after = { ...after, disposition: action.disposition, active: action.disposition === 'registered' }
         } else {
           if (action.active && before.disposition && before.disposition !== 'registered')
-            throw new WorkbenchError('CONFLICT', '请从产品工程恢复该项目。', 409)
+            throw new WorkbenchError('CONFLICT', '请在「本机设置 → 工程登记」恢复该项目。', 409)
           const rootPath = action.rootPath === root ? root : absoluteDirectory(action.rootPath)
           if (inside(rootPath, this.store.directory))
             throw new WorkbenchError('UNSAFE_PATH', '工作台数据目录不能位于登记工程内。')

@@ -148,7 +148,6 @@ export interface ActiveRun {
   switchingContext?: boolean
   pendingSteerRequestId?: string
   restrictions?: import('./operation-intent.js').OperationIntent[]
-  openCodeGuidance?: Map<string, { requestId: string, text: string, status: 'consumed' | 'unused' | 'unknown' }>
   jobId: string
   conversationId: string
   host?: AgentHostKind

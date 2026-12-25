@@ -4,17 +4,17 @@ import { useClipboard } from '@vueuse/core'
 import { ArrowUpRight, Boxes, CalendarDays, Check, Copy, FileSearch, FolderOpen, GitCompareArrows,
   Info, Link2, Quote, UserRound } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import type { Evidence, Reader, ReaderResource } from '@/services/spec-reader'
+import type { Evidence, Reader, ReaderResource, SourceMention } from '@/services/spec-reader'
 import { fields, label } from '../schemas/clauses'
 import { artFor, groupOf, kindOf, shortVersion, titleOf } from '../schemas/playbook'
 import SpecResources from './SpecResources.vue'
 
 const props = defineProps<{
-  item: Evidence; doc: Reader; clause: string; team: boolean
+  mention?: SourceMention; item: Evidence; doc: Reader; clause: string; team: boolean
   links: ReaderResource[]; comparable: boolean
 }>()
 const emit = defineEmits<{
-  resource: [path: string]; sheet: [row: Evidence, compare?: boolean]; source: []; clause: [id: string]; preview: [link: ReaderResource]
+  locate: [row: SourceMention]; resource: [path: string]; sheet: [row: Evidence, compare?: boolean]; source: []; clause: [id: string]; preview: [link: ReaderResource]
 }>()
 const { copy, copied } = useClipboard({ legacy:true })
 const group = computed(() => groupOf(props.item))
@@ -45,14 +45,18 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
 <template>
   <div class="reader-meta">
     <span class="font-medium text-foreground"><img :src="artFor(item)" width="26" alt="" />{{ kind }}</span>
-    <span class="reader-code" :title="item.version">{{ item.version === doc.version && doc.version ? '当前正文' : cut(shortVersion(item.version),56) }}</span>
+    <span v-if="mention" class="reader-code">{{ item.action }}</span>
+    <span v-else class="reader-code" :title="item.version">{{ item.version === doc.version && doc.version ? '当前正文' : cut(shortVersion(item.version),56) }}</span>
     <span v-if="item.version && item.version !== doc.version">原记录条件</span>
   </div>
   <div class="evidence-title">
     <h2>{{ titleOf(item) }}</h2>
     <div class="reader-actions">
       <Button v-if="comparable" variant="outline" size="sm" @click="emit('sheet',item,true)"><GitCompareArrows />对照实测</Button>
-      <Button v-if="current" variant="outline" size="sm" @click="emit('source')"><FileSearch />阅读正文</Button>
+      <Button v-if="mention" variant="outline" size="sm" @click="emit('locate',mention)">
+        <FileSearch />查看第 {{ mention.lineStart }} 行原句
+      </Button>
+      <Button v-else-if="current" variant="outline" size="sm" @click="emit('source')"><FileSearch />阅读正文</Button>
       <Button v-else-if="!team && item.id.startsWith('citation:') && item.target" variant="outline" size="sm" @click="emit('resource',item.target)">
         <FileSearch />阅读引用
       </Button>
@@ -66,11 +70,12 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
     <span v-if="item.at"><CalendarDays :size="14" />{{ item.at.replace('T',' ').slice(0,16) }}</span>
     <span v-if="item.environment" :title="item.environment"><FolderOpen :size="14" />{{ cut(shortVersion(item.environment),80) }}</span>
   </div>
+  <div v-if="mention" class="reader-meta mt-3">材料版本 {{ shortVersion(mention.sourceVersion) }} · {{ mention.heading }}</div>
   <blockquote v-if="!current">
     <Quote :size="19" />
     <div>
-      <p v-if="item.action" class="text-xs text-muted-foreground">{{ item.action }}</p>
-      <p class="whitespace-pre-wrap wrap-anywhere">{{ item.observation }}</p>
+      <p v-if="item.action && !mention" class="text-xs text-muted-foreground">{{ item.action }}</p>
+      <p class="whitespace-pre-wrap wrap-anywhere">{{ item.kind === '引用材料' ? item.observation.replace(/\*\*([^*]+)\*\*/g, '$1') : item.observation }}</p>
       <p v-if="item.target" class="text-xs text-muted-foreground">目标 · {{ item.target }}</p>
     </div>
   </blockquote>
@@ -90,6 +95,9 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
     </button>
   </section>
   <section v-if="(group === '业务决定' || kind === '本版条款') && clauses.length" class="reader-section">
+    <p v-if="group === '业务决定' && item.version !== doc.version" class="mb-3 text-xs text-muted-foreground">
+      {{ canRead ? '查看原件可核对当时的适用版本和条件。' : '当前摘录无法还原当时全文，请核对原始出处。' }}
+    </p>
     <h3><Link2 />对照当前条款</h3>
     <button v-for="row in clauses" :key="row.id" type="button" class="reader-source" @click="emit('clause',row.id)">
       <span class="reader-code" :class="{ ac: row.id.startsWith('AC-') }">{{ row.id }}</span>
@@ -98,7 +106,7 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
     </button>
   </section>
   <section v-else-if="clauses.length" class="reader-section flex flex-wrap items-center gap-2">
-    <Link2 :size="15" />适用条款
+    <Link2 :size="15" />{{ mention ? '原文提及' : '适用条款' }}
     <button v-for="row in clauses" :key="row.id" type="button" class="reader-code" :class="{ac: row.id.startsWith('AC-')}"
       :title="row.title" @click="emit('clause',row.id)">{{ row.id }}</button>
   </section>

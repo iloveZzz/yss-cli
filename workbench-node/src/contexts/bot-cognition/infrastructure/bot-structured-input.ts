@@ -1,3 +1,4 @@
+import { checkFields, structuredFields } from '../../../protocol/structured-fields.js'
 import { z } from 'zod'
 import { validateCanvasBlock } from '../domain/canvas-snapshots.js'
 import { invalidPreviewNotice, skillAnswerSchema, skillInteractionSchema, skillSummary, usesRecommendations, validateSkillAnswer, type SkillInteraction } from '../../../protocol/bot-skill-interaction.js'
@@ -44,18 +45,10 @@ export interface StoredStructuredInputCard {
   updatedAt: string
 }
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 function asCard(row: ModelRow | null): StoredStructuredInputCard | null {
   if (!row || typeof row.id !== 'string' || typeof row.cardType !== 'string') return null
   return row as unknown as StoredStructuredInputCard
-}
-
-function isValidIsoDate(val: string): boolean {
-  if (!DATE_RE.test(val)) return false
-  const [y, m, d] = val.split('-').map(Number)
-  const dt = new Date(Date.UTC(y!, m! - 1, d!))
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d
 }
 
 /**
@@ -122,6 +115,8 @@ export class BotStructuredInputService {
     onPersisted?: (card: StoredStructuredInputCard) => void,
   ): Promise<{ card: StoredStructuredInputCard, wireText: string }> {
     const now = new Date().toISOString()
+    if(params.request.cardType==='form'&&!params.request.interaction&&!structuredFields.safeParse(params.request.fields).success)
+      throw new WorkbenchError('INVALID_INPUT','请检查表单字段、选项和联动条件。',400)
     let interaction = params.request.interaction
     if (interaction && !skillInteractionSchema.safeParse(interaction).success)
       throw new WorkbenchError('INVALID_INPUT', '交互材料无效，请核对题组或提交完整预览正文。', 400)
@@ -248,8 +243,8 @@ export class BotStructuredInputService {
     return next
   }
 
-  private checkSkillScope(card: StoredStructuredInputCard) {
-    if (!card.interaction) return
+  private checkAnswerScope(card: StoredStructuredInputCard) {
+    if(card.status!=='pending' && card.status!=='deliveryFailed')return
     const waiter = this.waiters.get(card.id)
     if (!waiter || waiter.canAnswer?.() === false) {
       throw new WorkbenchError('CONFLICT', '原话题已失效或权限已变化，请刷新查看最新状态。', 409)
@@ -261,7 +256,7 @@ export class BotStructuredInputService {
     if (!card.isChannel || !card.interaction || card.sessionKind !== 'conversation' ||
         (card.status !== 'pending' && card.status !== 'deliveryFailed')) return
     try {
-      this.checkSkillScope(card)
+      this.checkAnswerScope(card)
     } catch (error) {
       if (error instanceof WorkbenchError && (error.status === 409 || error.status === 404)) return error.message
       throw error
@@ -278,7 +273,7 @@ export class BotStructuredInputService {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止提交结构化收集卡。', 403)
     }
     const card = this.get(cardId)
-    this.checkSkillScope(card)
+    this.checkAnswerScope(card)
     if (actor.fromOverviewInline && !this.canAnswerInlineInOverview(card)) {
       throw new WorkbenchError(
         'CONFLICT',
@@ -324,7 +319,7 @@ export class BotStructuredInputService {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止取消收集卡。', 403)
     }
     const card = this.get(cardId)
-    this.checkSkillScope(card)
+    this.checkAnswerScope(card)
     if (card.status !== 'pending') {
       throw new WorkbenchError('CONFLICT', `收集卡当前处于 ${card.status} 状态，无法取消。`, 409)
     }
@@ -368,7 +363,7 @@ export class BotStructuredInputService {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止重试送达收集卡。', 403)
     }
     const card = this.get(cardId)
-    this.checkSkillScope(card)
+    this.checkAnswerScope(card)
     if (card.status !== 'deliveryFailed') {
       throw new WorkbenchError('CONFLICT', `仅送达失败（deliveryFailed）状态的收集卡允许重试送达，当前状态为 ${card.status}。`, 409)
     }
@@ -515,6 +510,8 @@ export class BotStructuredInputService {
       if (!card.multiSelect && selected.length > 1) {
         throw new WorkbenchError('INVALID_INPUT', '当前收集卡仅支持单选。', 400)
       }
+      if(new Set(selected).size!==selected.length||selected.some(item=>!card.options.some(o=>o.label===item)))
+        throw new WorkbenchError('INVALID_INPUT','请选择当前卡片中的有效选项。',400)
       for (const s of selected) scanText('choice-value', s)
       const normalizedPayload = card.multiSelect ? { selected } : { selected: selected[0] }
       const readableSummary = `已选择：${selected.join('、')}`
@@ -523,7 +520,7 @@ export class BotStructuredInputService {
 
     if (card.cardType === 'confirm') {
       const action = String(rawValue ?? '').trim()
-      if (!action) throw new WorkbenchError('INVALID_INPUT', '请选择确认操作。', 400)
+      if (!action || !card.confirmActions.includes(action)) throw new WorkbenchError('INVALID_INPUT', '请选择确认操作。', 400)
       scanText('confirm-action', action)
       const normalizedPayload = { action }
       const readableSummary = `已确认：${action}`
@@ -553,27 +550,16 @@ export class BotStructuredInputService {
       throw new WorkbenchError('INVALID_INPUT', '短表单提交值必须为字段键值对象。', 400)
     }
     const obj = rawValue as Record<string, unknown>
-    const normalized: Record<string, string> = {}
-    const parts: string[] = []
-    for (const field of card.fields) {
-      const val = typeof obj[field.id] === 'string' ? obj[field.id] as string : String(obj[field.id] ?? '')
-      const trimmed = val.trim()
-      if (field.required && !trimmed) {
-        throw new WorkbenchError('INVALID_INPUT', `请填写必填字段「${field.label}」。`, 400)
-      }
-      if (trimmed) {
-        if (field.type === 'date' && !isValidIsoDate(trimmed)) {
-          throw new WorkbenchError('INVALID_INPUT', `日期字段「${field.label}」格式须为有效的 YYYY-MM-DD。`, 400)
-        }
-        if (field.type === 'select' && field.options?.length && !field.options.includes(trimmed)) {
-          throw new WorkbenchError('INVALID_INPUT', `下拉字段「${field.label}」的值不在合法选项内。`, 400)
-        }
-        scanText(`form-field-${field.id}`, trimmed)
-        normalized[field.id] = trimmed
-        parts.push(`${field.label}：${trimmed}`)
-      }
+    const parsed = structuredFields.safeParse(card.fields)
+    if(!parsed.success || Object.keys(obj).some(key=>!card.fields.some(f=>f.id===key)))
+      throw new WorkbenchError('INVALID_INPUT','表单结构不匹配，请核对当前卡片。',400)
+    const {values:normalized,errors,summary}=checkFields(parsed.data,obj)
+    const issue=Object.values(errors)[0]
+    if(issue)throw new WorkbenchError('INVALID_INPUT',issue,400)
+    for(const [key,value] of Object.entries(normalized)){
+      for(const item of Array.isArray(value)?value:[value])scanText('form-field-'+key,item)
     }
-    const readableSummary = parts.length ? parts.join('；') : '已提交表单'
+    const readableSummary = summary || '已提交表单'
     return { normalizedPayload: normalized, readableSummary, wireText: this.formatWireText(card, normalized, readableSummary) }
   }
 

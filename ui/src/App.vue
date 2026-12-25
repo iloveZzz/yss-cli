@@ -192,6 +192,15 @@ const resumeRefresh = new AbortController()
 let lastResumeRefresh = -Infinity
 let lastHomeSummaryResume = -Infinity
 const refreshAction = shallowRef<{ type: 'manual' | 'retry' }>()
+const projectNotice = shallowRef<{ message: string; failed: boolean }>()
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+function notifyProject(message: string, failed: boolean) {
+  clearTimeout(noticeTimer)
+  projectNotice.value = { message, failed }
+  if (document.activeElement === document.body) focusMain()
+  noticeTimer = setTimeout(() => { projectNotice.value = undefined }, failed ? 8000 : 3500)
+}
+onBeforeUnmount(() => clearTimeout(noticeTimer))
 const projects = computed(() => {
   if (expired.value) return []
   if (catalog.value && (lightweight.value || catalog.value.revision >= (snapshot.value?.revision ?? 0)))
@@ -234,11 +243,8 @@ const topBarContext = computed<{ breadcrumbs: TopBarCrumb[]; title: string }>(()
       ? { breadcrumbs: [{ label: '工作台', to: '/workbench' }], title: project.name }
       : { breadcrumbs: [], title: '工作台' }
   }
-  if (path === '/projects') {
-    return { breadcrumbs: [], title: '产品工程' }
-  }
   if (route.meta.projectDetail === true) {
-    return { breadcrumbs: [{ label: '产品工程', to: '/projects' }], title: project?.name ?? '工程详情' }
+    return { breadcrumbs: [{ label: '工作台', to: '/workbench' }], title: project?.name ?? '工程详情' }
   }
   if (route.name === 'home-wiki' || route.name === 'project-wiki') {
     return {
@@ -251,33 +257,31 @@ const topBarContext = computed<{ breadcrumbs: TopBarCrumb[]; title: string }>(()
   }
   if (path === '/specs') {
     return project
-      ? { breadcrumbs: [{ label: '规格管理', to: '/specs' }], title: project.name }
-      : { breadcrumbs: [], title: '规格管理' }
+      ? { breadcrumbs: [{ label: '规格', to: '/specs' }], title: project.name }
+      : { breadcrumbs: [], title: '规格' }
   }
   if (specDetail.value) {
-    const crumbs: TopBarCrumb[] = [{ label: '规格管理', to: '/specs' }]
+    const crumbs: TopBarCrumb[] = [{ label: '规格', to: '/specs' }]
     if (project) crumbs.push({ label: project.name, to: `/specs?project=${encodeURIComponent(project.id)}` })
     return { breadcrumbs: crumbs, title: currentSpec.value?.title ?? '规格详情' }
   }
   if (path.startsWith('/specs/team/')) {
-    return { breadcrumbs: [{ label: '规格管理', to: '/specs' }], title: '团队规格详情' }
+    return { breadcrumbs: [{ label: '规格', to: '/specs' }], title: '团队规格详情' }
   }
-  if (path === '/merge-requests') {
+  if (path === '/tasks' || path === '/repositories') {
+    const label = path === '/tasks' ? '任务' : '仓库'
     return project
-      ? { breadcrumbs: [{ label: 'PR / MR', to: '/merge-requests' }], title: project.name }
-      : { breadcrumbs: [], title: 'PR / MR' }
-  }
-  if (path === '/issues') {
-    return project
-      ? { breadcrumbs: [{ label: 'Issues', to: '/issues' }], title: project.name }
-      : { breadcrumbs: [], title: 'Issues' }
+      ? { breadcrumbs: [{ label, to: path }], title: project.name }
+      : { breadcrumbs: [], title: label }
   }
   if (path === '/settings') {
     return { breadcrumbs: [], title: '本机设置' }
   }
   return { breadcrumbs: [], title: 'YSS 工作台' }
 })
-const targetForProject = (id: string) => section.value ? projectDestination(section.value, id) : route.path
+const targetForProject = (id: string) => section.value === '/tasks' || section.value === '/repositories'
+  ? { path: section.value, query: { ...route.query, project: id } }
+  : section.value ? projectDestination(section.value, id) : route.path
 const projectArt = computed(() => projectAppearance(projects.value))
 const recentProjects = computed(() => {
   const ids = homeSection.value ? homeProjectIds.value : undefined
@@ -289,7 +293,8 @@ const projectRailLoading = computed(() =>
 )
 const projectRailError = computed(() => !expired.value && !!catalogError.value && !catalog.value && !snapshot.value)
 const hasProjectRail = computed(() =>
-  !!section.value && (!!currentProject.value || recentProjects.value.length > 0 || projectRailLoading.value || projectRailError.value)
+  !!section.value && ((!!currentProject.value && currentProject.value.disposition !== 'removed') ||
+    recentProjects.value.length > 0 || projectRailLoading.value || projectRailError.value)
 )
 const routeReady = computed(() => route.matched.length > 0)
 const snapshotTargetReady = computed(() => {
@@ -379,7 +384,7 @@ async function refreshFrom(action: 'manual' | 'retry', event?: MouseEvent) {
           routeReads.value?.refresh(),
           refreshCatalog(),
           isHome.value && !currentProjectId.value ? undefined : refreshGlobalHomeSummary(),
-          homeSection.value && route.path !== '/projects' ? refreshHomes() : undefined,
+          homeSection.value ? refreshHomes() : undefined,
         ])
       }
       return
@@ -448,7 +453,7 @@ onMounted(() => {
 })
 watch([conversationWorkspace, canExpandRail, hasProjectRail], observeRail, { flush: 'post' })
 watch(homeSection, (usesHome) => {
-  if (usesHome && route.path !== '/projects') void refreshHomes()
+  if (usesHome) void refreshHomes()
 }, { immediate: true })
 watch([routeReady, lightweight], ([ready, compact]) => {
   requireSnapshot(ready && !compact)
@@ -559,6 +564,7 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
       <WorkbenchProjectRail
         v-if="!conversationWorkspace && hasProjectRail"
         v-show="!terminalMaximized || canExpandRail"
+        :notify="notifyProject"
         :recent-projects="recentProjects"
         :icon-for="projectArt.iconFor"
         :target-for="targetForProject"
@@ -627,6 +633,9 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
         <footer v-if="!shortViewport && readLabel" class="page-footer">{{ readLabel }}</footer>
       </main>
     </div>
+    <Alert v-if="projectNotice && !expired" class="project-notice" :role="projectNotice.failed ? 'alert' : 'status'" :variant="projectNotice.failed ? 'destructive' : 'default'">
+      <AlertTitle>{{ projectNotice.message }}</AlertTitle>
+    </Alert>
     <ReaderFind />
     <CommandPalette
       v-model:open="commandPaletteOpen"
@@ -647,6 +656,15 @@ useEventListener(window, 'yss:terminal-layout', (event) => {
 </template>
 
 <style scoped>
+.project-notice {
+  position: fixed;
+  z-index: 60;
+  inset: auto auto 24px 50%;
+  transform: translateX(-50%);
+  width: fit-content;
+  max-width: min(90vw, 34rem);
+  pointer-events: none;
+}
 .app-shell {
   --workbench-project-rail-width: 64px;
   --workbench-content-start: calc(var(--workbench-rail-width) + var(--workbench-project-rail-width));

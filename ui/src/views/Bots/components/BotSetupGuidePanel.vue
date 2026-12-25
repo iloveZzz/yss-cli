@@ -190,8 +190,7 @@ const newAssistantRuntime = computed(() => {
 const guideRuntimeLabel = computed(() => {
   const runtime = newAssistantRuntime.value
   if (!runtime) return ''
-  const model = runtime.host === 'opencode' ? guideStatus.value?.model ?? runtime.model : runtime.model
-  return botRuntimeLabel({ ...runtime, model })
+  return botRuntimeLabel(runtime)
 })
 const guideReady = computed(() => {
   const runtime = newAssistantRuntime.value
@@ -203,8 +202,6 @@ const guideReady = computed(() => {
 const guideUnavailableMessage = computed(() => {
   const runtime = newAssistantRuntime.value
   if (!runtime) return ''
-  if (runtime.host === 'mcode' && !runtime.model) return '请在顶部选择 MiniMax Code 的服务商和模型。'
-  if (runtime.host === 'opencode' && !runtime.model) return '请在顶部选择 OpenCode 的服务和模型。'
   if (runtime.host === 'pi' && !runtime.model) return '无法确认 Pi 的默认模型，请在顶部选择具体模型。'
   return guideStatus.value?.message || `${agentHostLabels[runtime.host]} 尚未就绪，请核对配置或选择其他宿主。`
 })

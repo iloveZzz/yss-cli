@@ -1,0 +1,157 @@
+@import './workbench-palette.css';
+
+/* Workbench foundation: compact controls, readable content, clear blue actions. */
+:root {
+ --brand-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+ --brand-color-text: #25272b; --brand-color-text-secondary: #62666c;
+ --brand-color-bg-layout: #f7f8fa; --brand-color-bg-container: var(--workbench-surface); --brand-color-bg-elevated: #fff;
+ --brand-color-fill-secondary: #f0f2f5; --brand-color-error-active: #bd3037;
+ --brand-border-radius: 8px; --brand-border-radius-lg: 12px; --brand-border-radius-sm: 6px;
+ --yss-color-primary-control: #3e6ae1; --yss-color-primary-control-hover: #345cc9; --yss-color-primary-control-active: #2c51b5; --yss-color-on-primary: var(--workbench-on-action);
+ --yss-colors-primary-bg: #edf2ff; --yss-colors-border: #e4e6eb; --yss-colors-border-control: #cbd0da;
+ --yss-colors-text-title: #171a20; --yss-colors-error-text: #bd3037;
+ --workbench-rail-width: 168px;
+ --workbench-rail-compact-width: 62px;
+ --workbench-topbar-height: 40px;
+ --workbench-nav-font-size: 12px;
+ --workbench-motion-fast: 130ms;
+ --workbench-motion-feedback: 100ms;
+ --workbench-motion-switch: 140ms;
+ --workbench-choice-hover: color-mix(in srgb, var(--workbench-text) 5%, transparent);
+ --workbench-choice-selected: color-mix(in srgb, var(--workbench-action) 8%, var(--workbench-surface));
+ --workbench-choice-edge: color-mix(in srgb, var(--workbench-action) 22%, transparent);
+ --workbench-choice-transition: background-color var(--workbench-motion-feedback) ease-out,
+   border-color var(--workbench-motion-switch) ease-out, box-shadow var(--workbench-motion-switch) ease-out,
+   color var(--workbench-motion-fast) ease-out;
+ --workbench-motion-panel: 210ms;
+ --workbench-motion-enter: 170ms;
+ --workbench-motion-ease: cubic-bezier(.16, 1, .3, 1);
+ --workbench-motion-drawer-ease: cubic-bezier(.22, 1, .36, 1);
+ --workbench-scrollbar-size: 6px;
+ --workbench-scrollbar-thumb: rgb(37 48 63 / 18%);
+ --workbench-scrollbar-thumb-hover: rgb(37 48 63 / 36%);
+ --workbench-scrollbar-track: transparent;
+ --workbench-scroll-edge-shadow: rgb(25 34 55 / 13%);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --workbench-scrollbar-size: 8px;
+  }
+}
+
+:root {
+  --workbench-glass-canvas: #f5f5f6;
+  --workbench-glass-chrome: #e8e8eb;
+  --workbench-topbar-surface: #eef0f4;
+  --workbench-topbar-wash: linear-gradient(90deg, rgb(219 234 243 / 46%), rgb(243 245 249 / 34%) 36%, rgb(255 255 255 / 44%));
+  --workbench-topbar-border: rgb(34 36 40 / 8%);
+  --workbench-topbar-rim: inset 0 1px 0 rgb(255 255 255 / 88%);
+  --workbench-sidebar-surface: #edeff0;
+  --workbench-sidebar-wash: linear-gradient(180deg, rgb(219 234 243 / 85%), rgb(221 232 239 / 40%) 96px, transparent 240px);
+  --workbench-sidebar-divider: rgb(48 58 73 / 6%);
+  --workbench-glass-pane: #fafafb;
+  --workbench-glass-card: #fff;
+  --workbench-glass-popup: #fdfdfe;
+  --workbench-glass-edge: var(--yss-colors-border);
+  --workbench-glass-blur: none;
+  --workbench-glass-overlay: rgb(25 30 45 / 24%);
+  --workbench-glass-wash: linear-gradient(150deg, rgb(255 255 255 / 48%), transparent 63%);
+  --workbench-glass-chrome-wash: linear-gradient(145deg, rgb(255 255 255 / 30%), transparent 52%);
+  --workbench-glass-rim: inset 0 1px 0 rgb(255 255 255 / 90%), inset 0 -1px 0 rgb(48 58 73 / 4%);
+  --workbench-glass-panel-shadow: var(--workbench-glass-rim), 0 5px 15px -10px rgb(43 54 75 / 24%);
+  --workbench-glass-card-raised: var(--workbench-glass-rim), 0 12px 25px -14px rgb(43 54 75 / 35%);
+  --workbench-glass-popup-shadow: var(--workbench-glass-rim), 0 12px 34px -12px rgb(25 34 55 / 28%);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --workbench-glass-chrome: rgb(230 230 234 / 88%);
+    --workbench-topbar-surface: rgb(239 242 246 / 84%);
+    --workbench-sidebar-surface: rgb(233 236 238 / 90%);
+    --workbench-glass-pane: rgb(255 255 255 / 58%);
+    --workbench-glass-card: rgb(255 255 255 / 88%);
+    --workbench-glass-edge: rgb(34 36 40 / 10%);
+    --workbench-glass-blur: blur(24px) saturate(120%);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root {
+    --workbench-glass-canvas: var(--brand-color-bg-layout);
+    --workbench-glass-chrome: var(--brand-color-bg-container);
+    --workbench-topbar-surface: var(--brand-color-bg-container);
+    --workbench-topbar-wash: none;
+    --workbench-topbar-border: var(--yss-colors-border);
+    --workbench-topbar-rim: none;
+    --workbench-sidebar-surface: var(--brand-color-bg-container);
+    --workbench-sidebar-wash: none;
+    --workbench-sidebar-divider: var(--yss-colors-border);
+    --workbench-glass-pane: var(--brand-color-bg-container);
+    --workbench-glass-card: var(--brand-color-bg-container);
+    --workbench-glass-popup: var(--brand-color-bg-elevated);
+    --workbench-glass-edge: var(--yss-colors-border);
+    --workbench-glass-blur: none;
+    --workbench-glass-wash: none;
+    --workbench-glass-chrome-wash: none;
+    --workbench-glass-rim: none;
+    --workbench-glass-panel-shadow: none;
+    --workbench-glass-card-raised: none;
+    --workbench-glass-popup-shadow: none;
+  }
+}
+
+/* Dialogs and popovers are mounted under body. Follow the current shell there, too. */
+:root:has(.app-shell:not([data-bot-workspace])) {
+  --brand-color-text: var(--workbench-text);
+  --brand-color-text-secondary: var(--workbench-secondary);
+  --yss-colors-text-title: var(--workbench-title);
+  --yss-color-primary-control: var(--workbench-action);
+  --yss-color-primary-control-hover: var(--workbench-action-hover);
+  --yss-color-primary-control-active: #254fbc;
+  --yss-colors-primary-bg: var(--workbench-selection);
+  --yss-colors-border: var(--workbench-border);
+  --yss-colors-border-control: #ccd7e8;
+  --workbench-glass-card: #fff;
+  --workbench-glass-pane: #fff;
+  --workbench-glass-popup: #fff;
+  --workbench-glass-edge: #dce4ef;
+  --workbench-glass-panel-shadow: 0 2px 4px #18315306, 0 7px 20px -12px #18315319;
+  --workbench-topbar-border: #bdcce380;
+  --workbench-sidebar-divider: #bdcce372;
+  --workbench-topbar-surface: #f1f5fa;
+  --workbench-sidebar-surface: #eff4fc;
+  --workbench-topbar-wash: linear-gradient(102deg, #ffead2a8, #edf6faad 45%, #dfebffb8);
+  --workbench-sidebar-wash: linear-gradient(170deg, #ffffff29, #f2f6fbc7 43%, #f2f6fba8);
+  --workbench-nav-focus: #62666c;
+  --workbench-field-height: 24px;
+  --workbench-field-font: 12px;
+  --workbench-field-radius: 6px;
+  --workbench-form-gap: 10px;
+}
+@supports (backdrop-filter: blur(8px)) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-topbar-surface: #ffffff85;
+    --workbench-sidebar-surface: #ffffff2b;
+  }
+}
+@media (width < 720px), (pointer: coarse) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-form-gap: 16px;
+    --workbench-field-height: 44px;
+    --workbench-field-font: 16px;
+    --workbench-field-radius: 8px;
+    --yss-control-min-height: 44px;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root:has(.app-shell:not([data-bot-workspace])) {
+    --workbench-topbar-surface: #f4f7ff;
+    --workbench-sidebar-surface: #f4f7ff;
+    --workbench-topbar-wash: none;
+    --workbench-sidebar-wash: none;
+    --workbench-glass-blur: none;
+    --brand-color-text-secondary: #38445b;
+    --workbench-glass-edge: #8d9db5;
+  }
+}

@@ -2,7 +2,7 @@ import { EvidenceReferences, recordFields, versionRecord } from '../../../../pro
 import { z } from 'zod'
 import { getRoot, projectFile, readLocal } from '../../../../kernel/app-paths.js'
 import { sha256 } from '../../../../protocol.js'
-import { evidenceStages, type SpecEvidence, type SpecReader } from '../../../../protocol/spec-reader.js'
+import { evidenceStages, unobserved, excludedClauses, type SpecEvidence, type SpecReader } from '../../../../protocol/spec-reader.js'
 import { documentTitle, readClauses, readPrimaryEvidence, readerMetadata } from '../../../spec-governance/index.js'
 import { fingerprint, id, type Account, type Configuration, type Grant, type Locator } from '../../domain/team-protocol.js'
 import type { LegacyEvidence } from './legacy-evidence.js'
@@ -32,6 +32,16 @@ const statement = z.object({
 function file(root: string, path: string) {
   const body = readLocal(projectFile(getRoot({ rootPath: root }), path), 2 * 1024 * 1024)
   return new TextDecoder('utf-8', { fatal: true }).decode(body)
+}
+
+export function archivedReader(project:Project, spec:string, version:string) {
+  const source=project.specSources.find(s=>s.id===spec)
+  const ref=source?.versions.find(r=>r.version===version || r.sha256===version)
+  if (!source?.root || source.source.kind!=='file' || !ref) return
+  const text=file(source.root,ref.path)
+  if (sha256(text)!==(ref.sha256 ?? ref.version)) return
+  return { specId:spec,projectId:project.id,sourcePath:source.source.path,title:source.title,
+    version,text,...readClauses(text),evidence:[],notices:[] }
 }
 
 function permitted(access: Access, project: string, origin = false) {
@@ -101,12 +111,16 @@ function readExports(reader: SpecReader, project: Project, access: Access) {
         const label = authorized ? (opinion ? '验收人意见' : '业务决定') :
           opinion || decision ? '普通意见' : kind && ['实测', '复验', '联调', '模拟', 'CI', '原型', '静态参考图', '交互演示', '报告', '建议', '反馈', '提交', '改动', '发送凭据', '接收回执', '发布记录', '部署', '交付回执'].includes(kind) ? kind : '原工程记录'
         const { stages: _stages, clauses: _clauses, ...identity } = parsed.data
+        const omitted = excludedClauses([scenario, row.observation, row.limits].join(' '))
+        const stages = row.stages.filter(s => s !== 'verification' || !unobserved(row.observation))
         const fact: SpecEvidence = {
           id: fingerprint([reader.specId, source.originProjectId, source.repository, source.path, identity]),
-          stages: [...new Set(row.stages)], observation: row.observation, clauses: [...new Set(row.clauses)],
+          stages: stages.length ? [...new Set(stages)] : ['spec'], observation: row.observation,
+          clauses: [...new Set(row.clauses)].filter(id => !omitted.has(id)),
           source: original ? source.repository + ' · ' + source.path : '获准共享的工程记录',
-          title: row.title, target: original ? row.target : undefined, version: row.version, actor: source.actor ?? actor, at: row.at, kind: label,
-          limits: row.limits, environment: row.environment, action: row.action ?? scenario,
+          jobId: original ? /^Bot 作业 ([a-zA-Z0-9_.:-]+)$/.exec(row.source??'')?.[1] : undefined,
+          title: original ? row.title : undefined, target: original ? row.target : undefined, version: row.version, actor: source.actor ?? actor, at: row.at, kind: label,
+          limits: row.limits, environment: row.environment, action: original ? row.action : undefined, scenario: original ? scenario : undefined,
           original: original ? row.original ?? JSON.stringify({ ...parsed.data, references: undefined }, null, 2) : undefined,
         }
         const visible = original ? fact : restricted(fact, '仅获准查看摘录。')
@@ -136,7 +150,13 @@ export function teamReader(spec: TeamSpec, project: Project, access: Access): Sp
       Object.assign(reader, readClauses(body))
       reader.evidence.push({ id: 'text:' + reader.version, stages: ['spec'], clauses: [], source: reader.sourcePath,
         observation: reader.title, kind: '规格正文', version: reader.version })
-      readPrimaryEvidence(reader)
+      if (!access.catalog) {
+        if (permitted(access, project.id, true)) {
+          reader.mentions = []
+          reader.mentionCoverage = 'complete'
+        }
+        readPrimaryEvidence(reader)
+      }
       try {
         if (/<!--\s*yss-spec/.test(body) && !readerMetadata(body)) throw new Error()
       } catch { reader.notices.push('规格元数据无法完整读取，正文仍可阅读。') }

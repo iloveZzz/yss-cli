@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import { provideSpecSync } from '@/hooks/useSpecSync'
-import { computed, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { ArrowRight, ListChecks, ListFilter, RefreshCw } from '@lucide/vue'
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
+import { ProjectForm } from '@/features/project-management'
 import RegisteredSpecs from '@/components/RegisteredSpecs.vue'
 import WorkItemRows from '@/components/WorkItemRows.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
@@ -23,7 +24,7 @@ import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { useWorkbenchHomeSummary } from '@/hooks/useWorkbenchHomeSummary'
 import { useProjectScope } from '@/hooks/useProjectScope'
-import { dateLabel } from '@/services/workbench'
+import { dateLabel, dshReadOnlyView } from '@/services/workbench'
 import { useWorkbenchOverview } from './hooks/useWorkbenchOverview'
 
 const { projectId, projectName } = useProjectScope()
@@ -59,8 +60,14 @@ const { expired } = useWorkbench()
 const { busy: refreshBusy, disabled: refreshDisabled, refresh: refreshPage } = useWorkbenchRefreshAction()
 const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const router = useRouter()
+const registrationOpen = shallowRef(false)
+const canRegister = computed(() => !!catalog.value && !expired.value && !dshReadOnlyView.value)
+function registerProject() {
+  if (canRegister.value) registrationOpen.value = true
+}
 const ready = computed(() => !!overview.value?.projectionVersion && !!overview.value.projectCount)
 const hasFailed = computed(() => !!error.value || verification.value === 'failed')
+const hasInactiveProjects = computed(() => catalog.value?.projects.some(project => !project.active))
 const isEmpty = computed(() => overview.value?.projectCount === 0)
 const hasHomeAiContent = computed(() => {
   const s = homeSummary.value
@@ -101,7 +108,7 @@ function specList(query: LocationQueryRaw = {}) {
 }
 const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'refresh', label: refreshBusy.value ? '刷新中…' : '刷新', disabled: refreshDisabled.value, run: refreshPage },
-  { id: 'projects', label: '工程管理', run: () => router.push('/projects') },
+  { id: 'register-project', label: '登记本机工程', focusContent: true, disabled: !canRegister.value, run: registerProject },
   { id: 'specs', label: projectId.value ? '工程 Spec' : '全部 Spec', primary: true, run: () => router.push(specList()) }
 ])
 </script>
@@ -137,7 +144,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
           <LoadingIndicator :active="refreshBusy" />
           {{ refreshBusy ? '刷新中…' : '刷新' }}
         </Button>
-        <Button as-child variant="ghost"><RouterLink to="/projects">工程管理</RouterLink></Button>
+        <Button type="button" variant="ghost" aria-haspopup="dialog" :disabled="!canRegister" @click="registerProject">登记本机工程</Button>
         <Button as-child><RouterLink :to="specList()">{{ projectId ? '工程 Spec' : '全部 Spec' }} <ArrowRight aria-hidden="true" /></RouterLink></Button>
       </div>
     </header>
@@ -166,10 +173,16 @@ const pageActionsInToolbar = useDshPageActions(() => [
     <Empty v-else-if="isEmpty" class="panel home-welcome">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">把本机 Spec 汇集到这里</EmptyTitle>
-        <EmptyDescription>先登记工程，再从 Markdown 文件中选择要阅读的 Spec。</EmptyDescription>
+        <EmptyDescription v-if="hasInactiveProjects">可以恢复已有工程，也可以登记新的本机工程。</EmptyDescription>
+        <EmptyDescription v-else>先登记工程，再从 Markdown 文件中选择要阅读的 Spec。</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button as-child><RouterLink to="/projects">登记第一个工程 <ArrowRight aria-hidden="true" /></RouterLink></Button>
+        <Button v-if="hasInactiveProjects" as-child variant="outline">
+          <RouterLink to="/settings?section=projects">查看工程登记</RouterLink>
+        </Button>
+        <Button type="button" aria-haspopup="dialog" :disabled="!canRegister" @click="registerProject">
+          {{ hasInactiveProjects ? '登记新工程' : '登记第一个工程' }} <ArrowRight aria-hidden="true" />
+        </Button>
       </EmptyContent>
     </Empty>
     <p class="sr-only" role="status">{{ announceSkeleton ? '正在读取工作台概览…' : '' }}</p>
@@ -230,6 +243,7 @@ const pageActionsInToolbar = useDshPageActions(() => [
         </div>
       </div>
     </div>
+    <ProjectForm v-if="!expired" v-model="registrationOpen" :revision="catalog?.revision" :refresh-after="refreshCatalog" />
   </div>
 </template>
 <style scoped>

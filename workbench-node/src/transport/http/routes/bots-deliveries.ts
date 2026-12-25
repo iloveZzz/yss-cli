@@ -63,7 +63,8 @@ const CANVAS_SANDBOX_BOOTSTRAP_HTML = `<!DOCTYPE html>
 </body>
 </html>`
 
-export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContext): void {
+export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContext,
+  board?: (req:Request)=>Promise<undefined|{preview:boolean;release:()=>boolean;record:(job:string)=>void}>): void {
   const workspaceAccess = (request: Request) => interactiveWorkspaceAccess(ctx, request)
   const external = ctx.botExternalRequests
   app.use('/api/bot-cli', (request, _response, next) => {
@@ -713,12 +714,16 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       if (result.accepted) return forEntry(request, result.accepted)
       body = result.body
     }
+    const record = canManageBots(request) && board ? await board(request) : undefined
+    if (record?.preview) body = { ...body, turnPolicy:{ action:'preview' } }
     const job = await ctx.botRounds.start(request.params.id, body, {
       ...roundEntry(ctx,request),
       homeOwner: localOwner(request),
       workspaceAccess: workspaceAccess(request),
       manageAudience: !!(body?.audience || body?.deliveryTags || body?.approvedOpinions) && matterRights(ctx, request).permissions.canManage,
-    })
+    }).catch(error => { record?.release(); throw error })
+    if (typeof job.id === 'string') record?.record(job.id)
+    record?.release()
     if (isMobile && typeof job.id === 'string') {
       ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, job.id)
     }

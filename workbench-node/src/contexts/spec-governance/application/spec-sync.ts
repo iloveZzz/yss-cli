@@ -43,7 +43,7 @@ export class SpecSyncService {
     }
     if (specId) {
       const spec = this.workbench.store.find('specs', specId)
-      if (!spec?.active || spec.projectId !== projectId) return
+      if (!spec || spec.projectId !== projectId || (!spec.active && !spec.sourceRemoved)) return
     }
     this.request([projectId], specId, false)
   })
@@ -77,7 +77,7 @@ export class SpecSyncService {
     const current = new Set(this.activeIds().filter(id => allowed.has(id)))
     return results.map(row => {
       const result = this.deliveries.visible(row, current, live)
-      if (!live || row.specId || !row.checked) return result
+      if (!live || row.specId || (!row.checked && row.warnings.length)) return result
       // Include newer, targeted observations without relabelling a single-file
       // check as a successful full-project pass or changing any run receipt.
       const specs = [...this.latest.values()].filter(single => single.specId && single.projectId === row.projectId)
@@ -91,7 +91,7 @@ export class SpecSyncService {
         stateChanged += this.deliveries.visible(single, current, true).stateChanged
         if (single.finishedAt > result.finishedAt) result.finishedAt = single.finishedAt
       }
-      return { ...result, checked: specs.length, contentChanged, stateChanged, warnings: [...issues] }
+      return { ...result, checked: specs.reduce((n, single) => n + single.checked, 0), contentChanged, stateChanged, warnings: [...issues] }
     })
   }
 
@@ -291,7 +291,7 @@ export class SpecSyncService {
           }
           if (target.specId) {
             const spec = this.workbench.spec(target.specId)
-            if (!spec.active || spec.projectId !== target.projectId)
+            if ((!spec.active && !spec.sourceRemoved) || spec.projectId !== target.projectId)
               throw new WorkbenchError('CONCURRENT_CHANGE', '规格已停用或归属发生变化。', 409)
           }
         }
@@ -311,10 +311,17 @@ export class SpecSyncService {
           result.warnings.push(...scan.warnings)
           const rows = this.reads.observe({ ...target, ledgerCache })
           const visited = new Set<string>()
-          changed = this.failed.delete(key(target))
+          changed = this.failed.delete(key(target)) || scan.activityChanges > 0
+          result.stateChanged = scan.activityChanges
           const added = new Set(scan.specIds)
           const remainingIssues = new Set(scan.warnings)
-          this.files.update(target.projectId, getRoot(this.workbench.project(target.projectId)), new Map(rows.map(row => [row.item.specId, row.files])),
+          const watched = new Map(rows.map(row => [row.item.specId, row.files]))
+          // Keep watching the former source, including paths outside discovery directories.
+          for (const spec of this.workbench.store.rows('specs')) {
+            if (spec.projectId === target.projectId && spec.sourceRemoved === true && (!target.specId || target.specId === spec.id))
+              watched.set(String(spec.id), { paths: new Set([String(spec.sourcePath)]), bundles: new Set() })
+          }
+          this.files.update(target.projectId, getRoot(this.workbench.project(target.projectId)), watched,
             directories, ledgerCache.get(root)?.fileDigests?.keys() ?? [])
           for (const { item, contentVersion, stateVersion, warnings: materialWarnings } of rows) {
             visited.add(item.specId)
@@ -351,8 +358,8 @@ export class SpecSyncService {
               this.latest.set(item.specId, single)
             }
           }
-          if (!target.specId) for (const [id, record] of this.seen) {
-            if (record.projectId === target.projectId && !visited.has(id)) {
+          for (const [id, record] of this.seen) {
+            if (record.projectId === target.projectId && (!target.specId || target.specId === id) && !visited.has(id)) {
               this.seen.delete(id)
               this.deliveries.forget(id)
               delete this.specVersions[id]

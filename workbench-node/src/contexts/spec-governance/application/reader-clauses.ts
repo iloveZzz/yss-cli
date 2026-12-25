@@ -1,5 +1,5 @@
 import { stripFencesAndComments } from '../domain/spec-markdown-lines.js'
-import type { ClauseIssue, SpecReader } from '../../../protocol/spec-reader.js'
+import { excludedClauses, type ClauseIssue, type SpecReader } from '../../../protocol/spec-reader.js'
 import { leadingRuleReferences, type TableRows } from '../domain/spec-clauses-parser.js'
 import { fragments } from './spec-scope.js'
 
@@ -89,9 +89,12 @@ export function readClauses(text: string): Pick<SpecReader, 'frs' | 'acs' | 'iss
         issue('missingAc', line, '该章节未识别到验收编号，请核对原文。')
     }
   }
-  const acs = parsed.acs.map(({ id, title, summary, rawRowText, line, frRefs, unlinkedToFr }) => {
-    const refs = [...new Set([...frRefs, ...columnRules(tables.get(line), order)].filter(ref => known.has(ref)))]
-    if (!refs.length && unlinkedToFr) issue('unlinked', line, id + ' 未明确关联本稿需求。', id)
+  const acs = parsed.acs.map(({ id, title, summary, rawRowText, line, frRefs, rawFrRefText, unlinkedToFr }) => {
+    // Limit the correction to the reading projection. Approval digests use the original parser.
+    const excluded = excludedClauses(rawFrRefText)
+    const refs = [...new Set([...frRefs, ...columnRules(tables.get(line), order)]
+      .filter(ref => known.has(ref) && !excluded.has(ref)))]
+    if (!refs.length && (unlinkedToFr || excluded.size)) issue('unlinked', line, id + ' 未明确关联本稿需求。', id)
     // For untitled legacy rows keep the complete operation in the detail, without
     // using the route/query string as the scene name.
     const caption = title.replace(/^\/(?:#|\?)[^\s]*\s+/, '').replace(/(?:。|\s)另用\s+\/\?[^\s]*$/, '')

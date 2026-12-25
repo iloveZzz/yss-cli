@@ -15,7 +15,6 @@ import { cancelRoundJob } from './round-job-coordinator.js'
 import {
   BOT_CATALOG_KIND,
   BOT_CONVERSATION_KIND,
-  BOT_EVIDENCE_KIND,
   type RoundRuntimeContext,
 } from './round-types.js'
 
@@ -470,10 +469,6 @@ export async function guideActiveRound(
         const restriction = operationIntent(input.text)
         running.restrictions ??= []
         running.restrictions.push(restriction)
-        if (host === 'opencode') {
-          running.openCodeGuidance ??= new Map()
-          running.openCodeGuidance.set(steerId, { requestId: input.requestId, text: input.text, status: 'unknown' })
-        }
         const res = await registry.steerActiveRun(host, jid, {
           steerId,
           requestId: input.requestId,
@@ -490,7 +485,6 @@ export async function guideActiveRound(
         }
         if (!res.accepted) running.restrictions = running.restrictions.filter(item => item !== restriction)
         if (!res.accepted) {
-          running.openCodeGuidance?.delete(steerId)
           ctx.store.commitEffects({ events: [{ jobId: jid, kind: 'botSteerRejected',
             payload: { steerId, requestId: input.requestId, disposition: res.disposition }, createdAt: new Date().toISOString() }] })
           if (res.disposition !== 'unsupported_host') {
@@ -619,10 +613,6 @@ export async function guideActiveRound(
     }
 
     const previous = ctx.jobLedger.findJob(jid)
-    const evidence = ctx.directoryRepo.find(BOT_EVIDENCE_KIND, jid)
-    if (running.host === 'opencode' && Array.isArray(evidence?.uncertainPaths) && evidence.uncertainPaths.length) {
-      throw new WorkbenchError('CONFLICT', '原轮写入结果待核对，已暂停改向。新指令未派发。', 409)
-    }
     if (!previous || recordedJob(previous).status !== 'canceled' || ctx.activeJobs.has(jid)) {
       throw new WorkbenchError('CONFLICT', '未确认原轮已停止。新指令已保留，尚未派发。', 409)
     }

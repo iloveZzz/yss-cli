@@ -8,6 +8,9 @@ interface DisplayState {
 const displays = new Map<string, DisplayState>()
 </script>
 <script setup lang="ts">
+import ModalDialog from '@/components/ModalDialog.vue'
+import { associateSpecLocation, singleProject } from '@/router/project-navigation'
+import { dshReadOnlyView } from '@/services/workbench'
 import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import { provideSpecSync } from '@/hooks/useSpecSync'
 import { layoutZoom } from '@/lib/layout-geometry'
@@ -40,7 +43,7 @@ const { catalog, catalogError, refreshCatalog } = useWorkbenchCatalog()
 const { selectedHomeId, activeHome, homeLabel, homeProjectIds, homeSyncIds, homeIssue, loading: homeLoading, refreshHomes, selectHome } = useWorkbenchHomes()
 const route = useRoute()
 const scopedHome = computed(() => route.query.scope !== 'all' && selectedHomeId.value)
-const ancestors = computed(() => scopedHome.value && homeLabel.value ? [{ label: homeLabel.value, to: '/projects' }] : [])
+const ancestors = computed(() => scopedHome.value && homeLabel.value ? [{ label: homeLabel.value, to: '/settings?section=homes&home=' + encodeURIComponent(selectedHomeId.value) }] : [])
 const { filters, viewId, savedViewOnly, update, toggle, apply, clear, detachView } =
   useSpecFilters()
 const id = useId()
@@ -93,7 +96,7 @@ const display = computed(() => {
   return value
 })
 const restorePosition = shallowRef(true)
-const queryCollapsed = shallowRef(false)
+const queryCollapsed = shallowRef(true)
 const filterToggle = useTemplateRef<InstanceType<typeof QueryCollapseToggle>>('filter-toggle')
 const activeFilterCount = computed(() => {
   const q = filters.value
@@ -196,17 +199,29 @@ const specsViewMode = computed<'specs' | 'clauses'>({
     void router.replace({ query: { ...route.query, view: v === 'specs' ? undefined : v } })
   }
 })
+const choosingProject = shallowRef(false)
+const candidates = computed(() => projects.value.filter(project => project.active &&
+  (!scopedHome.value || homeProjectIds.value?.includes(project.id))))
+function associate() {
+  if (dshReadOnlyView.value) return
+  const id = specsViewMode.value === 'clauses' && route.query.cProject != null
+    ? singleProject(route.query.cProject)
+    : singleProject(filters.value.projectIds)
+  if (id && candidates.value.some(project => project.id === id))
+    return router.push(associateSpecLocation(id))
+  choosingProject.value = true
+}
 const refreshLabel = computed(() => busy.value && !loadingMore.value && result.value ? '刷新中…' : '刷新结果')
 const pageActionsInToolbar = useDshPageActions(() => {
   if (specsViewMode.value === 'clauses') {
     return [
       { id: 'refresh-clauses', label: '刷新条款', run: () => { void globalClausesRef.value?.refresh() } },
-      { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
+      { id: 'associate-spec', label: '关联更多 Spec', disabled: dshReadOnlyView.value, run: associate }
     ]
   }
   return [
     { id: 'refresh', label: refreshLabel.value, disabled: busy.value || !queryEnabled.value, run: refresh },
-    { id: 'associate-spec', label: '关联更多 Spec', run: () => router.push('/projects') }
+    { id: 'associate-spec', label: '关联更多 Spec', disabled: dshReadOnlyView.value, run: associate }
   ]
 })
 function clearFromResults() {
@@ -218,10 +233,24 @@ function all() {
 }
 </script>
 <template>
+  <ModalDialog v-model="choosingProject" title="选择要关联 Spec 的工程">
+    <ul v-if="candidates.length" class="divide-y">
+      <li v-for="project in candidates" :key="project.id">
+        <RouterLink class="block py-2 break-all" :to="associateSpecLocation(project.id)">
+          <strong>{{ project.name }}</strong>
+          <p class="path-text">{{ project.rootPath }}</p>
+        </RouterLink>
+      </li>
+    </ul>
+    <p v-else-if="catalogError" role="alert">{{ catalogError }}</p>
+    <p v-else-if="!catalog || (scopedHome && homeLoading)" role="status">正在读取工程…</p>
+    <RouterLink v-else-if="scopedHome" class="text-link" :to="homeManagementLink(selectedHomeId)">当前 Home 无可用工程，检查绑定</RouterLink>
+    <RouterLink v-else class="text-link" to="/workbench">前往工作台登记本机工程</RouterLink>
+  </ModalDialog>
   <div class="page-heading specs-heading">
-    <WorkbenchBreadcrumb title="规格管理" :ancestors="ancestors" />
+    <WorkbenchBreadcrumb title="规格" :ancestors="ancestors" />
     <div class="specs-heading-right">
-      <div class="segmented" role="group" aria-label="规格管理视图切换">
+      <div class="segmented" role="group" aria-label="规格视图切换">
         <Button
           type="button"
           variant="ghost"
@@ -241,7 +270,7 @@ function all() {
           需求与验收
         </Button>
       </div>
-      <RouterLink v-if="!pageActionsInToolbar" to="/projects" class="text-link">关联更多 Spec ↗</RouterLink>
+      <Button v-if="!pageActionsInToolbar && !dshReadOnlyView" variant="ghost" @click="associate">关联更多 Spec ↗</Button>
     </div>
   </div>
   <GlobalClausesView

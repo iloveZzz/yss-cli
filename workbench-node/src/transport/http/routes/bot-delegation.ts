@@ -291,9 +291,8 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
     if (view.jobId || view.specId || view.readOnly) {
       throw new WorkbenchError('FORBIDDEN', '只读或单项入口不能移除委派待办。', 403)
     }
-    const parsed = z.object({ revision: fingerprint }).strict().safeParse(request.body)
-    if (!parsed.success) throw new WorkbenchError('INVALID_INPUT', '缺少有效的委派待办版本。', 400)
-    return ctx.botDelegation.removeAttention(request.params.id, parsed.data.revision)
+    const { revision } = parseSecurityConstraintObject({ revision: fingerprint }, request.body, '委派待办版本')
+    return ctx.botDelegation.removeAttention(request.params.id, revision)
   }))
 
   // Cancel single delegation (+ cascade descendants); permitted during `stalled`

@@ -6,10 +6,16 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { inside, missing, readLocal } from '../../../kernel/app-paths.js'
-import { digest, identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
+import { identifier, opaqueId, sha256, WorkbenchError } from '../../../protocol.js'
 import { newId, type WorkbenchStore } from '../../../store.js'
+import {
+  bindingRecord, bindInput, homeRevision, homeType, localPath, recordedHomes, rowsType, storedHomeMaps,
+  type Home, type HomeRow,
+} from './home-registration.js'
 import { historyField } from './spec-registrations.js'
 import { absoluteDirectory, projectFile, type Workbench } from './workbench.js'
+
+export { recordedHomes, removeHome } from './home-registration.js'
 
 const aliases = {
   id: ['仓库标识', '工程标识', '标识'],
@@ -24,33 +30,9 @@ type Column = keyof typeof aliases
 type Columns = Partial<Record<Column, string>>
 const keys = Object.keys(aliases) as Column[]
 const columns = z.partialRecord(z.enum(keys), z.string().trim().min(1).max(200))
-const localPath = z.string().min(1).max(4096)
-const field = z.string().refine(value => Buffer.byteLength(value) <= 8192 && !/[\x00-\x08\x0a-\x1f\x7f-\x9f]/.test(value))
-const rowType = z.object({
-  id: field.refine(value => value.trim().length > 0 && Buffer.byteLength(value) <= 128),
-  responsibility: field, git: field, documents: field, relations: field,
-  hints: field.default(''), readOnly: z.boolean().optional(),
-}).strict()
-const rowsType = z.array(rowType).max(256)
-type HomeRow = z.infer<typeof rowType>
 const importInput = z.object({
   root: localPath, sourcePath: localPath.nullish(), columnMapping: columns.nullish(), rows: rowsType.nullish(),
 }).strict()
-const homeType = z.object({
-  id: identifier, root: localPath, name: z.string().nullish(), sourcePath: localPath, sourceDigest: digest,
-  scenarioMapDigest: digest.optional(), rows: rowsType, warnings: z.array(z.string()), requiresReview: z.boolean(), importedAt: z.string(),
-  removedAt: z.string().optional(),
-})
-type Home = z.infer<typeof homeType>
-const bindingType = z.object({ entryId: z.string(), rootPath: localPath, projectId: identifier.nullish() }).strict()
-const bindingRecord = z.object({
-  homeId: identifier, sourceDigest: digest, rowsDigest: digest.nullish(), updatedAt: z.string(),
-  bindings: z.array(bindingType.extend({ localIdentity: digest.optional() })).max(256),
-})
-const bindInput = z.object({
-  homeId: identifier, sourceDigest: digest, bindings: z.array(bindingType).max(256),
-}).strict()
-const removeInput = z.object({ homeId: identifier, revision: digest }).strict()
 const runGit = promisify(execFile)
 
 function issue(message: string, entryId?: string, status = 400, code = 'INVALID_INPUT') {
@@ -304,37 +286,6 @@ async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = fa
   }
 }
 
-function storedHomeMaps(store: WorkbenchStore) {
-  return store.extensionRows('homeImport').map(record => homeType.parse(record))
-}
-
-export function recordedHomes(store: WorkbenchStore) {
-  return storedHomeMaps(store).filter(home => !home.removedAt)
-}
-
-function removalRevision(home: Home, binding?: z.infer<typeof bindingRecord>) {
-  return sha256(JSON.stringify([home, binding]))
-}
-
-// Only withdraw the registration. Existing channel pins and read-only checks still need
-// the verified binding, even if the checkout or map is currently inaccessible.
-export function removeHome(store: WorkbenchStore, input: unknown) {
-  const { homeId, revision } = removeInput.parse(input)
-  return store.mutateExtension(() => {
-    const record = store.extensionById('homeImport', homeId)
-    if (!record) throw issue('Home 导入记录不存在。', undefined, 404, 'NOT_FOUND')
-    const home = homeType.parse(record)
-    const result = { id: homeId, removed: true }
-    if (home.removedAt) return { changed: false, result }
-    const binding = bindingRecord.nullable().parse(store.extensionById('homeBinding', homeId))
-    if (removalRevision(home, binding ?? undefined) !== revision) {
-      throw issue('Home 登记或绑定已变化，请核对最新信息后再移除。', undefined, 409, 'CONCURRENT_CHANGE')
-    }
-    store.writeExtension('homeImport', homeId, { ...record, removedAt: new Date().toISOString() })
-    return { changed: true, result }
-  })
-}
-
 export function currentRecordedBindings(store: WorkbenchStore, home: Home) {
   const b = bindingRecord.nullable().parse(store.extensionById('homeBinding', home.id))
   return b && b.sourceDigest === home.sourceDigest && (b.rowsDigest ? b.rowsDigest === rowsDigest(home) : b.updatedAt >= home.importedAt)
@@ -390,7 +341,7 @@ export async function listHomes(store: WorkbenchStore, homeId?: string, options?
       }
       entries.push({ ...entry, available: !!directory, identityMismatch })
     }
-    result.push({ ...home, removalRevision: removalRevision(home, binding),
+    result.push({ ...home, removalRevision: homeRevision(home, binding),
       rows: currentRows ?? home.rows, name: (current && mapTitle(current.source)) ?? home.name ?? null,
       projectIds: Array.from(projectIds).sort(), stale, bindings: entries, sourceError })
   }
@@ -431,6 +382,8 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
   const home = homeType.parse(record)
   if (home.removedAt) throw issue('此 Home 已移除，请重新导入地图后再绑定。', undefined, 409, 'CONCURRENT_CHANGE')
   const previous = store.extensionById('homeBinding', home.id)
+  if (request.expectedRevision && request.expectedRevision !== homeRevision(home, previous ? bindingRecord.parse(previous) : undefined))
+    throw issue('Home 登记或绑定已变化，请重新读取地图并核对绑定。', undefined, 409, 'CONCURRENT_CHANGE')
   const root = homeDirectory(home.root)
   const verifyMap = () => {
     if (home.sourceDigest !== request.sourceDigest ||

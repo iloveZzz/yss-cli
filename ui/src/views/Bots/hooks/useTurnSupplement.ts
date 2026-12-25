@@ -145,8 +145,7 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
   watch(() => {
     const job = active.value
     if (running.value && job?.status === 'running' && (!job.turnInput || job.turnInput === 'starting' ||
-        job.supplements?.some(s => s.status === 'unknown' ||
-          (s.status === 'accepted' && job.bot.runtime.host !== 'mcode')))) return job.id
+        job.supplements?.some(s => s.status === 'unknown' || s.status === 'accepted'))) return job.id
   }, (jobId, _, cleanup) => {
     if (!jobId) return
     let timer: ReturnType<typeof setTimeout>

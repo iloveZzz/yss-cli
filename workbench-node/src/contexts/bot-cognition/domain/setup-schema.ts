@@ -1,3 +1,4 @@
+import { executableAgentHostSchema } from '../../../protocol/contracts/bot-cognition.js'
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
 import type { AssistantGuiControlConfig } from '../../../protocol/contracts/gui-control.js'
 import { z } from 'zod'
@@ -25,7 +26,7 @@ const avatarSchema = z.object({
 })
 
 export const runtimeInputSchema = z.object({
-  host: z.enum(['pi', 'dsh', 'mcode', 'opencode']),
+  host: executableAgentHostSchema,
   model: z.object({
     provider: z.string().trim().min(1).max(64),
     id: z.string().trim().min(1).max(128),

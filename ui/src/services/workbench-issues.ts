@@ -21,6 +21,8 @@ export interface IssueSources {
 }
 
 export interface IssueSummary {
+  reasons?: 'assigned'[]
+  uncertain?: boolean
   number: number
   title: string | null
   status: IssueStatus
@@ -35,6 +37,7 @@ export interface IssueDetail extends IssueSummary {
 }
 
 export interface IssuePage {
+  frontier?: string | null
   identity: string
   items: IssueSummary[]
   nextPage: number | null
@@ -53,6 +56,8 @@ interface IssueFailure {
 }
 
 export interface IssueQuery {
+  oldest?: boolean
+  personal?: boolean
   sourceId: string
   state: IssueState
   query: string

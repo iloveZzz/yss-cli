@@ -28,7 +28,8 @@ import { assertRecordKindOwner } from '../../../kernel/storage/record-ownership.
 import { digest, identifier, WorkbenchError } from '../../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../../store.js'
 import { wikiReaderLayout } from '../application/wiki.js'
-import { listPendingLedgerEvents, readRepoLedger, type RepoLedgerSnapshot } from './spec-ledger.js'
+import { readRepoLedger, type RepoLedgerSnapshot } from './spec-ledger.js'
+import { assertRegistrationSettled } from './spec-registrations.js'
 import { getRoot, registrationKey, type Workbench } from './workbench.js'
 
 export type WikiReaderLayout = z.infer<typeof wikiReaderLayout>
@@ -60,7 +61,7 @@ export class SpecGovernanceRepository {
           workbench.assertProjectIdle(String(workbench.project(projectId).rootPath))
           projects.add(projectId)
         }
-        this.assertRegistrationSettled(specId)
+        assertRegistrationSettled(store, specId)
       }
       const at = new Date().toISOString()
       for (const { specId, projectId } of targets) {
@@ -79,16 +80,6 @@ export class SpecGovernanceRepository {
       }
       return { changed: true, result: { operation, count: targets.length } }
     })
-  }
-
-  private assertRegistrationSettled(specId: string) {
-    const { store } = this
-    const editing = ['nodeSpecEdit', 'specFileEdit'].some(kind =>
-      store.extensionRows(kind, '$.specId', specId).some(row => row.status === 'recoveryRequired'))
-    const proposal = store.extensionRows('specDshProposal', '$.basis.specId', specId)
-      .some(row => ['generating', 'proposed', 'applying'].includes(String(row.status)))
-    if (editing || proposal || listPendingLedgerEvents(store, specId).length)
-      throw new WorkbenchError('LOCKED', '所选 Spec 有待处理的文件写入、修改建议或账本记录，请先完成核对。', 409)
   }
 
   revision(): number {

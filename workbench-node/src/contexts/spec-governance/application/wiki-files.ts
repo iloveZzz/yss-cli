@@ -42,14 +42,39 @@ function changed() {
   return new WorkbenchError('CONCURRENT_CHANGE', '资料目录在读取期间发生变化，请重试。', 409)
 }
 
+function gitOptions(signal: AbortSignal) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+  return { env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    signal, timeout: 5000, maxBuffer: gitLimit }
+}
+
+// Only a committed deletion in this checkout is evidence of removal. A missing
+// working copy, sparse checkout, staged change or untracked draft is insufficient.
+export async function committedRemovals(root: string, paths: string[], signal: AbortSignal) {
+  const removed = new Set<string>()
+  if (!paths.length) return removed
+  const git = async (args: string[], sources: string[]) => {
+    const { stdout } = await execGit('git', ['-C', root, '--literal-pathspecs', ...args, '--', ...sources], gitOptions(signal))
+    return stdout.split('\0').filter(Boolean)
+  }
+  try {
+    const tracked = new Set((await git(['ls-files', '--with-tree=HEAD', '-z'], paths)).map(wikiPathKey))
+    const candidates = paths.filter(path => !tracked.has(wikiPathKey(path)))
+    if (candidates.length) {
+      const deleted = await git(['log', '--no-renames', '--diff-filter=D', '--format=', '--name-only', '--relative', '-z', 'HEAD'], candidates)
+      for (const path of deleted) removed.add(path)
+    }
+  } catch { signal.throwIfAborted() } // Keep the source warning when Git cannot confirm the removal.
+  return removed
+}
+
 async function gitBoundary(root: string, signal: AbortSignal) {
   const repository = repositoryOf(root)
   const top = repository ?? root
   const modules = marker(top, '.gitmodules')
   const paths = new Set<string>()
   if (!repository && !modules) return paths
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
-  const options = { env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, signal, timeout: 5000, maxBuffer: gitLimit }
+  const options = gitOptions(signal)
   try {
     if (repository) {
       const { stdout } = await execGit('git', ['-C', top, 'ls-files', '--stage', '-z'], options)

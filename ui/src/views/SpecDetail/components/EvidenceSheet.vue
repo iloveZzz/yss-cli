@@ -5,11 +5,11 @@ import { ArrowLeft, Check, Copy, RefreshCw } from '@lucide/vue'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Button } from '@/components/ui/button'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
-import { readOriginal, type Evidence } from '@/services/spec-reader'
+import { readOriginal, type Evidence, type Clause } from '@/services/spec-reader'
 import { errorMessage } from '@/services/workbench'
 import { artFor, groupOf, titleOf } from '../schemas/playbook'
 
-const props = defineProps<{ item: Evidence; options?: Evidence[]; specId: string; team: boolean }>()
+const props = defineProps<{ item: Evidence; options?: Evidence[]; currentClause?: Clause; currentVersion?: string; specId: string; team: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const { copy, copied } = useClipboard({ legacy: true })
 const compare = ref(props.options?.[0]?.id ?? '')
@@ -71,6 +71,7 @@ watch([() => props.item, retry], async ([item], _, cleanup) => {
               <template v-if="row.at"><dt>时间</dt><dd>{{ row.at }}</dd></template>
               <template v-if="row.environment"><dt>环境</dt><dd>{{ row.environment }}</dd></template>
               <template v-if="row.target"><dt>目标</dt><dd>{{ row.target }}</dd></template>
+              <template v-if="row.scenario"><dt>场景</dt><dd>{{ row.scenario }}</dd></template>
               <template v-if="row.action"><dt>操作</dt><dd>{{ row.action }}</dd></template>
               <dt>原记录</dt><dd>{{ row.observation }}</dd>
               <template v-if="row.limits"><dt>限制</dt><dd>{{ row.limits }}</dd></template>
@@ -81,9 +82,15 @@ watch([() => props.item, retry], async ([item], _, cleanup) => {
         <LoadingIndicator :active="loading" label="正在读取原件" />
         <div v-if="error" class="mt-4" role="alert">{{ error }} <Button variant="outline" @click="retry++"><RefreshCw />重试</Button></div>
         <template v-if="original">
-          <h3>原件内容</h3>
+          <h3>{{ currentClause ? '原记录与当前条款' : '原件内容' }}</h3>
           <p v-if="original.version" class="mb-2 text-xs text-muted-foreground">原版 · {{ original.version }}</p>
-          <pre>{{ original.text }}</pre>
+          <div :class="{ comparison: currentClause }">
+            <pre>{{ original.text }}</pre>
+            <div v-if="currentClause">
+              <b>{{ currentClause.id }} · 当前稿 {{ currentVersion?.slice(0,10) }}</b>
+              <pre>{{ currentClause.summary }}</pre>
+            </div>
+          </div>
         </template>
         <Button v-if="!options" variant="outline" class="mt-4" @click="copy(item.source)">
           <Check v-if="copied" /><Copy v-else />{{ copied ? '已复制' : '复制出处' }}

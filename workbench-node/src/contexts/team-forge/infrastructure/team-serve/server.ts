@@ -7,14 +7,16 @@ import { DatabaseSync } from 'node:sqlite'
 import express, { type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod'
 import { dataDirectory, readLocal } from '../../../../kernel/app-paths.js'
-import type { SpecReader } from '../../../../protocol/spec-reader.js'
+import { matchesReaderText, type SpecReader } from '../../../../protocol/spec-reader.js'
 import { errorBody, sameSecret, sha256, WorkbenchError } from '../../../../protocol.js'
 import {
   configuration, conflict, digest, fingerprint, id, inaccessible, jobCheck, locator,
   parseAction, retiredTeamWorkflow, sourceKey, type Account, type Configuration, type Grant, type Role,
 } from '../../domain/team-protocol.js'
 import { LegacyEvidence } from './legacy-evidence.js'
-import { teamReader, type TeamSpec } from './team-reader.js'
+import { observationResult, type BoardState, type Access, type BoardSnapshot } from '../../../../protocol/acceptance-board.js'
+import { applyBoard, reconcileRequests, visible, command, type BoardContext } from '../../domain/acceptance-board.js'
+import { archivedReader, teamReader, type TeamSpec } from './team-reader.js'
 
 const FILE_FORMAT = 2
 const parse = <T>(json: unknown): T => JSON.parse(String(json)) as T
@@ -32,6 +34,7 @@ class TeamStore {
     this.transaction(() => {
       db.exec([
         'CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY)',
+        'CREATE TABLE IF NOT EXISTS acceptance_boards (project TEXT PRIMARY KEY REFERENCES projects, payload TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS grants (project TEXT NOT NULL REFERENCES projects, account TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(project,account))',
         'CREATE TABLE IF NOT EXISTS specs (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT NOT NULL REFERENCES projects, payload TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS sources (project TEXT NOT NULL REFERENCES projects, source TEXT NOT NULL, author TEXT, reference TEXT, digest TEXT, spec TEXT NOT NULL REFERENCES specs(id), PRIMARY KEY(project,source))',
@@ -193,12 +196,16 @@ class TeamStore {
         // of every document, historical version and managed artifact.
         const { spec, reader } = this.present(account, entry, true)
         if (keyword && ![
-          reader.title, reader.text, JSON.stringify(spec.source),
+          reader.title, ...(clauses ? [] : [reader.text, JSON.stringify(spec.source)]),
           ...reader.acs.flatMap(row => [row.id, row.title, row.summary]),
           ...reader.frs.flatMap(row => [row.id, row.title, row.summary]),
-          ...reader.evidence.map(row => row.observation),
-        ].some(value => value?.toLocaleLowerCase().includes(keyword))) continue
-        if (clauses) matches.push({ ...reader, text: undefined, evidence: [] })
+          ...(clauses ? [] : reader.evidence.map(row => row.observation)),
+        ].some(value => value && (clauses ? matchesReaderText(value, keyword) : value.toLocaleLowerCase().includes(keyword)))) continue
+        if (clauses) {
+          const { specId, title, projectId, projectName, version, frs, acs } = reader
+          const fields = ({id, title, summary, frRefs}: SpecReader['acs'][number]) => ({id, title, summary, frRefs})
+          matches.push({ specId, title, projectId, projectName, version, frs: frs.map(fields), acs: acs.map(fields), evidence: [], notices: [] })
+        }
         else items.push(spec)
       }
     }
@@ -234,6 +241,117 @@ class TeamStore {
     return { digest: parsedDigest, kind: row.kind, byteLength: Number(row.byte_length), body }
   }
 
+  boardArchive(account:Account,projectId:string,spec:string,version:string) {
+    if(account.delegatedBy) inaccessible()
+    this.require(account,projectId,'origin')
+    const project=this.config.projects.find(p=>p.id===projectId)!
+    const view=archivedReader(project,spec,version)
+    if(!view) inaccessible()
+    return {...view,notices:['已核实历史版本']}
+  }
+
+  board(account:Account, projectId:string, raw?:unknown, device?:string):BoardSnapshot & {task?:string} {
+    if (account.delegatedBy) inaccessible()
+    const grant=this.require(account,projectId)
+    const project=this.config.projects.find(p=>p.id===projectId)!
+    const action=raw===undefined?undefined:command.parse(raw)
+    const accounts=this.config.accounts.filter(a=>!a.delegatedBy)
+    const views=new Map<string,SpecReader>()
+    const ctx:BoardContext={
+      actor:account.id,shared:true,now:new Date().toISOString(),
+      can:(actor,repo,role,clauses)=>{
+        if (!project.repositories.includes(repo)) return false
+        const subject=accounts.find(a=>a.id===actor)
+        const g=subject && this.grant(subject,projectId)
+        return !!g?.roles.includes(role) && (role!=='accept' || !g.acceptance || !!clauses?.every(c=>g.acceptance!.includes(c)))
+      },
+      reader:(spec,version)=>{
+        if (!views.has(spec)) {
+          const view=this.detail(account,spec)
+          if (view.spec.projectId!==projectId) inaccessible()
+          views.set(spec,view.reader)
+        }
+        const view=views.get(spec)!
+        if (!version || version===view.version) return view
+        if (grant.roles.includes('origin')) return archivedReader(project,spec,version)
+        return undefined
+      },
+      verify:(proof,t,viewer)=>{
+        if (!t.scope || proof.version!==t.scope.version || !proof.clauses.length ||
+          !proof.clauses.every(c=>t.scope!.clauses.includes(c))) return false
+        let record
+        try {
+          const recipient=viewer && viewer!==account.id ? accounts.find(a=>a.id===viewer) : undefined
+          const reader=recipient ? this.detail(recipient,t.scope.spec).reader : ctx.reader(t.scope.spec)
+          record=reader?.evidence.find(row=>row.id===proof.id)
+        }
+        catch {return false}
+        return !!record && record.version===proof.version && record.actor===proof.actor && record.kind===proof.kind &&
+          record.observation===proof.observation && record.at===proof.at && record.environment===proof.environment &&
+          record.action===proof.action && record.scenario===proof.scenario && record.environment===proof.combination &&
+          (record.limits??'')===proof.limits && proof.clauses.every(c=>record.clauses.includes(c)) &&
+          record.jobId===proof.job &&
+          proof.result===observationResult(record)
+      },
+    }
+    return this.transaction(()=>{
+      const row=this.db.prepare('SELECT payload FROM acceptance_boards WHERE project=?').get(projectId)
+      const state:BoardState=row?parse(row.payload):{tasks:[],receipts:[]}
+      // New workbench tasks bind their execution and receipts to the creating device.
+      // Legacy records have no binding. Never claim one on replay.
+      const binding=device && digest.safeParse(device).success ? sha256(device) : undefined
+      const origins=new Map(state.receipts.filter(r=>r.device).map(r=>[r.task,r.device]))
+      if (action && ['attempt','receive','verifyExit','ask'].includes(action.action.kind) &&
+          origins.has(action.task) && origins.get(action.task)!==binding) inaccessible()
+      const updated=reconcileRequests(ctx,state)
+      const count=state.receipts.length
+      const task=action && applyBoard(ctx,state,action)
+      if (task && binding && action?.action.kind==='create' && state.receipts.length>count) {
+        state.receipts[count].device=binding
+        origins.set(task,binding)
+      }
+      if (updated || action) this.db.prepare('INSERT OR REPLACE INTO acceptance_boards VALUES (?,?)').run(projectId,JSON.stringify(state))
+      const members=accounts.flatMap(a=>{
+        if (!grant.roles.includes('manage') && a.id!==account.id) return []
+        const g=this.grant(a,projectId)
+        return g?.roles.includes('view')?[{id:a.id,roles:g.roles.filter((r):r is Access=>r!=='origin'&&r!=='admin')}]:[]
+      })
+      const tasks=visible(ctx,state)
+      // Excerpts have already passed the source's reader ACL. Never use them
+      // as full proofs, or reveal steps, correction history or source paths.
+      if (!grant.roles.includes('origin')) {
+        const ids=new Set<string>()
+        const stored=new Map(state.tasks.map(t=>[t.id,t]))
+        for (const t of tasks) {
+          if (!t.scope) continue
+          const scope=t.scope
+          const evidence=ctx.reader(scope.spec)?.evidence ?? []
+          t.excerpts=stored.get(t.id)!.proofs.flatMap(p=>{
+            const row=evidence.find(r=>r.id===p.id && r.version===scope.version)
+            if (!row || p.version!==scope.version || !p.clauses.length ||
+                !p.clauses.every(c=>scope.clauses.includes(c) && row.clauses.includes(c)) ||
+                row.observation!==p.observation || row.environment!==p.combination || row.kind!==p.kind) return []
+            ids.add(p.id)
+            return [{id:p.id,kind:p.kind,combination:p.combination,observation:p.observation}]
+          })
+        }
+        for (const t of tasks) t.links=stored.get(t.id)!.links
+          .filter(l=>ids.has(l.finding) && t.excerpts?.some(p=>p.id===l.product))
+          .map(l=>({...l,changes:[]}))
+      }
+      for (const t of tasks) {
+        if (origins.has(t.id) && origins.get(t.id)!==binding) {
+          t.remoteOrigin=true
+          t.attempts=t.attempts.map(a=>({...a,conversation:'',skills:[],delegation:undefined}))
+        }
+      }
+      return {actor:account.id,identity:projectId,task,tasks,members,channels:[],teams:[],
+        projects:project.repositories.map(id=>({id,name:id})),
+        specs:this.allSpecs(projectId,account).map(s=>({id:s.id,title:s.title,project:projectId,
+          versions:grant.roles.includes('origin')?project.specSources.find(v=>v.id===s.id)?.versions.map(r=>r.version):undefined}))}
+    })
+  }
+
   grantAccess(account: Account, raw: unknown) {
     if ((raw as { kind?: unknown } | null)?.kind !== 'grant') retiredTeamWorkflow()
     const action = parseAction(raw)
@@ -252,6 +370,24 @@ class TeamStore {
       if (grant.accountId === account.id && !grant.roles.includes('admin') &&
         !this.config.accounts.some(row => row.id !== account.id && this.grant(row, projectId)?.roles.includes('admin'))) {
         conflict('请先授权另一位项目管理员。')
+      }
+      const saved=this.db.prepare('SELECT payload FROM acceptance_boards WHERE project=?').get(projectId)
+      if (saved) {
+        const state=parse<BoardState>(saved.payload)
+        for (const task of state.tasks) {
+          for (const d of task.decisions) {
+            if ((d.invalid && !d.reuseAfterExit) || d.receivedAt) continue
+            const responder=d.to===grant.accountId && (!grant.roles.includes(d.review?'accept':'decide') ||
+              d.review && grant.acceptance && !d.review.clauses.every(c=>grant.acceptance!.includes(c)))
+            if (!responder && !(task.creator===grant.accountId && !grant.roles.includes('manage'))) continue
+            delete d.reuseAfterExit
+            d.invalid='授权已变化'
+            task.revision++
+            task.stage='待确认'
+            task.next='重新核实业务请求'
+          }
+        }
+        this.db.prepare('UPDATE acceptance_boards SET payload=? WHERE project=?').run(JSON.stringify(state),projectId)
       }
       this.setGrant(projectId, grant)
       const receipt = { operationId, kind: action.kind, actor: account.id, recordId: randomUUID(), acceptedAt: new Date().toISOString() }
@@ -300,6 +436,9 @@ export async function startTeamServer(directory: string, configFile: string, por
     }, express.json({ limit: '256kb' }))
     const route = (handler: (account: Account, request: Request) => unknown) =>
       (request: Request, response: Response) => response.json(handler(response.locals.account as Account, request))
+    app.get('/v1/team/projects/:project/board/:spec/:version',route((a,r)=>store.boardArchive(a,id.parse(r.params.project),id.parse(r.params.spec),id.parse(r.params.version))))
+    app.get('/v1/team/projects/:project/board',route((a,r)=>store.board(a,id.parse(r.params.project),undefined,r.get('x-yss-board-device'))))
+    app.post('/v1/team/projects/:project/board',route((a,r)=>store.board(a,id.parse(r.params.project),r.body ?? null,r.get('x-yss-board-device'))))
     app.get('/v1/team/projects', route(account => ({
       accountId: account.id,
       ...(account.delegatedBy ? { delegatedBy: account.delegatedBy } : {}),

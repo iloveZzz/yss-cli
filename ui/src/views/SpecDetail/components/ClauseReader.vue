@@ -5,7 +5,9 @@ import { AlignLeft, ArrowLeft, ArrowUpRight, BookOpenCheck, CheckSquare, Chevron
   FileText, GitFork, Link2, ListTree, Quote, TextSearch } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import MarkdownReading from '@/components/MarkdownReading.vue'
-import type { Clause, Reader } from '@/services/spec-reader'
+import { matchesReaderText } from '@yss/protocol/spec-reader'
+import ClauseSummary from './ClauseSummary.vue'
+import type { Clause, Reader, SourceMention } from '@/services/spec-reader'
 import { acceptanceFields, fields, label, topic, sourceLinks, transitions } from '../schemas/clauses'
 import { groupOf, type Question } from '../schemas/playbook'
 import ClauseTransitions from './ClauseTransitions.vue'
@@ -16,12 +18,17 @@ import spec from './art/spec.svg?inline'
 import note from './art/note.svg?inline'
 
 const props = defineProps<{ doc: Reader; focus: string; active: boolean; local: boolean }>()
-const emit = defineEmits<{ resource: [path: string, fragment: string]; source: [id: string, line?: number]; verify: [id: string, question: Question]; select: [id: string] }>()
+const emit = defineEmits<{ resource: [path: string, fragment: string]; source: [id: string, line?: number]; locate: [row: SourceMention]; verify: [id: string, question?: Question]; select: [id: string] }>()
 type Kind = 'frs' | 'acs'
 const kind = ref<Kind>(props.doc.frs.length || !props.doc.acs.length ? 'frs' : 'acs')
 const queries = ref({ frs: '', acs: '' })
 const selected = ref({ frs: '', acs: '' })
 const panel = ref<HTMLElement>()
+function showSummary() {
+  const target = detail.value?.querySelector<HTMLElement>('.clause-summary')
+  target?.scrollIntoView({ block: 'nearest' })
+  target?.focus({ preventScroll: true })
+}
 const list = ref<HTMLElement>()
 const detail = ref<HTMLElement>()
 const { width } = useElementSize(panel)
@@ -32,12 +39,12 @@ const fr = computed(() => kind.value === 'frs')
 const all = computed(() => [...props.doc.frs, ...props.doc.acs])
 const keyword = computed(() => queries.value[kind.value].trim().toLowerCase())
 const issues = computed(() => (props.doc.issues ?? []).filter(row => row.dimension === (fr.value ? 'fr' : 'ac') &&
-  (!keyword.value || [row.message, row.excerpt].join(' ').toLowerCase().includes(keyword.value))))
+  (!keyword.value || matchesReaderText([row.message, row.excerpt].join(' '), keyword.value))))
 const duplicates = computed(() => issues.value.filter(row => row.kind === 'duplicateAc' || row.kind === 'duplicateFr').length)
 const matches = computed(() => {
   const extra = new Set(issues.value.map(row => row.clauseId))
   return props.doc[kind.value].filter(c => !keyword.value || extra.has(c.id) ||
-    [c.id, c.title, c.summary].join(' ').toLowerCase().includes(keyword.value))
+    matchesReaderText([c.id, c.title, c.summary].join(' '), keyword.value))
 })
 const selectedId = computed(() => selected.value[kind.value])
 const current = computed(() => selectedId.value
@@ -89,7 +96,9 @@ function select(row: Clause, read = true) {
   nextTick(() => {
     if (detail.value) detail.value.scrollTop = 0
     if (narrow.value && read) detail.value?.focus({ preventScroll:true })
-    else findRow()?.scrollIntoView({ block: 'nearest' })
+    else requestAnimationFrame(() => {
+      if (props.active) findRow()?.scrollIntoView({ block: 'nearest' })
+    })
   })
 }
 function pick(row: Clause) {
@@ -212,6 +221,7 @@ watch(() => props.doc, (next, previous) => {
           </div>
           <div class="reader-actions">
             <Button v-if="doc.text" variant="outline" size="sm" @click="emit('source',current.id)"><Crosshair />定位正文</Button>
+            <Button variant="outline" size="sm" @click="showSummary"><TextSearch />相关查证</Button>
             <Button size="sm" data-reader-verify @click="emit('verify',current.id,'tests')"><BookOpenCheck />查实测</Button>
           </div>
         </header>
@@ -290,6 +300,8 @@ watch(() => props.doc, (next, previous) => {
             </button>
           </section>
         </div>
+        <ClauseSummary :doc="doc" :clause="current.id" :team="!local" :active="active"
+          @locate="emit('locate',$event)" @all="emit('verify',current.id)" />
       </article>
       <div v-else-if="!narrow" class="reader-empty" role="status">
         <TextSearch />{{ unavailable || (issues.length ? '可按左侧行号核对原文，未将原章节编号计作独立条款。' : '更换关键词，或清空查找后浏览全部条款。') }}

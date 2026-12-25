@@ -3,10 +3,10 @@ import { posix } from 'node:path'
 import { z } from 'zod'
 import { missing } from '../../../kernel/app-paths.js'
 import { identifier, WorkbenchError } from '../../../protocol.js'
-import { checkWikiPath, openWikiFiles, wikiPathKey } from './wiki-files.js'
+import { checkWikiPath, committedRemovals, openWikiFiles, wikiPathKey } from './wiki-files.js'
 import type { ModelRow } from '../../../store.js'
 import { readRepoLedger, type RepoLedgerSnapshot } from '../infrastructure/spec-ledger.js'
-import { reconcileRegistrations, registrationKey } from '../infrastructure/spec-registrations.js'
+import { assertRegistrationSettled, reconcileRegistrations, registrationKey, type RegistrationUpdate } from '../infrastructure/spec-registrations.js'
 import { registrationTitle, withdrawnSpec, specMetadata, type Workbench } from '../infrastructure/workbench.js'
 
 type ProjectFiles = Awaited<ReturnType<typeof openWikiFiles>>
@@ -146,7 +146,6 @@ function isAutoRegistrableSpecPath(sourcePath: string, text: string): boolean {
 }
 
 type Candidate = { sourcePath: string, text: string }
-type Update = { before: ModelRow, sourcePath: string, title: string }
 
 // Resolve entire connected components before inserting any new path. Only the sole
 // registered ancestor of a simple, unambiguous chain can own its missing path.
@@ -188,7 +187,7 @@ function resolveMoves(
     const targets = paths.filter(key => !outgoing.has(key))
     const destination = targets[0]
     const owner = owners[0]
-    if (owners.length === 1 && owner.active !== true) {
+    if (owners.length === 1 && owner.active !== true && owner.sourceRemoved !== true) {
       for (const key of paths) hold.add(key)
       continue
     }
@@ -239,7 +238,7 @@ export async function syncConventionalProjectSpecs(
 ) {
   const project = workbench.store.find('projects', projectId)
   const warnings: string[] = []
-  const empty = { registeredCount: 0, specIds: [] as string[], warnings }
+  const empty = { registeredCount: 0, specIds: [] as string[], activityChanges: 0, warnings }
   if (!project || project.active !== true || (project.disposition ?? 'registered') !== 'registered') return empty
   const root = String(project.rootPath)
   const files = await openWikiFiles(root, workbench.store.directory, signal)
@@ -252,10 +251,20 @@ export async function syncConventionalProjectSpecs(
   })
   // Already registered paths are checked separately, including non-conventional paths.
   const excludedPath = (path: string) => workbench.store.hasExtension('specAutoExclusion', registrationKey(projectId, path))
-  const known = new Set(workbench.store.rows('specs').filter(row => row.projectId === projectId)
-    .map(row => wikiPathKey(String(row.sourcePath))))
+  const initial = workbench.store.rows('specs').filter(row => row.projectId === projectId)
+  const known = new Set(initial.map(row => wikiPathKey(String(row.sourcePath))))
   const result = await scanDirectory(files, dirs, signal, path => known.has(wikiPathKey(path)) || excludedPath(path), options.directories)
   warnings.push(...result.warnings)
+  const missingPaths: string[] = []
+  if (!options.discoveryOnly && !warnings.length) {
+    options.check?.()
+    for (const row of initial) {
+      if (!row.active || (options.specId && row.id !== options.specId)) continue
+      const path = String(row.sourcePath)
+      try { files.locate(path) } catch (cause) { if (missing(cause)) missingPaths.push(path) }
+    }
+  }
+  const removed = await committedRemovals(root, missingPaths, signal)
   signal.throwIfAborted()
   files.assertRoot()
   options.check?.()
@@ -269,18 +278,39 @@ export async function syncConventionalProjectSpecs(
   options.ledgers?.set(root, ledger)
   const { moves, hold } = resolveMoves(files, ledger, records, warnings, excludedPath, options.specId)
   const occupied = new Set(records.map(row => wikiPathKey(String(row.sourcePath))))
-  const updates: Update[] = []
+  const updates: RegistrationUpdate[] = []
   const entries: Candidate[] = []
+  function changeActivity(before: ModelRow, sourcePath: string, title: string, sourceRemoved: boolean) {
+    try {
+      workbench.assertProjectIdle(root)
+      assertRegistrationSettled(workbench.store, String(before.id))
+      updates.push({ before, sourcePath, title, sourceRemoved })
+    } catch (cause) {
+      if (!(cause instanceof WorkbenchError && cause.code === 'LOCKED')) throw cause
+      if (warnings.length < 30) warnings.push(sourcePath + ' · ' + cause.message)
+    }
+  }
   for (const before of options.discoveryOnly ? [] : records) {
-    if (before.active !== true || (options.specId && before.id !== options.specId)) continue
+    const restoring = before.active === false && before.sourceRemoved === true
+    if ((!before.active && !restoring) || (options.specId && before.id !== options.specId)) continue
     const sourcePath = moves.get(String(before.id)) ?? String(before.sourcePath)
     if (hold.has(wikiPathKey(sourcePath)) && !moves.has(String(before.id))) continue
     try {
       const text = decoder.decode(files.read(sourcePath, maxFile).bytes)
       specMetadata(text)
       const title = registrationTitle(before, text)
-      if (title !== before.title || sourcePath !== before.sourcePath) updates.push({ before, sourcePath, title })
-    } catch {
+      if (restoring) {
+        if (!withdrawnSpec(text) && text.trim() && isMainSpec(files, sourcePath, text) && !excludedPath(sourcePath))
+          changeActivity(before, sourcePath, title, false)
+      } else if (title !== before.title || sourcePath !== before.sourcePath) updates.push({ before, sourcePath, title })
+    } catch (cause) {
+      if (missing(cause) && sourcePath === before.sourcePath) {
+        if (restoring) continue
+        if (removed.has(sourcePath) && !ledger.anomalies.length && !ledger.tamperedIds.size) {
+          changeActivity(before, sourcePath, String(before.title), true)
+          continue
+        }
+      }
       if (warnings.length < 30) warnings.push(sourcePath + ' · 主文件或元数据无法核对')
     }
   }
@@ -296,5 +326,6 @@ export async function syncConventionalProjectSpecs(
   }
   files.assertRoot()
   options.check?.()
-  return { ...reconcileRegistrations(workbench.store, projectId, root, updates, entries), warnings }
+  const activityChanges = updates.filter(row => row.sourceRemoved !== undefined).length
+  return { ...reconcileRegistrations(workbench.store, projectId, root, updates, entries), activityChanges, warnings }
 }

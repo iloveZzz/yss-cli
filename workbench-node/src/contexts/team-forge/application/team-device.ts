@@ -31,8 +31,11 @@ function connection(directory: string): Connection | undefined {
   return { origin: url.origin, token: input.token, identity: sha256(url.origin + '\n' + input.token) }
 }
 
-async function online<T>(client: Connection, path: string, body?: unknown): Promise<T> {
-  const headers = { Authorization: 'Bearer ' + client.token, 'Content-Type': 'application/json' }
+async function online<T>(client: Connection, path: string, body?: unknown, directory?: string): Promise<T> {
+  // Derive a stable, project-specific binding without sending the local data directory or its identity.
+  const device = /^\/projects\/([^/]+)\/board$/.exec(path)
+  const headers: Record<string,string> = { Authorization: 'Bearer ' + client.token, 'Content-Type': 'application/json' }
+  if (device && directory) headers['X-YSS-Board-Device'] = sha256(JSON.stringify([directory,client.identity,device[1]]))
   try {
     const response = await fetch(client.origin + '/v1/team' + path, {
       headers, method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body),
@@ -97,7 +100,7 @@ export class TeamDevice {
     const client = this.client()
     const access = await this.projects()
     this.check(client)
-    const value = await online<T>(client, path, body)
+    const value = await online<T>(client, path, body, this.directory)
     this.check(client)
     return { value, readAt: new Date().toISOString(), freshness: 'online' as const,
       accountId: access.value.accountId, delegatedBy: access.value.delegatedBy ?? null }
@@ -153,6 +156,16 @@ export class TeamDevice {
 
   jobAccess(projectId: string, specId: string, proof: string) {
     return this.view<{ window: DeliveryWindow, origin: boolean }>('/job-access', { projectId, specId, proof })
+  }
+
+  async boardArchive(project:string,spec:string,version:string) {
+    return (await this.view<SpecReader>('/projects/'+encodeURIComponent(id.parse(project))+'/board/'+
+      encodeURIComponent(id.parse(spec))+'/'+encodeURIComponent(id.parse(version)))).value
+  }
+
+  async board(project:string, body?:unknown) {
+    return (await this.view<import('../../../protocol/acceptance-board.js').BoardSnapshot & { task?:string }>(
+      '/projects/'+encodeURIComponent(id.parse(project))+'/board',body)).value
   }
 
   async grantAccess(raw: unknown) {

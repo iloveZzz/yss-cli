@@ -19,6 +19,7 @@ import type { Workbench } from '../../../spec-governance/index.js'
 import { fenceReferenceBlock } from '../../domain/bot-memory-security.js'
 import { assertValidDelegationGuardrails } from '../../domain/delegation-state-machine.js'
 import type { BotDirectoryRepository } from '../../infrastructure/bot-cognition-repositories.js'
+import { parseBotAssistantOptions } from '../admin/admin-types-and-options.js'
 import type { LocalBotsAdmin } from '../admin/local-bots-admin.js'
 
 export {
@@ -382,28 +383,69 @@ export class DelegationLedger {
   }
 
   // A channel call is bound to the sender and delivery scopes of one real user message.
-  channelMember(caller: Pick<DelegationCallerContext, 'conversationId' | 'jobId' | 'channelId' | 'assistantId'>, target: string) {
-    const { conversationId, jobId, channelId, assistantId } = caller
+  channelMember(caller: Pick<DelegationCallerContext, 'conversationId' | 'jobId' | 'channelId' | 'assistantId' | 'parentDelegationId'>, target: string) {
+    const { channelId, assistantId, parentDelegationId } = caller
+    let { conversationId, jobId } = caller
+    const origin = asObj(this.state.jobLedger.findJob(jobId)?.bot)
+    const deny = (): never => { throw new WorkbenchError('FORBIDDEN', '仅可在原频道本轮点名的同工程成员之间同步只读转派。', 403) }
+    if (origin.assistantId !== assistantId || origin.conversationId !== conversationId) deny()
+    // Validate every live parent against its own job, never the isolated Bot's global directory.
+    let parentId = parentDelegationId
+    let sender = assistantId
+    let project: string | null = null
+    const ancestors: string[] = []
+    while (parentId) {
+      const parent = this.requireTask(parentId)
+      const source = asObj(this.state.jobLedger.findJob(jobId)?.bot)
+      if (ancestors.length >= this.getGuardrails().maxDepth - 1 || parent.status !== 'running' ||
+          parent.parentChannelId !== channelId || parent.calleeAssistantId !== sender ||
+          parent.calleeConversationId !== conversationId || parent.lastCalleeJobId !== jobId ||
+          asObj(source.delegation).delegationId !== parent.id || parent.executionMode !== 'sync_wait' ||
+          parent.matterInvitationId || parent.matterId || parent.homeDelegation || parent.worktreeId ||
+          parent.effectivePermission !== 'readOnly' || !parent.targetProjectId ||
+          (project && project !== parent.targetProjectId) || !(Date.parse(parent.deadlineAt) > Date.now())) deny()
+      project = parent.targetProjectId
+      ancestors.push(sender)
+      sender = parent.callerAssistantId
+      conversationId = parent.parentConversationId
+      jobId = parent.parentJobId
+      parentId = parent.parentDelegationId
+      if (this.state.jobLedger.findJob(jobId)?.status !== 'running' ||
+          this.state.ports?.isConversationInvalidated(conversationId)) deny()
+    }
     const bot = asObj(this.state.jobLedger.findJob(jobId)?.bot)
     const call = asObj(bot.channelCall)
     const scopes = asObj(call.scopes)
     const from = this.state.ports?.channelMember(conversationId, assistantId)
     const to = this.state.ports?.channelMember(conversationId, target)
-    if (!channelId || channelId !== call.channelId || bot.assistantId !== assistantId || bot.conversationId !== conversationId ||
+    if (!channelId || channelId !== call.channelId || bot.assistantId !== sender || bot.conversationId !== conversationId ||
         !from?.deliveryTag || from.blocked || !from.tools.delegate || scopes[assistantId] !== from.deliveryTag ||
         !to?.deliveryTag || to.blocked || !to.tools.receive || scopes[target] !== to.deliveryTag)
       throw new WorkbenchError('FORBIDDEN', '成员、服务、工程或调用权限已变化，请回到频道重新发送。', 403)
-    const candidateConsent = !call.readOnly && to.tools.canRequestWrite && to.permission === 'requestEdit' &&
+    if (parentDelegationId) {
+      const participants = Array.isArray(bot.recipientIds) ? bot.recipientIds : []
+      if (!participants.includes(target) || ancestors.includes(target) ||
+          target === sender || to.projectId !== project || to.permission !== 'readOnly') deny()
+      for (const id of [sender, ...ancestors]) {
+        const member = this.state.ports?.channelMember(conversationId, id)
+        const limits = parseBotAssistantOptions(this.state.directoryRepo.find(BOT_OPTIONS_KIND, id)).delegation
+        if (!participants.includes(id) || !member?.deliveryTag || scopes[id] !== member.deliveryTag ||
+            member.blocked || !member.tools.delegate || !limits.canDelegate ||
+            (id !== sender && (!member.tools.receive || member.projectId !== project || member.permission !== 'readOnly')) ||
+            (limits.allowedTargetMode === 'selected' && !limits.allowedTargetIds.includes(target))) deny()
+      }
+    }
+    const candidateConsent = !parentDelegationId && !call.readOnly && to.tools.canRequestWrite && to.permission === 'requestEdit' &&
       Array.isArray(bot.approvedChannelWrites) && bot.approvedChannelWrites.includes(target)
-    return { ...to, candidateConsent, tools: { ...to.tools, canRequestWrite: !call.readOnly && to.tools.canRequestWrite },
-      permission: call.readOnly || !to.tools.canRequestWrite ? 'readOnly' as const : to.permission,
+    return { ...to, candidateConsent, tools: { ...to.tools, canRequestWrite: !parentDelegationId && !call.readOnly && to.tools.canRequestWrite },
+      permission: parentDelegationId || call.readOnly || !to.tools.canRequestWrite ? 'readOnly' as const : to.permission,
       sandboxRequired: call.sandbox === 'required' }
   }
 
   verifyChannelTask(task: DelegationTaskRecord) {
     if (!task.parentChannelId || task.matterId) return
     const target = this.channelMember({ conversationId: task.parentConversationId, jobId: task.parentJobId,
-      assistantId: task.callerAssistantId, channelId: task.parentChannelId }, task.calleeAssistantId)
+      assistantId: task.callerAssistantId, channelId: task.parentChannelId, parentDelegationId: task.parentDelegationId }, task.calleeAssistantId)
     if (target.projectId !== task.targetProjectId)
       throw new WorkbenchError('FORBIDDEN', '目标成员负责的工程已变化。', 403)
     // Follow-ups belong to the message that requested the correction. A replay of

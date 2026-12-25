@@ -184,14 +184,14 @@ export async function connectForge(repo: Repository, signal: AbortSignal) {
     } catch { throw malformed() }
   }
 
-  async function identity() {
+  async function viewer() {
     const account = record((await get('user')).data)
     if (!Number.isSafeInteger(account.id) || Number(account.id) <= 0)
       throw problem('authentication', '无法核对当前平台登录身份。')
-    return sha256([platform, repo.origin, account.id, api].join('\0'))
+    return { id: Number(account.id), identity: sha256([platform, repo.origin, account.id, api].join('\0')) }
   }
 
-  return { get, getText, post, identity }
+  return { get, getText, post, viewer, identity: async () => (await viewer()).identity }
 }
 
 export type Forge = Awaited<ReturnType<typeof connectForge>>

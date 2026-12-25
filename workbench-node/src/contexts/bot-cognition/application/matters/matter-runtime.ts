@@ -131,9 +131,9 @@ export class ChannelMatterRuntime extends MatterAudience {
   }
 
   readonly policy: DelegationMatterPolicy = {
-    canDelegate: caller => !caller.matterId && (!caller.channelId || this.context(caller.conversationId).channelId === caller.channelId),
+    canDelegate: caller => !caller.matterId && (!caller.channelId || this.context(caller.parentDelegationId ? caller.rootConversationId : caller.conversationId).channelId === caller.channelId),
     canTarget: (caller, target) => !caller.matterId && (!caller.channelId ||
-      this.context(caller.conversationId).memberIds.includes(target)),
+      this.context(caller.parentDelegationId ? caller.rootConversationId : caller.conversationId).memberIds.includes(target)),
     authorize: (task, phase) => {
       if (!task.matterId) return {}
       if (phase !== 'read') forbidden('旧频道事项已停止执行。')

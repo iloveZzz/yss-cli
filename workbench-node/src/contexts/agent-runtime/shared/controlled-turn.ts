@@ -1,29 +1,7 @@
 import { WorkbenchError } from '../../../protocol.js'
-import type { AgentExecutionPort, AgentProbeResult, AgentSandboxMode, AgentTurnRequest, ChannelCollaborationCapabilities } from '../types.js'
-import { startEditServer } from './edit-server.js'
+import type { AgentExecutionPort, AgentTurnRequest, ChannelCollaborationCapabilities } from '../types.js'
 
 const denied = (reason: string): never => { throw new WorkbenchError('FORBIDDEN', reason, 403) }
-
-/** An isolated ACP model must actually enumerate the authenticated loopback MCP.
- * This disposable server has no files, cannot be armed, and never receives a prompt. */
-export async function probeMcp(host: 'opencode', open: (descriptor: Record<string, unknown>) => Promise<void>) {
-  const server = await startEditServer({
-    root: '', host, readOnly: true, allowFileTools: false,
-    onFileWritten: () => denied('检测会话不能写入文件。'),
-  })
-  try {
-    await open(server.descriptor())
-    return server.toolsListed === true
-  } finally { await server.close() }
-}
-
-export function isolatedReady(host: 'opencode' | 'mcode', probe?: AgentProbeResult | null,
-  options?: { readonly sandboxMode?: AgentSandboxMode }) {
-  const status = probe?.status
-  return !!(status?.host === host && status.available && status.version && status.executable &&
-    status.model?.provider && status.model.id && !status.legacyReadOnly && !status.issue &&
-    status.controlledToolsReady && probe?.runtimeIdentity && (options?.sandboxMode !== 'required' || status.sandboxReady))
-}
 
 export function checkCollaboration(req: AgentTurnRequest, caps?: ChannelCollaborationCapabilities) {
   const scope = req.collaboration
@@ -77,31 +55,4 @@ export async function checkAutomatedMatter(port: AgentExecutionPort, req: AgentT
   }
   req.signal?.throwIfAborted()
   req.verifyRecipient?.()
-}
-
-/** Only a delivery-owned, single-root edit server can drive automatic execution.
- * It never receives personal workspaces, host extensions, or conversation state. */
-export function checkAutomation(req: AgentTurnRequest) {
-  const automated = req.purpose === 'delivery' || req.purpose === 'mandate'
-  const server = req.editServer
-  if (!automated && !req.delivery) return false
-  if (!automated || !req.delivery || req.collaboration || !req.hasProjectCheckout || !req.model ||
-      req.extensionPolicy !== 'none' || req.sandboxMode === 'required' || req.sessionId || req.sessionFile ||
-      req.sessionRef || req.sessionsDir || req.workingDir || req.images?.length || req.explorationDeadline != null || !server?.allowFileTools ||
-      server.controlledHost !== req.purpose || server.readOnly !== req.readOnly ||
-      server.workspaceFileTools || server.homeWorkspaceTools || server.channelHomeTools || server.delegationTools || server.subagentTools || server.setupTools ||
-      server.wordDocumentTools || server.cuaTools || server.ocrTools || server.gitTools ||
-      (server.verifierTools && (req.purpose !== 'mandate' || req.readOnly))) {
-    denied('本次交付的候选目录、独立会话或工具授权不符。')
-  }
-  return true
-}
-
-export function controlledHint(prefix: string, mode: import('../types.js').AgentToolHintMode) {
-  const names = ['list_files','read']
-  if (mode === 'mandate_subturn' || mode === 'mandate_implement' || mode === 'delivery_writable') names.push('edit','write')
-  if (mode === 'mandate_subturn') names.push('run_verifier','ask_bot_question')
-  if (mode === 'delivery_search_readonly') names.push('search_memory_and_history','read_project_wiki','read_skill')
-  return '仅使用本轮已列出的受控工具 ' + names.map(name => prefix + name).join('、') +
-    '。路径使用目标内相对路径，遵守本轮允许范围。禁止调用原生命令、设备工具或原生子代理。'
 }

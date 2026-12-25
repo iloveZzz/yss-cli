@@ -1,0 +1,458 @@
+<script setup lang="ts">
+import { ref, computed, watch, nextTick } from 'vue'
+import { Textarea } from '@/components/ui/textarea'
+import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import {
+  ArrowRight,
+  ChevronRight,
+  CircleCheck,
+  TriangleAlert,
+  ShieldCheck,
+  ArrowLeft,
+  FolderGit2,
+  FlaskConical,
+  History,
+  Search,
+  Archive,
+  Check,
+} from '@lucide/vue'
+import BotRoute from './BotRoute.vue'
+import { presets, simpleTask, sharedTask } from './team'
+import { active, digest, fr, type Task, status } from './model'
+import type { Pilot } from './pilot'
+import Choice from './Choice.vue'
+import ClauseScope from './ClauseScope.vue'
+import { inspectScope, sameIds, prior } from './intakeScope'
+import { templates, unsafeIntent, type IntakeForm } from './compose'
+const props = defineProps<{ p: Pilot; tasks: Task[]; nextId: number; selected: string[] }>()
+const form = defineModel<IntakeForm>({ required: true })
+const emit = defineEmits<{ open: [id: number]; create: [task: Task]; mine: []; close: [] }>()
+const text = computed(() => form.value.goal.trim())
+const output = computed(() => form.value.output.trim())
+const selected = computed(() => props.selected.length > 0)
+const body = ref<HTMLElement>()
+const review = ref(false)
+const confirmed = ref(false)
+const sent = ref(false)
+function stage(next: boolean) {
+  review.value = next
+  nextTick(() => {
+    body.value?.scrollTo(0, 0)
+    body.value?.focus({ preventScroll: true })
+  })
+}
+function preset(s: string) {
+  form.value.goal = s
+  form.value.output = ''
+  form.value.project = ''
+  form.value.primary = ''
+}
+const scope = computed(() => {
+  const message = [text.value, output.value].join(' ')
+  if (!selected.value && /(?:AC|FR)-/i.test(output.value)) {
+    const target = inspectScope(text.value, [])
+    const resultScope = inspectScope(output.value, [])
+    if (resultScope.tokens.some((id) => !target.tokens.includes(id))) {
+      return { ...target, error: '预期成果含目标以外的编号。请先在交付目标中明确范围。' }
+    }
+  }
+  const attach = selected.value && !/AC-/i.test(message)
+  return inspectScope(attach ? '核对 ' + props.selected.join('、') + ' ' + message : message, props.selected)
+})
+const queryOnly = computed(() => /^(查询|仅查询|只查询|问进度|现在|查看|请问|有哪些)|[?？]$/.test(text.value))
+const kind = computed(() => {
+  if (!selected.value && queryOnly.value && !scope.value.tokens.length) return 'query'
+  if (scope.value.error) return 'ambiguous'
+  if (scope.value.historical && !confirmed.value) return 'version'
+  if (scope.value.tokens.length) return 'clauses'
+  if (/继续.*(?:取消后.*补建|#50\b)|^#50$/.test(text.value)) return 'existing'
+  if (/重复补建/i.test(text.value)) return 'needsId'
+  return 'ops'
+})
+const ids = computed(() => scope.value.ids)
+const spec = computed(() => kind.value === 'clauses')
+const options = computed(() => (scope.value.common.length ? scope.value.common : scope.value.frs))
+const sampleVerify = computed(() => !selected.value && text.value === presets[1] && !scope.value.historical)
+const suggested = computed(
+  () =>
+    scope.value.explicit ||
+    (sampleVerify.value ? 'FR-MUI-09' : scope.value.common.length === 1 ? scope.value.common[0] : ''),
+)
+const primary = computed(
+  () => suggested.value || (options.value.includes(form.value.primary) ? form.value.primary : ''),
+)
+const counts = (f: string) =>
+  (scope.value.historical ? prior.clauses : active).filter(
+    (a) => ids.value.includes(a.id) && a.fr.includes(f),
+  ).length
+const frOptions = computed(() =>
+  Object.fromEntries(
+    options.value.map((f) => [f, f + ' · ' + fr[f] + '（' + counts(f) + '/' + ids.value.length + '）']),
+  ),
+)
+watch(
+  [text, output],
+  () => {
+    confirmed.value = false
+  },
+  { flush: 'sync' },
+)
+watch(
+  () => [...ids.value].sort().join() + scope.value.historical,
+  () => {
+    form.value.primary = ''
+  },
+)
+const maintenance = computed(() => text.value === presets[0])
+const goal = computed(() =>
+  maintenance.value
+    ? '汇总四个 SCRM 仓库的未提交改动'
+    : text.value === presets[1]
+      ? '复验重复补建拦截'
+      : text.value,
+)
+const project = computed({
+  get: () =>
+    maintenance.value
+      ? 'SCRM · 四仓'
+      : form.value.project || (spec.value ? 'scrm-frontend-mobile' : 'scrm-frontend'),
+  set: (value: string) => {
+    form.value.project = value
+  },
+})
+const purpose = computed(() =>
+  !spec.value ? '工程维护' : selected.value ? templates[form.value.purpose].label : '只读复验',
+)
+const result = computed(
+  () =>
+    output.value ||
+    (selected.value
+      ? ''
+      : spec.value
+        ? templates.verify.output
+        : maintenance.value
+          ? '汇总四个仓库的工作区状态和未提交改动清单。'
+          : '返回核对结论、依据及需要跟进的问题。'),
+)
+const bot = computed(() => (spec.value ? '测试 Bot' : props.p.defaultOps))
+const version = computed(() =>
+  !spec.value ? '' : scope.value.historical ? '旧版 ' + prior.revision : '本版 ' + digest,
+)
+const issue = computed(() => {
+  if (!text.value) return '请填写交付目标。'
+  if (kind.value === 'existing' && !props.tasks.some((t) => t.id === 50)) return '原任务不可见，请核实来源。'
+  if (kind.value === 'query' || kind.value === 'existing') return ''
+  if (kind.value === 'needsId') return '请补充要复验的条款编号，或选择「单项复验」核对示例。'
+  if (kind.value === 'ambiguous') return scope.value.error
+  if (kind.value === 'version') return '请先核实旧版条款并确认版本。'
+  if (unsafeIntent(text.value + '。' + output.value))
+    return '本次仅支持只读工作。请移除实施、写入、提交或发布指令。'
+  if (queryOnly.value) return '这段内容是询问。请改为明确的交付目标，或仅复制草稿。'
+  if (selected.value && /^(?:AC|FR)-[A-Za-z0-9、,，\s-]+$/.test(text.value))
+    return '仅有编号，请补充交付目标。'
+  if (selected.value && !result.value) return '请填写预期成果。'
+  if (spec.value && !primary.value) return '请选择主需求，确定任务在层级中的位置。'
+  return ''
+})
+const previous = computed(() => {
+  if (issue.value || kind.value === 'query') return
+  if (kind.value === 'existing') return props.tasks.find((t) => t.id === 50)
+  return props.tasks.find(
+    (t) =>
+      t.work &&
+      t.bot?.project === project.value &&
+      t.work.prompt === text.value &&
+      !!t.local === !props.p.shared &&
+      t.primary === (spec.value ? primary.value : '') &&
+      !!t.bot.archivedIds === scope.value.historical &&
+      sameIds(t.bot.archivedIds ?? t.ids, ids.value) &&
+      (!t.work.order ||
+        (t.work.order.output === result.value &&
+          t.work.order.purpose === purpose.value &&
+          t.work.order.version === version.value)),
+  )
+})
+const related = computed(() =>
+  !spec.value || previous.value
+    ? []
+    : props.tasks.filter(
+        (t) =>
+          t.bot &&
+          !t.parent &&
+          (props.p.shared ? sharedTask(t) : t.local) &&
+          !!t.bot.archivedIds === scope.value.historical &&
+          (ids.value.length
+            ? (t.bot.archivedIds ?? t.ids).some((id) => ids.value.includes(id))
+            : t.primary === primary.value),
+      ),
+)
+const locked = computed(
+  () => !!issue.value || sent.value || (!props.p.online && !previous.value && kind.value !== 'query'),
+)
+function proceed() {
+  if (locked.value || props.p.member !== 'engineer') return
+  if (kind.value === 'query') {
+    emit('mine')
+    return
+  }
+  if (previous.value) {
+    emit('open', previous.value.id)
+    return
+  }
+  if (!review.value) {
+    stage(true)
+    return
+  }
+  sent.value = true
+  const title =
+    selected.value && goal.value === templates[form.value.purpose].goal
+      ? purpose.value +
+        ' · ' +
+        ids.value.slice(0, 2).join('、') +
+        (ids.value.length > 2 ? ' 等 ' + ids.value.length + ' 条' : '')
+      : goal.value
+  const t = simpleTask(
+    props.nextId,
+    title.length > 58 ? title.slice(0, 55) + '…' : title,
+    project.value,
+    bot.value,
+    scope.value.historical ? [] : [...ids.value],
+    spec.value ? primary.value : '',
+    !props.p.shared,
+  )
+  if (scope.value.historical) {
+    t.bot!.scope = '旧版'
+    t.bot!.archivedIds = [...ids.value]
+    t.work!.log.push('林舟确认旧版 ' + prior.revision + ' · ' + ids.value.join('、'))
+  } else if (spec.value) t.bot!.scope = '本版明确'
+  t.work!.prompt = text.value
+  t.work!.order = {
+    purpose: purpose.value,
+    output: result.value,
+    version: version.value,
+    source: form.value.draftSource ? '来自 Bot 草稿' : '频道交办',
+  }
+  if (maintenance.value) t.work!.result = '四仓已核对 · 移动端和后端有未提交改动，其余两仓干净'
+  if (text.value === presets[1]) t.work!.result = '模拟第二次提交被拦截 · 仅覆盖重复补建分支'
+  emit('create', t)
+}
+</script>
+<template>
+  <div class="compose-body" ref="body" tabindex="-1">
+    <div class="steps18">
+      <b :class="{ reached: !review }"
+        ><span><Check v-if="review" /><template v-else>1</template></span
+        >填写任务</b
+      ><ChevronRight /><b :class="{ reached: review }"><span>2</span>确认登记</b>
+    </div>
+    <template v-if="!review">
+      <div v-if="!selected" class="quickmsgs">
+        <Button
+          v-for="(s, i) in presets"
+          :key="s"
+          variant="outline"
+          :aria-pressed="text === s"
+          @click="preset(s)"
+          ><component :is="[FolderGit2, FlaskConical, History, Search, Archive][i]" />{{
+            ['四仓核对', '单项复验', '继续原任务', '只查询', '旧版多条'][i]
+          }}</Button
+        >
+      </div>
+      <div class="field18">
+        <Label for="intent"
+          >交付目标<small
+            >{{ form.draftSource ? '草稿 · ' + purpose + ' · ' : '' }}{{ text.length }} / 1200</small
+          ></Label
+        >
+        <Textarea
+          id="intent"
+          v-model="form.goal"
+          maxlength="1200"
+          rows="3"
+          placeholder="说明希望协调 Bot 完成的具体工作"
+        />
+      </div>
+      <div v-if="selected" class="field18">
+        <Label for="order-result">预期成果</Label>
+        <Textarea
+          id="order-result"
+          v-model="form.output"
+          rows="2"
+          maxlength="500"
+          placeholder="说明交付物和判断依据"
+        />
+      </div>
+      <div class="field18" v-if="selected || (spec && ids.length) || kind === 'version'">
+        <Label
+          >验收范围<small>{{ selected ? '来自需求进展 · 随任务附上' : '来自消息' }}</small></Label
+        >
+        <ClauseScope :ids="selected ? props.selected : ids" :historical="!selected && scope.historical" />
+      </div>
+      <div class="notice18" v-if="kind === 'version'">
+        <b>请确认采用版本</b>
+        <p>只关联所列旧版条款，不计入本版。</p>
+        <Button variant="outline" @click="confirmed = true">确认旧版 {{ prior.revision }}</Button>
+      </div>
+      <div v-else-if="kind === 'ambiguous'" class="notice18">
+        <b>需要确认条款</b>
+        <p>{{ scope.tokens.join('、') }}</p>
+        <small v-if="selected">已选 {{ props.selected.join('、') }}</small>
+      </div>
+      <template v-if="spec">
+        <div class="field18">
+          <Label
+            >主需求<small>{{ suggested ? '已核对' : primary ? '已指定' : '需要确认' }}</small></Label
+          >
+          <div class="primary18" v-if="suggested">
+            <CircleCheck />
+            <div>
+              <b>{{ primary }} · {{ fr[primary] }}</b>
+              <small
+                >{{
+                  scope.explicit
+                    ? '按消息指定的需求关联'
+                    : sampleVerify
+                      ? '复验样例已明确归属'
+                      : ids.length === 1
+                        ? '验收原文仅关联这一项需求'
+                        : ids.length + ' 条验收唯一共同关联的需求'
+                }}{{ !ids.length ? '，不推断覆盖验收条件' : '' }}</small
+              >
+            </div>
+          </div>
+          <template v-else>
+            <Choice label="主需求" v-model="form.primary" :options="frOptions" />
+            <small>{{
+              scope.common.length
+                ? '多个需求同时匹配，选择任务的主归属。'
+                : '没有共同需求。选择一个归属仅用于分组，各条款保留原始映射。'
+            }}</small>
+          </template>
+          <Button v-if="scope.historical" class="link18" variant="ghost" @click="confirmed = false"
+            >重新核对版本</Button
+          >
+        </div>
+      </template>
+      <div v-if="kind === 'query'" class="compose-hint">仅查看我的待办。查询不会创建任务或发起执行。</div>
+      <template v-else-if="kind === 'ops' || spec">
+        <div class="field18">
+          <Label>执行工程<small>负责人 · 林舟</small></Label>
+          <Choice
+            v-if="!maintenance"
+            v-model="project"
+            label="目标工程"
+            :options="{
+              'scrm-frontend-mobile': 'scrm-frontend-mobile',
+              'scrm-frontend': 'scrm-frontend',
+              'scrm-backend': 'scrm-backend',
+              'pd-spec': 'pd-spec',
+            }"
+          />
+          <b v-else>{{ project }}</b>
+          <small v-if="maintenance">pd-spec、scrm-frontend、scrm-backend、scrm-frontend-mobile</small>
+          <BotRoute :bot="bot" :purpose="purpose" />
+        </div>
+      </template>
+      <div v-if="!selected && (kind === 'ops' || spec || form.output.length)" class="field18">
+        <Label for="order-result">预期成果<small>可修改默认交付要求</small></Label>
+        <Textarea id="order-result" v-model="form.output" rows="2" maxlength="500" :placeholder="result" />
+      </div>
+      <div v-if="previous" class="notice18 same18">
+        <b>找到已有工作 · #{{ previous.id }}</b>
+        <p>{{ previous.title }}</p>
+        <small>继续查看原任务，保留进展与执行记录，不重复登记。</small>
+      </div>
+      <div v-else-if="related.length" class="field18">
+        <Label
+          >{{ p.shared ? '范围有交集的团队任务' : '范围有交集的本机任务'
+          }}<small>打开核对或独立登记</small></Label
+        >
+        <Button v-for="t in related" :key="t.id" variant="outline" class="match18" @click="emit('open', t.id)"
+          ><span>#{{ t.id }} {{ t.title }}</span
+          ><small>{{ status(t) }}</small
+          ><ChevronRight
+        /></Button>
+      </div>
+    </template>
+    <template v-else>
+      <div class="compose-hint">
+        <ShieldCheck />{{
+          p.shared ? '在 SCRM 研发群登记，团队可见工作摘要。' : '频道同步已关闭，本次只在研发端登记。'
+        }}
+      </div>
+      <div class="field18">
+        <Label>交付目标</Label>
+        <p class="read18">{{ goal }}</p>
+      </div>
+      <div class="field18">
+        <Label>预期成果</Label>
+        <p class="read18">{{ result }}</p>
+      </div>
+      <ClauseScope :ids="ids" :historical="scope.historical" />
+      <dl class="facts18">
+        <template v-if="spec"
+          ><dt>来源规格</dt>
+          <dd>pd-spec · 移动端 MVP · {{ version }}</dd>
+          <dt>主需求</dt>
+          <dd>{{ primary }} · {{ fr[primary] }}</dd></template
+        >
+        <dt>执行工程</dt>
+        <dd>{{ project }}</dd>
+        <dt>交付负责人</dt>
+        <dd>林舟</dd>
+        <dt>执行安排</dt>
+        <dd><BotRoute :bot="bot" :purpose="purpose" /></dd>
+        <dt>登记后</dt>
+        <dd>待开始 · 0 次执行</dd>
+      </dl>
+      <p v-if="related.length" class="notice18">
+        独立登记一项工作。已有 {{ related.map((t) => '#' + t.id).join('、') }} 的进展和证据保持不变。
+      </p>
+    </template>
+  </div>
+  <div class="compose-foot">
+    <div class="footnote18" aria-live="polite" :class="{ warn18: locked }">
+      <TriangleAlert v-if="locked" />
+      {{
+        issue ||
+        (locked
+          ? '研发端离线，已保留本页输入。'
+          : kind === 'query'
+            ? '只查看，不登记。'
+            : previous
+              ? '不会创建新任务。'
+              : !p.enabled
+                ? '频道派发已关闭，可登记，不能启动 Bot。'
+                : review
+                  ? '仅模拟登记。启动只读工作需在任务详情另行确认。'
+                  : (p.shared ? '团队共享摘要' : '仅研发端可见') + ' · 登记不会启动 Bot。')
+      }}
+    </div>
+    <div class="footactions18">
+      <Button v-if="review" variant="outline" @click="stage(false)"><ArrowLeft />返回修改</Button>
+      <Button v-else variant="ghost" @click="emit('close')">取消</Button><span class="grow" />
+      <Button :disabled="locked" @click="proceed"
+        >{{
+          issue
+            ? '待确认范围'
+            : locked
+              ? '研发端离线'
+              : kind === 'query'
+                ? '查看我的待办'
+                : previous
+                  ? '继续已有任务'
+                  : !review
+                    ? '核对交办'
+                    : related.length
+                      ? purpose === '只读复验'
+                        ? '另建独立复验'
+                        : '另建独立任务'
+                      : p.shared
+                        ? '模拟发送并登记'
+                        : '仅登记到本机'
+        }}<ArrowRight
+      /></Button>
+    </div>
+  </div>
+</template>

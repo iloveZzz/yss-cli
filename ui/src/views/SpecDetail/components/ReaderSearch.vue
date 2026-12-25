@@ -20,7 +20,7 @@ function escape(event: KeyboardEvent) {
 }
 useEventListener(document, 'keydown', event => {
   if (!props.active || event.key !== '/' || event.defaultPrevented || event.isComposing ||
-      event.altKey || event.ctrlKey || event.metaKey || document.querySelector('[role="dialog"],[role="menu"]')) return
+      event.altKey || event.ctrlKey || event.metaKey || document.querySelector('[role="dialog"],[role="menu"],[data-reader-find-layer]')) return
   if ((event.target as Element)?.closest?.('input,textarea,select,[contenteditable]')) return
   event.preventDefault()
   input.value?.focus()

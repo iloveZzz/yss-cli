@@ -635,10 +635,10 @@ export function buildDeliveryTaskView(
         DELIVERY_SESSION_KIND,
         sessionKey(task.id, a.revision, a.input.role),
       )
-      const sessionHost: AgentHostKind = isActiveAgentHost(sess?.host) ? sess.host : (a.runtimeHost ?? 'dsh')
+      const sessionHost = sess?.host ?? a.runtimeHost ?? 'dsh'
       const sessionId = typeof sess?.sessionId === 'string' ? sess.sessionId : null
       const sessionAvailable =
-        sessionId !== null &&
+        sessionId !== null && isActiveAgentHost(sessionHost) &&
         getDefaultAgentRuntimeRegistry().prepareSession(sessionHost, {
           sessionsDir: sessionsDirForRound(ctx.store.directory, task.id, a.revision, a.input.role, sess?.contextGeneration),
           sessionId,

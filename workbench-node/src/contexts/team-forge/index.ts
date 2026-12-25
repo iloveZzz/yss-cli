@@ -1,3 +1,4 @@
+export { applyBoard, command as boardCommand, visible as visibleBoard, pending as pendingDecision, type BoardContext } from './domain/acceptance-board.js'
 export {
   assertTriageBindingTransition,
   assertTriageLifecycleTransition,

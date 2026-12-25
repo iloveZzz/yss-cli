@@ -21,15 +21,7 @@ export interface DshFileWriteEvent {
   afterBytes?: Buffer
 }
 
-export interface StructuredInputField {
-  id: string
-  label: string
-  type: 'text' | 'textarea' | 'select' | 'date'
-  required?: boolean
-  placeholder?: string
-  options?: string[]
-  defaultValue?: string
-}
+export type StructuredInputField = import('../../../protocol/structured-fields.js').StructuredField
 
 export interface StructuredInputRequest {
   interaction?: SkillInteraction
@@ -52,7 +44,7 @@ export interface TextToolPack {
 }
 export interface EditServerOptions {
   controlledHost?: 'delivery' | 'mandate'
-  host?: 'pi' | 'dsh' | 'mcode' | 'opencode'
+  host?: 'pi' | 'dsh'
   root: string
   readOnly?: boolean
   allowFileTools?: boolean

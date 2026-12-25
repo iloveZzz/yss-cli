@@ -81,7 +81,7 @@ const name = (id: string) => catalog.value?.projects.find(p => p.id === id)?.nam
           <strong>{{ name(row.projectId) }} · {{ row.checked }} 份规格</strong>
           <p>最近检查 {{ dateLabel(row.finishedAt) }}</p>
           <p>最近完整同步 {{ dateLabel(row.lastSuccess ?? null) }}</p>
-          <p>新增 {{ row.added }} · 正文变化 {{ row.contentChanged }} · 关联材料变化 {{ row.stateChanged }}</p>
+          <p>新增 {{ row.added }} · 正文变化 {{ row.contentChanged }} · 登记或关联材料变化 {{ row.stateChanged }}</p>
           <p v-if="row.deliveryReadAt">交付变化 {{ dateLabel(row.deliveryReadAt) }} · {{ row.deliveryChanged }} 份规格</p>
           <p v-if="row.deliveryRemoved" class="warning">此前可读的交付记录已移除或无法核实，当前只列出可查记录。</p>
           <p v-if="row.team !== 'local'">

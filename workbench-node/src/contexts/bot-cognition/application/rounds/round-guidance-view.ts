@@ -61,12 +61,7 @@ export function settledGuidance(active: ActiveRun | undefined, host: string, job
       jobId,
     }))
   const hasUnconsumedSteers = drainedSteers.length > 0
-  const guidance = [...active?.openCodeGuidance ?? []].map(([steerId, guide]) => ({
-    steerId, requestId: guide.requestId, status: guide.status,
-    ...(guide.status === 'unused' ? { text: guide.text } : {}),
-  }))
-  const steerUnconfirmed = Boolean(active?.pendingSteerRequestId) || guidance.some(item => item.status === 'unknown')
-  return { drainedSteers, hasUnconsumedSteers, guidance, steerUnconfirmed }
+  return { drainedSteers, hasUnconsumedSteers, steerUnconfirmed: Boolean(active?.pendingSteerRequestId) }
 }
 
 /** Only OpenCode has a model-level relay receipt. Preserve its existing write guard. */

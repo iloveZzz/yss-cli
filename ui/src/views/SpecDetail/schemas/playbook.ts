@@ -1,4 +1,5 @@
 import { BookOpen, Boxes, FileImage, FileText, FlaskConical, MessageSquareQuote, MessagesSquare, MonitorPlay, Quote, RotateCw } from '@lucide/vue'
+import { matchesReaderText, unobserved } from '@yss/protocol/spec-reader'
 import type { Evidence, ReaderResource } from '@/services/spec-reader'
 import research from '../components/art/research.svg?inline'
 import analysis from '../components/art/analysis.svg?inline'
@@ -12,7 +13,7 @@ import handoff from '../components/art/handoff.svg?inline'
 
 export const groups = {
   来源与样本: research, 条款原文: spec, 业务决定: analysis, 原型样例: prototype,
-  实测记录: verify, 报告原文: spec, 体验意见: note, 版本记录: deliver,
+  实测记录: verify, 报告原文: spec, 体验意见: note, 版本记录: deliver, 原文线索: research,
 }
 export type Group = keyof typeof groups
 export const categories = Object.keys(groups) as Group[]
@@ -28,13 +29,16 @@ export const keys = Object.keys(questions) as Question[]
 export function groupOf(item: Evidence): Group {
   const kind = item.kind?.replace(/^原件标注 · /, '') ?? ''
   const stages = item.stages
+  if (item.id.startsWith('mention:') && item.kind === '原文线索') return '原文线索'
   if (item.kind === '报告原文') return '报告原文'
   if (/^(原签收意见|本机验收回执|验收人意见|体验意见|acceptance)$/.test(kind)) return '体验意见'
   if (/^(原答复|业务决定|条款决定|整稿决定|原决定|decision)$/.test(kind)) return '业务决定'
   if (/^(建议|分析建议|反馈|访谈|反例|普通意见)$/.test(kind)) return '来源与样本'
   if (/^(提交|改动|发送凭据|接收回执|发布记录|部署|交付回执)$/.test(kind)) return '版本记录'
   if (stages.includes('prototype') || /^(静态参考图|交互演示|原型|模拟演示)$/.test(kind)) return '原型样例'
-  if (stages.includes('verification')) return '实测记录'
+  if (stages.includes('verification')) {
+    return unobserved(item.observation) ? '报告原文' : '实测记录'
+  }
   if (stages.includes('spec')) return '条款原文'
   if (stages.some(key => ['delivery', 'implementation', 'handoff'].includes(key))) return '版本记录'
   return '来源与样本'
@@ -42,7 +46,7 @@ export function groupOf(item: Evidence): Group {
 
 const symbols = {
   来源与样本: Quote, 条款原文: BookOpen, 业务决定: MessagesSquare, 原型样例: MonitorPlay,
-  实测记录: FlaskConical, 报告原文: FileText, 体验意见: MessageSquareQuote, 版本记录: Boxes,
+  实测记录: FlaskConical, 报告原文: FileText, 体验意见: MessageSquareQuote, 版本记录: Boxes, 原文线索: Quote,
 }
 export function kindOf(item: Evidence) {
   return item.kind?.replace(/^原件标注 · /, '') || groupOf(item)
@@ -67,15 +71,16 @@ export function shortVersion(value?: string) {
   return value?.replace(/\b[a-f0-9]{32,64}\b/gi, hash => hash.slice(0, 10)) || '未注明版本'
 }
 export function titleOf(item: Evidence) {
+  if (item.scenario) return item.scenario
   if (item.title) return item.title
   if (item.action && item.action.length < 72) return item.action
   const first = shortVersion(item.observation.split(/[。\n]/)[0]).trim()
   return first.length > 46 ? first.slice(0, 46) + '…' : first || item.kind || groupOf(item)
 }
 export function match(item: Evidence, keyword: string) {
-  return !keyword || [item.title, item.kind, item.source, item.action, item.observation, item.version,
+  return !keyword || matchesReaderText([item.title, item.scenario, item.kind, item.source, item.action, item.observation, item.version,
     item.at, item.actor, item.target, item.environment, item.limits, ...item.clauses, groupOf(item)]
-    .join(' ').toLowerCase().includes(keyword)
+    .join(' '), keyword)
 }
 export function forClause(links: ReaderResource[] | undefined, id: string) {
   return links?.filter(link => !id || link.clauses?.includes(id)) ?? []

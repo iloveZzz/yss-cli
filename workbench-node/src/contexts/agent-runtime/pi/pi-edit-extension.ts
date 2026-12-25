@@ -187,7 +187,9 @@ export default function yssEditBridge(pi) {
       fields: Type.Optional(Type.Array(Type.Object({
         id: Type.String(),
         label: Type.String(),
-        type: Type.Union([Type.Literal("text"), Type.Literal("textarea"), Type.Literal("select"), Type.Literal("date")]),
+        type: Type.Union([Type.Literal("text"), Type.Literal("textarea"), Type.Literal("select"), Type.Literal("date"), Type.Literal("multi"), Type.Literal("object")]),
+        section: Type.Optional(Type.String()), previousValue: Type.Optional(Type.String()),
+        visibleWhen: Type.Optional(Type.Object({field:Type.String(), equals:Type.String()})),
         required: Type.Optional(Type.Boolean()),
         placeholder: Type.Optional(Type.String()),
         options: Type.Optional(Type.Array(Type.String())),

@@ -26,9 +26,11 @@ export interface Evidence {
   limits?: string
   environment?: string
   action?: string
+  scenario?: string
   kind?: string
   /** Only when authorized to read the original. Never a URL to fetch implicitly. */
   original?: string
+  jobId?: string
   related?: string[]
   title?: string
   target?: string
@@ -49,7 +51,28 @@ export interface Reader {
   issues?: ClauseIssue[]
   attachments?: ReaderAttachment[]
   notices: string[]
+  mentions?: SourceMention[]
+  mentionCoverage?: 'complete' | 'partial'
 }
+
+export interface SourceMention {
+  id: string
+  clauses: string[]
+  excluded?: string[]
+  sourceRef: string
+  sourceVersion: string
+  lineStart: number
+  lineEnd: number
+  heading: string
+  kind: 'observation' | 'expected' | 'reference' | 'navigation'
+  interaction?: boolean
+  scenario?: string
+  environment?: string
+  excerpt: string
+  anchorDigest: string
+  anchorLength: number
+}
+
 
 export interface ClauseIssue {
   kind: string

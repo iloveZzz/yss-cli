@@ -11,7 +11,9 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { SourcePreview, ResourceViewer } from '@/features/document-viewer'
 import { projectAppearance } from '@/lib/project-icons'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
-import type { ReaderResource } from '@/services/spec-reader'
+import MentionPreview from './components/MentionPreview.vue'
+import { directoryEntry, forQuestion } from './schemas/mentions'
+import type { ReaderResource, SourceMention } from '@/services/spec-reader'
 import { groupOf, questions, type Question } from './schemas/playbook'
 import SpecResources from './components/SpecResources.vue'
 import { useReader } from './hooks/useReader'
@@ -37,7 +39,7 @@ const target = shallowRef<{path: string; fragment: string} | null>(null)
 const linkError = ref('')
 const root = ref<HTMLElement>()
 const param = (key: string) => typeof route.query[key] === 'string' ? route.query[key] : ''
-const list = computed(() => /^\/(specs|projects|workbench)(\?|\/|$)/.test(param('return')) ? param('return') : '/specs')
+const list = computed(() => /^\/(specs|projects|workbench|tasks)(\?|\/|$)/.test(param('return')) ? param('return') : '/specs')
 const supplied = computed(() => {
   const doc = reader.value
   if (!doc || doc.text == null) return
@@ -48,13 +50,15 @@ const linked = computed(() => {
   const clause = requestedClause.value
   return [...reader.value?.frs ?? [], ...reader.value?.acs ?? []].some(c => c.id === clause) ? clause : ''
 })
-const fact = computed(() => reader.value?.evidence.find(item =>
+const mention = shallowRef<SourceMention>()
+const cited = computed(() => reader.value?.mentions?.find(m => m.id === param('fact') && (!linked.value || m.clauses.includes(linked.value))))
+const fact = computed(() => cited.value ? directoryEntry(cited.value, linked.value) : reader.value?.evidence.find(item =>
   item.id === param('fact') && (!linked.value || item.clauses.includes(linked.value))))
 const question = computed(() => {
   const key = param('question') as Question
   if (Object.hasOwn(questions, key)) {
     const groups: readonly string[] = questions[key].groups
-    if (!fact.value || groups.includes(groupOf(fact.value))) return key
+    if (!fact.value || groups.includes(groupOf(fact.value)) || (cited.value && forQuestion(cited.value,key))) return key
   }
   // A historical bookmark with a fact opens that fact even if its category changed.
   if (fact.value) return undefined
@@ -106,7 +110,9 @@ function changePage(key: string) {
   void go(key)
 }
 function filter(next?: Question) {
-  void go('playbook', { clause: linked.value || undefined, question: next })
+  const selected = fact.value
+  const keep = selected && (!next || (cited.value ? forQuestion(cited.value,next) : (questions[next].groups as readonly string[]).includes(groupOf(selected))))
+  void go('playbook', { clause: linked.value || undefined, question: next, fact: keep ? selected.id : undefined })
 }
 function openFact(id?: string) {
   void go('playbook', { clause: linked.value || undefined, question: question.value, fact: id })
@@ -126,7 +132,7 @@ function source(clause: string, line?: number) {
   void go('overview', { locate: clause || undefined, line: line ? String(line) : undefined,
     version: line ? reader.value?.version : undefined }, true)
 }
-function verify(clause: string, key: Question) {
+function verify(clause: string, key?: Question) {
   remember(clause)
   void go('playbook', { clause, question: key }, true)
 }
@@ -146,6 +152,8 @@ function openResource(path: string, fragment: string) {
   target.value = { path, fragment }
 }
 watch([id, reader], ([, doc], [, previous]) => {
+  if (!doc?.mentions || doc.specId !== previous?.specId || doc.projectId !== previous?.projectId ||
+    doc.sourcePath !== previous?.sourcePath) mention.value = undefined
   if (!doc || (backClause.value && ![...doc.frs, ...doc.acs].some(row => row.id === backClause.value))) {
     backClause.value = ''
     returnFocus.value = undefined
@@ -161,6 +169,7 @@ watch(id, () => {
   backClause.value = ''
   returnFocus.value = undefined
 })
+watch([tab, linked, () => param('fact')], () => { mention.value = undefined })
 watch(tab, async (next, before) => {
   const restore = next === 'clauses' && before !== next && linked.value === backClause.value
   // Reka removes the hidden attribute on the frame after the selected tab changes.
@@ -190,10 +199,11 @@ watch(tab, async (next, before) => {
     <div class="reader-top">
       <img v-if="reader?.projectId" :src="appearance.iconFor(reader.projectId).src" width="42" height="42" alt="" />
       <div class="min-w-0 reader-title">
-        <WorkbenchBreadcrumb :title="reader?.title ?? '规格'" :ancestors="[{ label: '规格管理', to: list }]" />
+        <WorkbenchBreadcrumb :title="reader?.title ?? '规格'" :ancestors="[{ label: '规格', to: list }]" />
       <div v-if="reader" class="source-line">
         <span v-if="team" class="font-medium">团队共享</span>
         <span v-if="reader.projectName" class="project-name font-medium" :title="reader.projectName">{{ reader.projectName }}</span>
+        <span v-if="reader.version" class="font-mono" :title="reader.version">稿本 {{ reader.version.slice(0,10) }}</span>
         <span v-if="reader.sourcePath" class="min-w-0 truncate font-mono" :title="reader.sourcePath">{{ reader.sourcePath }}</span>
         <Button v-if="reader.sourcePath && !team" variant="ghost" size="xs" aria-label="复制来源路径" @click="copy(reader.sourcePath)">
           <Check v-if="copied" /><Copy v-else /><span class="sr-only">{{ copied ? '已复制' : '复制路径' }}</span>
@@ -244,15 +254,16 @@ watch(tab, async (next, before) => {
           </section>
         </TabsContent>
         <TabsContent value="clauses">
-          <ClauseReader :doc="reader" :local="!team" @resource="openResource" :focus="linked" :active="tab === 'clauses'"
+          <ClauseReader :doc="reader" @locate="mention = $event" :local="!team" @resource="openResource" :focus="linked" :active="tab === 'clauses'"
             @select="go('clauses', { clause: $event || undefined })" @source="source" @verify="verify" />
         </TabsContent>
         <TabsContent value="playbook">
-          <PlaybookReader :doc="reader" :active="tab === 'playbook'" :team="!!team" :question="question" :clause="linked" :back-clause="backClause"
-            :fact="param('fact')" @filter="filter" @open="openFact" @clear="go('playbook', { question })" @preview="preview" @clause="toClause"
+          <PlaybookReader :doc="reader" @locate="mention = $event" :active="tab === 'playbook'" :team="!!team" :question="question" :clause="linked" :back-clause="backClause"
+            :fact="param('fact')" @filter="filter" @open="openFact" @clear="go('playbook', { question, fact: fact?.id })" @preview="preview" @clause="toClause"
             @resource="openResource($event, '')" @source="source('')" @back="toClause(backClause || linked)" />
         </TabsContent>
       </Tabs>
+      <MentionPreview v-model="mention" :doc="reader" :team="!!team" />
       <ResourceViewer v-if="!team" v-model="target" :label="resource?.label" spec-layout :refresh-key="resourceVersion"
         :spec-id="reader.specId" :source-path="reader.sourcePath || 'spec.md'" />
     </template>

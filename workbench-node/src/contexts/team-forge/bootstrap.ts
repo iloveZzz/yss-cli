@@ -27,7 +27,7 @@ export interface TeamForgeContextDeps {
 }
 
 export function createTeamForgeContext(deps: TeamForgeContextDeps) {
-  const forgeReads = new ForgeReads(deps.store)
+  const forgeReads = new ForgeReads(deps.store, deps.specGovernance)
   const teamForgeRepo = new TeamForgeRepository(deps.store, forgeReads, deps.specGovernance)
   if (process.env.YSS_WORKBENCH_RETIRE_SPEC_RECORDS === '1') {
     try {

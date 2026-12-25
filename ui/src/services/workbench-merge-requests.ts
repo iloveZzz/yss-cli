@@ -40,6 +40,8 @@ export interface MergeRequestSources {
 }
 
 export interface MergeRequestSummary {
+  reasons?: ('review' | 'changes')[]
+  uncertain?: boolean
   number: number
   title: string | null
   author: string | null
@@ -61,6 +63,8 @@ export interface MergeRequestFailure {
 }
 
 export interface MergeRequestPage {
+  frontier?: string | null
+  incomplete?: boolean
   identity: string
   items: MergeRequestSummary[]
   nextPage: number | null
@@ -125,7 +129,7 @@ export function getMergeRequestPage(
   page: number,
   order: MergeRequestOrder,
   signal: AbortSignal,
-  filters?: { status: MergeRequestListStatus; number?: number }
+  filters?: { oldest?: boolean; personal?: boolean; status: MergeRequestListStatus; number?: number }
 ) {
   return apiRequest<MergeRequestPage | MergeRequestFailure>('/api/merge-requests/page', {
     body: { repositoryId, page, order, ...filters },

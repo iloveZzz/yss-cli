@@ -8,6 +8,7 @@ import { issueSources, mergeRequestSources, saveMergeRequestSources } from './re
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
 export type TeamForgeRecordKind =
+  | 'acceptanceBoard'
   | 'mrTriageBinding'
   | 'mrTriageItem'
   | 'mrTriageDraft'
@@ -18,7 +19,7 @@ const looseObjectSchema = z.record(z.string(), z.unknown()) as z.ZodType<ModelRo
 const identifiedObjectSchema = z.object({ id: z.string().min(1) }).passthrough() as unknown as z.ZodType<ModelRow>
 
 /**
- * Single-writer strongly-typed repository & Forge sources facade for `team-forge` (5 extension record kinds).
+ * Single-writer strongly-typed repository & Forge sources facade for `team-forge` (6 extension record kinds).
  * Enforces Write-Strict Zod validation + Read-Tolerant list quarantine + Fail-Closed RMW (`findForWrite`).
  */
 export class TeamForgeRepository {
@@ -30,6 +31,7 @@ export class TeamForgeRepository {
     private readonly specGovernance?: SpecGovernanceRepository,
   ) {
     const kinds: TeamForgeRecordKind[] = [
+      'acceptanceBoard',
       'mrTriageBinding',
       'mrTriageItem',
       'mrTriageDraft',

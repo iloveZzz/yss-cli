@@ -73,7 +73,7 @@ registerWorkbenchRouteReads({ busy: loading, readAt, refresh: load })
 const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'refresh-wiki', label: '重新读取', disabled: loading.value, run: load },
   ...(libraries.value?.length === 0
-    ? [{ id: 'manage-projects', label: '管理工程', primary: true, focusContent: true, run: () => router.push('/projects') }] : [])
+    ? [{ id: 'manage-projects', label: '前往工作台', primary: true, focusContent: true, run: () => router.push('/workbench') }] : [])
 ])
 onMounted(load)
 watch(() => route.query.list, () => { if (route.name === 'wiki-directory') void load() })
@@ -102,7 +102,7 @@ onBeforeUnmount(() => request?.abort())
           <EmptyDescription>已纳管工程和产品 Home 中暂无可读的 wiki/ 目录。</EmptyDescription>
         </EmptyHeader>
         <EmptyContent v-if="!pageActionsInToolbar">
-          <Button as-child variant="outline"><RouterLink to="/projects">管理工程</RouterLink></Button>
+          <Button as-child variant="outline"><RouterLink to="/workbench">前往工作台</RouterLink></Button>
         </EmptyContent>
       </Empty>
     </Card>
