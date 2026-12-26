@@ -366,7 +366,7 @@ export function readEmbeddedHostRuntimeDescriptor(
   env: NodeJS.ProcessEnv = process.env,
 ): EmbeddedCuaHostDescriptor {
   const base = readEmbeddedHostDescriptorFromEnv(env)
-  if (!base.isDesktopHost) return base
+  if (!base.isDesktopHost || env.YSS_CUA_EMBEDDED_DISABLED === '1') return base
   const descPath = join(dataDir, 'tmp', 'cua-embedded-host.json')
   if (!existsSync(descPath)) return base
   try {

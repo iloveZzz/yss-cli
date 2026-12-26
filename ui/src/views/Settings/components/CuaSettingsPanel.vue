@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/card'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { canOpenExtensions, needsDriver } from '@/features/desktop-extensions'
 import { useWorkbench } from '@/hooks/useWorkbench'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
 import {
@@ -339,6 +340,9 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <Button v-if="canOpenExtensions && canManage && status?.isDesktopHost" as-child size="sm" :variant="needsDriver(status) ? 'default' : 'outline'">
+            <RouterLink to="/settings?section=extensions">{{ needsDriver(status) ? '补装驱动' : '管理扩展' }}</RouterLink>
+          </Button>
           <Badge v-if="status" variant="outline" :class="{ 'warning-text': !status.ready }">
             {{ status.ready ? '已就绪' : '未就绪' }}
           </Badge>
@@ -379,7 +383,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
             </Button>
           </div>
 
-          <div v-if="isMac" class="rounded-xl border border-border bg-card divide-y divide-border overflow-hidden">
+          <div v-if="isMac && !needsDriver(status)" class="rounded-xl border border-border bg-card divide-y divide-border overflow-hidden">
             <div class="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-4 py-2.5 text-xs">
               <div class="min-w-0">
                 <template v-if="status.permissionOwnerBundleId">
@@ -423,7 +427,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
             </div>
           </div>
 
-          <div v-if="isMac" class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div v-if="isMac && !needsDriver(status)" class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span v-if="!status.permissionOwnerBundleId || permissionRows.some(row => row.state === 'unknown')">
               暂时无法确认权限。若应用正在重新打开，请稍后检查。
             </span>
@@ -450,7 +454,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
           </Alert>
         </div>
 
-        <div class="rounded-md border border-border p-3 space-y-3 my-4">
+        <div v-if="status.embeddedAvailable" class="rounded-md border border-border p-3 space-y-3 my-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 class="text-sm font-semibold m-0">承载模式偏好</h3>

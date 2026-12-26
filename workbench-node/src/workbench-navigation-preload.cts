@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('yssDesktopNavigation', {
     return () => ipcRenderer.removeListener('yss:connection-state', handler)
   },
   connectionAction: (action: 'retry' | 'diagnose') => ipcRenderer.send('yss:connection-action', action),
+  manageExtensions: (input: unknown) => ipcRenderer.invoke('yss:desktop-extensions', input),
   mobileAdmin: (path: string, body?: unknown) => ipcRenderer.invoke('yss:desktop-mobile-admin', path, body),
   manageService: (command: unknown) => ipcRenderer.invoke('yss:desktop-service', command),
   onServiceChanged: (listener: () => void) => {

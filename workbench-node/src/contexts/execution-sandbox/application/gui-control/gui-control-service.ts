@@ -23,6 +23,7 @@ import {
   shouldRouteBrowserToEmbedded,
 } from '../../domain/gui-handoff-policy.js'
 import { CuaDriverClient } from '../../infrastructure/cua-client.js'
+import { findCompatibleStandaloneDriver } from '../../infrastructure/cua-standalone.js'
 import { EmbeddedBrowserBridge } from '../../infrastructure/embedded-browser-bridge.js'
 import {
   buildIsolatedProfileKey,
@@ -50,6 +51,10 @@ import type {
   GuiRoundBrokerParams,
 } from './gui-types.js'
 
+export function detectCompatibleStandaloneDriver(env: NodeJS.ProcessEnv = process.env) {
+  return findCompatibleStandaloneDriver(env)
+}
+
 export class GuiControlService {
   readonly dataDir: string
   readonly mediaStore: GuiMediaStore
@@ -69,6 +74,7 @@ export class GuiControlService {
     for (const signal of [...this.released]) signal(key)
   }
 
+  private pendingStarts = 0
   private readonly activeRounds = new Map<string, ActiveGuiRoundRecord>()
 
   constructor(opts: {
@@ -88,6 +94,7 @@ export class GuiControlService {
     this.mediaStore = opts.mediaStore ?? new GuiMediaStore(opts.dataDir)
     this.embeddedBridge = new EmbeddedBrowserBridge(opts.dataDir)
     this.client = new CuaDriverClient({
+      hasActiveSession: () => this.hasCuaSession(),
       embeddedDescriptor: opts.embeddedDescriptor ?? readEmbeddedHostRuntimeDescriptor(opts.dataDir, env),
       env,
       platform,
@@ -158,6 +165,22 @@ export class GuiControlService {
       return { ok: false, message: '当前轮次没有支持主动接管的内置浏览器会话。', state: 'paused_immediately' }
     }
     return await round.requestUserPauseHandoff(action)
+  }
+
+  private hasCuaSession(): boolean {
+    return this.activeRounds.size > 0 || this.getActiveLeases().length > 0 || this.client.isStandalonePermissionGuideRunning()
+  }
+
+  isCuaDriverBusy(): boolean {
+    return this.pendingStarts > 0 || this.hasCuaSession()
+  }
+
+  setManagedCuaDriver(binary?: string): void {
+    if (binary === this.client.getManagedDriver()) return
+    if (this.isCuaDriverBusy())
+      throw new WorkbenchError('GUI_MODE_LOCKED', '桌面控制正在使用中，请待轮次和授权引导结束后再切换驱动。', 409)
+    this.client.setManagedDriver(binary)
+    this.permissions.invalidateStatus()
   }
 
   getActiveGuiRoundCount(): number {
@@ -390,6 +413,12 @@ export class GuiControlService {
   }
 
   private async bindRoundBroker(params: GuiRoundBrokerParams): Promise<GuiRoundBroker> {
+    this.pendingStarts++
+    try { return await this.startRoundBroker(params) }
+    finally { this.pendingStarts-- }
+  }
+
+  private async startRoundBroker(params: GuiRoundBrokerParams): Promise<GuiRoundBroker> {
     if (params.policy.level === 'G0') {
       throw new WorkbenchError('GUI_DISABLED', 'G0 档位不创建 GUI 控制代理。', 400)
     }

@@ -4562,6 +4562,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             :operation-busy="operation"
             :stalled="isStalled"
             :refresh-trigger="guiPermissionRefreshSignal"
+            :driver-missing-trigger="state.driverMissingSignal.value"
             @downgrade-g0="downgradeConversationGuiToG0"
             @retry-send="send"
           />

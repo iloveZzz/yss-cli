@@ -50,6 +50,12 @@ export class GuiPermissionManager {
 
   constructor(private readonly deps: GuiPermissionManagerDeps) {}
 
+  invalidateStatus(): void {
+    this.probeRevision++
+    this.lastProbeStatus = null
+    this.lastDriverKernelEnforcesManifest = false
+  }
+
   getLastDriverKernelEnforcesManifest(): boolean {
     return this.lastDriverKernelEnforcesManifest
   }
@@ -166,7 +172,8 @@ export class GuiPermissionManager {
     }
     this.syncEmbeddedDescriptorFromHost()
     const latest = this.deps.client.getEmbeddedDescriptor()
-    if (readCuaWorkbenchConfig(this.deps.dataDir, defaultMode).preferredMode !== config.preferredMode ||
+    if ((probe.activeMode === 'standalone' && probe.daemonGeneration !== this.deps.client.getActiveGeneration('standalone')) ||
+        readCuaWorkbenchConfig(this.deps.dataDir, defaultMode).preferredMode !== config.preferredMode ||
         (config.preferredMode === 'embedded' && (host.available !== latest.available ||
           host.hostPid !== latest.hostPid || host.generation !== latest.generation ||
           host.socketPath !== latest.socketPath || host.expectedBundleId !== latest.expectedBundleId ||

@@ -407,13 +407,16 @@ export async function resolveAvailableGuiPolicy(
   const chatOnly = withoutUnavailableBrowser(policy)
   if (chatOnly) return chatOnly
   const firstIssue = status?.issues.find(i => i.severity === 'error')?.message ?? 'cua-driver 尚未就绪'
+  const driverMissing = status?.issues.some(i =>
+    i.code === 'DRIVER_NOT_INSTALLED' || (i.code === 'DRIVER_VERSION_INCOMPATIBLE' && !!status.version))
   const missingPerms: string[] = []
-  if (status?.platform === 'darwin') {
+  if (status?.platform === 'darwin' && !driverMissing && status.permissionOwnerBundleId) {
     if (status.permissions.screenRecording !== 'granted') missingPerms.push('screen_recording')
     if (status.permissions.accessibility !== 'granted') missingPerms.push('accessibility')
   }
   throw new WorkbenchError('GUI_RUNTIME_NOT_READY',
     '当前会话生效 GUI 档位为 ' + policy.level + '，但桌面控制尚未就绪：' + firstIssue, 409, {
+      driverMissing: driverMissing ? 'true' : 'false',
       tccMissing: missingPerms.length > 0 ? 'true' : 'false',
       missingPermissions: missingPerms.join(','),
       activeMode: status?.activeMode ?? 'unavailable',

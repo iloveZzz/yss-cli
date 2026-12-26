@@ -22,6 +22,7 @@ import EngineeringPanel from '@/components/EngineeringPanel.vue'
 import ExternalLinks from '@/components/ExternalLinks.vue'
 import { registerWorkbenchRouteReads } from '@/hooks/useWorkbenchReads'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
+import { ExtensionManager, extensionHost } from '@/features/desktop-extensions'
 import { AppearanceSettings } from '@/features/appearance'
 import PrivateDraftRecovery from './components/PrivateDraftRecovery.vue'
 import BackupForms from './components/BackupForms.vue'
@@ -40,6 +41,7 @@ import { piCapabilityLabels, piCommandCapability, piRuntimeAvailable, restartWor
 const { info, readAt, loading, error, refresh } = useSystemInfo()
 const homes = useTemplateRef<InstanceType<typeof HomeManager>>('homes')
 const registrations = useTemplateRef<InstanceType<typeof ProjectRegistrations>>('registrations')
+const extensions = useTemplateRef<InstanceType<typeof ExtensionManager>>('extensions')
 const route = useRoute()
 const router = useRouter()
 const { sourceState } = useWorkbench()
@@ -54,6 +56,7 @@ const groups = [
   { value: 'appearance', label: '外观' },
   { value: 'composer', label: '输入与发送' },
   { value: 'pi', label: 'Pi 与扩展' },
+  { value: 'extensions', label: '扩展组件' },
   { value: 'cua', label: '桌面控制' },
   { value: 'mobile', label: '移动设备' },
   { value: 'backup', label: '备份与恢复' },
@@ -61,6 +64,8 @@ const groups = [
   { value: 'engineering', label: '工程维护' },
   { value: 'external', label: '研发关联' }
 ]
+const visibleGroups = computed(() => extensionHost || route.query.section === 'extensions'
+  ? groups : groups.filter(item => item.value !== 'extensions'))
 const group = computed(() =>
   groups.some((item) => item.value === route.query.section)
     ? String(route.query.section)
@@ -81,10 +86,10 @@ useEventListener(document, 'keydown', event => {
 })
 const visited = reactive(new Set<string>())
 watch(group, value => { visited.add(value) }, { immediate: true })
-const management = computed(() => group.value === 'projects' ? registrations.value : group.value === 'homes' ? homes.value : null)
+const management = computed(() => group.value === 'projects' ? registrations.value : group.value === 'homes' ? homes.value : group.value === 'extensions' ? extensions.value : null)
 registerWorkbenchRouteReads({
   busy: computed(() => management.value?.refreshing ?? loading.value),
-  readAt: computed(() => management.value ? undefined : readAt.value),
+  readAt: computed(() => group.value === 'extensions' ? extensions.value?.readAt : management.value ? undefined : readAt.value),
   refresh: () => management.value ? management.value.refresh() : refresh()
 })
 function refreshTools() {
@@ -199,6 +204,9 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
         <RouterLink to="/settings?operation=init">初始化工程</RouterLink>
       </Button>
     </template>
+    <Button v-else-if="group === 'extensions'" variant="outline" :disabled="!extensionHost || extensions?.refreshing || dshWorkbenchView" @click="extensions?.refresh()">
+      <LoadingIndicator :active="!!extensions?.refreshing" />刷新状态
+    </Button>
     <Button v-else-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
       <LoadingIndicator :active="loading && !!info" />
       {{ loading ? '诊断中…' : '重新诊断' }}
@@ -206,7 +214,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
   </div>
   <Tabs :model-value="group" :unmount-on-hide="false" activation-mode="manual" @update:model-value="selectGroup">
     <TabsList v-scroll-edges.tabs moving-indicator class="settings-navigation segmented-tabs scroll-fade-x" aria-label="设置分组">
-      <TabsTrigger v-for="item in groups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
+      <TabsTrigger v-for="item in visibleGroups" :key="item.value" :value="item.value">{{ item.label }}</TabsTrigger>
     </TabsList>
     <TabsContent v-if="group === 'projects'" value="projects" class="min-w-0">
       <ProjectRegistrations ref="registrations" />
@@ -219,7 +227,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
       <AppearanceSettings />
     </TabsContent>
     <TabsContent v-if="group==='composer'" value="composer" class="min-w-0"><ComposerPreferences /></TabsContent>
-    <Alert v-if="error && group!=='projects' && group!=='homes' && group!=='appearance' && group!=='composer'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
+    <Alert v-if="error && group!=='extensions' && group!=='projects' && group!=='homes' && group!=='appearance' && group!=='composer'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
     <TabsContent v-if="visited.has('general')" value="general" class="min-w-0">
       <Card v-if="info" class="platform-section block gap-0 py-0 shadow-none" :aria-busy="loading">
         <div class="section-heading">
@@ -366,7 +374,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
                 <TableCell>
                   <Badge variant="outline">按需启用</Badge>
                 </TableCell>
-                <TableCell>管理独立/嵌入承载模式、macOS 双授权自检、租约占用与隔离浏览器 Profile。</TableCell>
+                <TableCell>检查驱动状态、macOS 系统权限、桌面占用和隔离浏览器档案。</TableCell>
                 <TableCell>
                   <Button variant="outline" size="sm" @click="openCuaManagement">
                     {{ canManagePi ? '诊断与配置' : '查看状态' }}
@@ -439,6 +447,9 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
       <DelegationGuardrailsCard />
     </TabsContent>
     <TabsContent v-if="visited.has('pi')" value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
+    <TabsContent v-if="visited.has('extensions')" value="extensions" class="min-w-0">
+      <ExtensionManager ref="extensions" :active="group === 'extensions'" />
+    </TabsContent>
     <TabsContent v-if="visited.has('cua')" value="cua" class="min-w-0"><CuaSettingsPanel :active="group === 'cua'" /></TabsContent>
     <TabsContent v-if="visited.has('mobile')" value="mobile" class="min-w-0"><MobileDevicesSettingsPanel :active="group === 'mobile'" /></TabsContent>
     <TabsContent v-if="visited.has('backup')" value="backup" class="min-w-0"><BackupForms /></TabsContent>

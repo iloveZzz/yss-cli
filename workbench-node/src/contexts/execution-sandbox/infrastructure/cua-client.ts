@@ -1,8 +1,8 @@
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   GuiControlPermissionStatus,
@@ -15,11 +15,15 @@ import {
   filterEnumeratedRecords,
   type SelfIdentityContext,
 } from '../domain/gui-control-policy.js'
+import {
+  compareSemver, detectStandaloneBinary, extractSemver, findCompatibleStandaloneDriver,
+  findEnclosingAppBundlePath, macPermissionOwner, MIN_CUA_DRIVER_VERSION,
+} from './cua-standalone.js'
 import type { EmbeddedCuaHostDescriptor } from './cua-config.js'
 
 const execFileAsync = promisify(execFile)
 
-export const MIN_CUA_DRIVER_VERSION = '0.73.0'
+export { MIN_CUA_DRIVER_VERSION, compareSemver, extractSemver, detectStandaloneBinary, findEnclosingAppBundlePath } from './cua-standalone.js'
 
 export const MAC_PERMISSION_SETTINGS_URLS: Record<GuiPermissionKind, string> = {
   accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -73,88 +77,6 @@ export interface CuaProbeResult {
     remediation?: string
   }>
   driverKernelEnforcesManifest: boolean
-}
-
-export function compareSemver(a: string, b: string): number {
-  const parse = (v: string) =>
-    v
-      .trim()
-      .replace(/^v/i, '')
-      .split('-')[0]!
-      .split('.')
-      .map(n => Number.parseInt(n, 10) || 0)
-  const pa = parse(a)
-  const pb = parse(b)
-  for (let i = 0; i < 3; i += 1) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
-}
-
-export function extractSemver(raw: string): string | undefined {
-  const m = raw.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/)
-  return m?.[1]
-}
-
-export function detectStandaloneBinary(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const override = env.YSS_CUA_STANDALONE_BIN?.trim()
-  if (override && existsSync(override)) return override
-
-  const candidates = [
-    '/Applications/CuaDriver.app/Contents/MacOS/cua-driver',
-    join(homedir(), 'Applications', 'CuaDriver.app', 'Contents', 'MacOS', 'cua-driver'),
-    join(homedir(), '.local', 'bin', 'cua-driver'),
-    '/opt/homebrew/bin/cua-driver',
-    '/usr/local/bin/cua-driver',
-  ]
-  const pathDirs = (env.PATH ?? '').split(':').filter(Boolean)
-  for (const candidate of [...pathDirs.map(dir => join(dir, 'cua-driver')), ...candidates]) {
-    if (existsSync(candidate)) return candidate
-  }
-  return undefined
-}
-
-export function findEnclosingAppBundlePath(targetPath: string | undefined): string | undefined {
-  if (!targetPath) return undefined
-  let cursor: string
-  try {
-    cursor = realpathSync(targetPath)
-  } catch {
-    return undefined
-  }
-  for (let i = 0; i < 8; i += 1) {
-    if (cursor.endsWith('.app') && existsSync(cursor)) return cursor
-    const parent = dirname(cursor)
-    if (parent === cursor) break
-    cursor = parent
-  }
-  return undefined
-}
-
-// Resolve the app from the responsible executable, including CLI symlinks. A
-// different copy in /Applications must never become the drag or reset target.
-async function macPermissionOwner(executable: string | undefined, bundleId: string) {
-  const appPath = findEnclosingAppBundlePath(executable)
-  if (!appPath) return
-  try {
-    const { stdout } = await execFileAsync('/usr/bin/plutil', [
-      '-convert', 'json', '-o', '-', join(appPath, 'Contents', 'Info.plist'),
-    ], { timeout: 2000 })
-    const info = JSON.parse(stdout) as Record<string, unknown>
-    if (info.CFBundleIdentifier !== bundleId) return
-    const fileName = basename(appPath, '.app')
-    const displayName = [info.CFBundleDisplayName, info.CFBundleName].find(
-      (name): name is string => typeof name === 'string' && !!name.trim(),
-    )
-    return {
-      permissionOwnerBundleId: bundleId,
-      permissionOwnerAppPath: appPath,
-      permissionOwnerLabel: bundleId === 'com.trycua.driver' ? fileName : displayName ?? fileName,
-    }
-  } catch {
-    return undefined
-  }
 }
 
 export function detectStandaloneSocket(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -515,17 +437,50 @@ export class CuaDriverClient {
   private readonly env: NodeJS.ProcessEnv
   private readonly platform: NodeJS.Platform
   private standaloneGeneration = 1
+  private managedBinary?: string
+  private selectedBinary?: string
+  private readonly hasActiveSession: () => boolean
   private mcpClients = new Map<GuiHostingMode, PersistentCuaMcpStdioClient>()
   private permissionGuideChild: ChildProcess | null = null
 
   constructor(opts: {
     embeddedDescriptor: EmbeddedCuaHostDescriptor
+    hasActiveSession?: () => boolean
     env?: NodeJS.ProcessEnv
     platform?: NodeJS.Platform
   }) {
     this.embeddedDescriptor = { ...opts.embeddedDescriptor }
     this.env = opts.env ?? process.env
+    this.hasActiveSession = opts.hasActiveSession ?? (() => false)
     this.platform = opts.platform ?? process.platform
+  }
+
+  getManagedDriver() { return this.managedBinary }
+
+  setManagedDriver(binary?: string) {
+    if (this.managedBinary === binary) return
+    this.managedBinary = binary
+    this.clearStandaloneSelection()
+  }
+
+  private clearStandaloneSelection() {
+    this.standaloneGeneration += 1
+    this.selectedBinary = undefined
+    // Close only this workbench's stdio proxy, never the standalone service.
+    this.mcpClients.get('standalone')?.close()
+    this.mcpClients.delete('standalone')
+  }
+
+  private async selectStandaloneBinary() {
+    const generation = this.standaloneGeneration
+    const app = this.platform === 'darwin' ? await findCompatibleStandaloneDriver(this.env) : undefined
+    const next = app?.binaryPath ?? this.managedBinary ?? detectStandaloneBinary(this.env)
+    if (generation !== this.standaloneGeneration) return
+    if (this.selectedBinary && next !== this.selectedBinary) {
+      if (this.hasActiveSession()) return
+      this.clearStandaloneSelection()
+    }
+    this.selectedBinary = next
   }
 
   updateEmbeddedDescriptor(next: Partial<EmbeddedCuaHostDescriptor>): void {
@@ -566,7 +521,7 @@ export class CuaDriverClient {
     if (mode === 'embedded') {
       return this.embeddedDescriptor.binaryPath
     }
-    return detectStandaloneBinary(this.env)
+    return this.selectedBinary
   }
 
   /**
@@ -629,11 +584,13 @@ export class CuaDriverClient {
       mode = 'standalone'
     }
 
-    const daemonGeneration = this.getActiveGeneration(mode)
     const directSocket = this.shouldUseDirectJsonRpcSocket(mode)
+    if (mode === 'standalone' && !directSocket) await this.selectStandaloneBinary()
+    const daemonGeneration = this.getActiveGeneration(mode)
     const explicitSocket = mode === 'standalone' && this.env.YSS_CUA_STANDALONE_SOCKET?.trim()
     const socketPath = this.resolveSocketForMode(mode)
     const binaryPath = this.resolveBinaryForMode(mode)
+    const managed = mode === 'standalone' && !!binaryPath && this.managedBinary === binaryPath && !directSocket
     let version: string | undefined
     let daemonRunning = false
     let attribution: CuaProbeResult['attribution'] = 'unknown'
@@ -663,7 +620,8 @@ export class CuaDriverClient {
       }
     }
 
-    if (directSocket || (binaryPath && (daemonRunning || (socketPath && existsSync(socketPath))))) {
+    const localVersion = version
+    if (directSocket || (binaryPath && (managed || daemonRunning || (socketPath && existsSync(socketPath))))) {
       // The CLI can see the default app while the workbench's actual endpoint
       // is unavailable or has changed. Only trust the live endpoint here.
       daemonRunning = false
@@ -674,7 +632,7 @@ export class CuaDriverClient {
       if (report.ok && report.structured) {
         daemonRunning = true
         health = parseHealthReportChecks(report.structured)
-        version = health.version ?? version
+        version = this.platform === 'darwin' ? health.version : health.version ?? version
         driverKernelEnforcesManifest = report.structured.kernel_enforces_manifest === true
       } else {
         probeError = '驱动诊断连接暂时不可用。'
@@ -704,7 +662,9 @@ export class CuaDriverClient {
       issues.push({
         code: 'DRIVER_NOT_INSTALLED',
         severity: 'error',
-        message: '未找到可用的桌面控制驱动。',
+        message: host.isDesktopHost && this.platform === 'darwin'
+          ? '尚未执行桌面操作，请前往本机设置 → 扩展组件安装桌面控制驱动。'
+          : '未找到可用的桌面控制驱动。',
         remediation: `安装 cua-driver v${MIN_CUA_DRIVER_VERSION} 或更高版本后重新检查。`,
       })
     } else if (!daemonRunning) {
@@ -759,6 +719,16 @@ export class CuaDriverClient {
 
     const responsibleExecutable = source.responsible_executable ??
       (mode === 'standalone' ? source.executable ?? health.executablePath : undefined) ?? binaryPath
+    if (managed && daemonRunning && (!localVersion || localVersion !== version ||
+        typeof responsibleExecutable !== 'string' ||
+        findEnclosingAppBundlePath(responsibleExecutable) !== findEnclosingAppBundlePath(binaryPath))) {
+      attribution = 'mismatch'
+      issues.push({
+        code: 'DRIVER_SERVICE_MISMATCH',
+        severity: 'error',
+        message: '正在运行的驱动与受管版本不一致，桌面操作未执行。请核对其他应用的使用情况并手动切换驱动。',
+      })
+    }
     const owner = this.platform === 'darwin' && expectedId && typeof responsibleExecutable === 'string' &&
       (attribution === 'host' || attribution === 'standalone')
       ? await macPermissionOwner(responsibleExecutable, expectedId)
@@ -773,7 +743,7 @@ export class CuaDriverClient {
       if (attribution !== 'mismatch') attribution = 'unknown'
       permissions.accessibility = permissions.screenRecording = permissions.automation = 'unknown'
       if (installed && daemonRunning && !issues.some(i =>
-        i.code === 'EMBEDDED_ATTRIBUTION_MISMATCH' || i.code === 'PERMISSION_CHECK_FAILED')) {
+        i.code === 'EMBEDDED_ATTRIBUTION_MISMATCH' || i.code === 'DRIVER_SERVICE_MISMATCH' || i.code === 'PERMISSION_CHECK_FAILED')) {
         issues.push({
           code: 'PERMISSION_OWNER_UNVERIFIED',
           severity: 'error',
@@ -1102,7 +1072,7 @@ export class CuaDriverClient {
     if (this.isStandalonePermissionGuideRunning()) {
       return { ok: true, alreadyRunning: true }
     }
-    const binaryPath = detectStandaloneBinary(this.env)
+    const binaryPath = this.selectedBinary
     if (!binaryPath || findEnclosingAppBundlePath(binaryPath) !== appPath || this.env.YSS_CUA_STANDALONE_SOCKET?.trim()) {
       return { ok: false, alreadyRunning: false, error: '驱动自带引导无法确认当前应用，请使用工作台的「去授权」。' }
     }

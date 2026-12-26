@@ -1297,6 +1297,7 @@ export interface ProjectFactsResponse {
 }
 
 export interface DesktopMemoryStatus {
+  runtimeMissing?: boolean
   catalog: string
   projectId: string
   rss?: number

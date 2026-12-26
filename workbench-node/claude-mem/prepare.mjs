@@ -8,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
 const root = dirname(fileURLToPath(import.meta.url))
-const target = resolve(root, '../runtime/claude-mem')
 const version = '17.4.1'
 const model = 'Xenova/multilingual-e5-small'
 const rev = '761b726dd34fb83930e26aab4e9ac3899aa1fa78'
@@ -56,8 +55,7 @@ function compile(source, dir) {
   for (const name of ['LICENSE','NOTICE']) copyFileSync(join(source, name), join(dir, name))
 }
 
-export default function prepare(context) {
-  if (context && context.electronPlatformName !== 'darwin') return
+export default function prepare(target = resolve(root, '../runtime/claude-mem')) {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('macOS arm64 build host required')
   const build = createHash('sha256')
   for (const file of ['prepare.mjs','package.json','package-lock.json','worker.mjs','E5-LICENSE'])

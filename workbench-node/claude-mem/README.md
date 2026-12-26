@@ -2,7 +2,7 @@
 
 适用范围见[已确认的业务规格](../../docs/spec/2026-12-14-bot-claude-mem-search/2026-12-14-bot-claude-mem-search-spec.md)。后续能力见[记忆增强四期](../../docs/spec/2026-12-14-bot-memory-enhancements/README.md)。入口在 Bot 总览 → 治理与协同工具 → 项目事实与全文检索。选定单一工程，核对两类资料数量后启用。手动查工程私用项还要选择助手。
 
-## 随包内容
+## 增强检索扩展内容
 
 - `prepare.mjs` 从 [Claude-Mem v17.4.1](https://github.com/thedotmack/claude-mem/tree/v17.4.1) 编译 LocalEmbedder、ChromaSearchStrategy 及其依赖，保留 LICENSE 和 NOTICE。适配处禁用个人设置读取和上游查询日志，由 YSS 限定检索时间与异常处理。
 - 本机向量检索使用 [Xenova/multilingual-e5-small](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)，随附 E5-LICENSE。构建时按 SHA-256 验证源码和模型，按独立锁文件安装推理依赖，关闭安装脚本。运行时检查模型摘要、禁用远程模型和磁盘缓存。
@@ -11,18 +11,16 @@
 
 ## 构建和核验
 
-在 macOS arm64 按[桌面构建说明](../../docs/desktop-build.md)准备工作台、UI 和随包 Node。Electron Builder 的 beforePack 在构建机准备资源，首次构建需要获取依赖、源码和模型。可通过 `YSS_CLAUDE_MEM_BUILD_CACHE` 指定源码和模型的构建缓存目录。开发时也可在 workbench-node 中单独执行以下命令。
+macOS ARM64 基础构建不准备或分发模型。按[桌面构建说明](../../docs/desktop-build.md#macos-扩展组件构建与分发)独立生成签名扩展。首次构建在构建机获取依赖、源码和模型，可通过 `YSS_CLAUDE_MEM_BUILD_CACHE` 指定源码和模型缓存。扩展打包在独立目录中准备资源，排除开发文件和浏览器入口，保留 Node 的 ESM、CJS 入口、原生依赖、许可证及声明。
+
+开发时也可进入 `workbench-node` 后单独运行 `node claude-mem/prepare.mjs`，资源输出到 `runtime/claude-mem`，供本地验证。正式验收使用安装后的实际扩展目录。将 `EXT` 指向该目录的绝对路径，从测试应用的 `Contents/Resources` 执行以下命令。
 
 ```sh
-node claude-mem/prepare.mjs
-./runtime/node runtime/claude-mem/worker.mjs --verify
+./node-runtime/node "${EXT:?}/worker.mjs" --verify
+./node-runtime/node "${EXT:?}/worker.mjs" --verify --legacy-cls
 ```
 
-检查实际应用包时，进入其 Contents/Resources 目录执行以下命令。自检使用合成文本，验证本地模型、检索策略和精确命中。业务验收还需验证工作台入口、权限、撤回和清理。
-
-```sh
-./node-runtime/node claude-mem/worker.mjs --verify
-```
+自检使用合成文本，验证本地模型、检索策略和精确命中。另用隔离工程验证跳过补装后基础检索可用、补装后实际恢复增强命中，以及确认访问权限、撤回资料和清理副本。
 
 ## 故障和清理
 

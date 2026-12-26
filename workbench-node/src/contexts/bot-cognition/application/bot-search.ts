@@ -42,7 +42,7 @@ export class BotSearchService {
     })
   }
 
-  attachDesktop(directory:string, runtime:string, authority: SearchAuthority) {
+  attachDesktop(directory:string, runtime:string | undefined, authority: SearchAuthority) {
     this.memory = new ClaudeMem(directory, runtime, authority, pid => this.withIndex(index => {
       if (!this.sources.projects.has(pid)) throw new WorkbenchError('FORBIDDEN','工程已不可用。',403)
       return index.approvedMemory(pid).filter(doc => {
@@ -56,6 +56,10 @@ export class BotSearchService {
     }))
     this.metrics = new Governance(directory)
     return () => { this.metrics?.close(); return this.memory!.shutdown() }
+  }
+
+  async setMemoryRuntime(root?: string) {
+    await this.memory?.setRuntime(root)
   }
 
   memoryStatus(pid:string, action?:string, revision?:string) {

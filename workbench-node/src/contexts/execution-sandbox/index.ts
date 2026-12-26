@@ -97,7 +97,7 @@ export {
   shouldRouteBrowserToEmbedded,
 } from './domain/gui-handoff-policy.js'
 export { observedTarget, verificationFileDigest } from './application/gui-control/deferred-browser.js'
-export { GuiControlService } from './application/gui-control/gui-control-service.js'
+export { GuiControlService, detectCompatibleStandaloneDriver } from './application/gui-control/gui-control-service.js'
 export type {
   GuiApprovalDecision,
   GuiApprovalRequestPayload,

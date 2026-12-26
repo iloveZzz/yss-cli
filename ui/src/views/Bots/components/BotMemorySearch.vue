@@ -4,6 +4,7 @@ import {
   ArrowUpRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Folder,
   History, LockKeyhole, Search, ShieldCheck, Sparkles, X,
 } from '@lucide/vue'
+import { ExtensionPrompt, canOpenExtensions, shouldOfferExtension } from '@/features/desktop-extensions'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { Button } from '@/components/ui/button'
@@ -36,7 +37,7 @@ const projectLabel = (p:{name:string;id:string}) => p.name + ' · ' + p.id.slice
 const projectOptions = computed(() => [{value:'',label:'全部工程'},
   ...props.projects.map(p => ({ value: p.id, label: projectLabel(p), description: p.rootPath || p.id }))])
 const phases = {
-  unsupported:['',''], off:['未启用','当前仅使用 YSS 原搜索，可离线启用。'],
+  unsupported:['',''], off:['未启用','当前使用基础搜索，可在此工程启用增强检索。'],
   sleeping:['休眠','已释放本机索引进程。再次检索时自动恢复。'],
   restoring:['正在恢复','原搜索仍可用，恢复后请重新检索。'],
   starting:['正在准备','正在核对资料并建立本机索引，原搜索仍可用。'],
@@ -44,7 +45,7 @@ const phases = {
   fallback:['同步异常','未能核实本机模型、资料或服务状态。当前仅用原搜索，请检查安装包和工程权限。'],
   clearing:['已停用 · 清理中','已停止增强读写，正在核对检索副本和向量。'],
   retry:['已停用 · 待清理','清理尚未核实，完成前不能重新启用。'],
-  cleared:['已停用 · 已清除','本机检索副本和向量已清除，YSS 原件及预置模型已保留。'],
+  cleared:['已停用 · 已清除','本机检索副本和向量已清除，原有资料已保留。'],
 }
 const fallback = {discarded:'已调用，结果失效或超时，已回退',off:'工程未启用', unavailable:'增强不可用或准备中', excluded:'范围不适用', unsafe:'没有合规短词'}
 const pid = ref(props.initialProject || ''), assistant = ref(''), kind = ref('all'), term = ref(''), since = ref(''), until = ref('')
@@ -65,6 +66,13 @@ const dateFields = ref<HTMLElement>(), resultList = ref<HTMLElement>(), inspecto
 const dateError = computed(() => !!since.value && !!until.value && since.value > until.value)
 const denied = ref(false)
 const warning = computed(() => status.value?.phase === 'fallback' || status.value?.phase === 'retry')
+const installOpen = ref(false)
+const missing = computed(() => status.value?.runtimeMissing && ['off', 'fallback', 'cleared'].includes(status.value.phase))
+const canInstall = computed(() => canOpenExtensions.value && !props.readOnly)
+function offerInstall() {
+  shouldOfferExtension('claude-mem')
+  installOpen.value = true
+}
 const pageSize = 25
 const composing = ref(false)
 let searchRequest:AbortController | undefined, controlRequest:AbortController | undefined
@@ -185,6 +193,7 @@ watch([pid, () => props.readOnly, () => project.value?.id], () => {
   assistant.value = ''
   dialog.value = undefined
   status.value = undefined
+  installOpen.value = false
   controlError.value = ''
   if (pid.value && !project.value) { pid.value = ''; return }
   void refresh()
@@ -303,6 +312,10 @@ async function search(requested?:SearchGroup, start = 0) {
     trace.value = result.memoryTrace
     if (!feedbackNote.value) feedbackId.value = result.feedbackId ?? ''
     done.value = true
+    if (!requested && missing.value && canInstall.value && status.value?.phase === 'fallback' &&
+        result.memoryTrace?.state === 'unavailable' && shouldOfferExtension('claude-mem')) {
+      installOpen.value = true
+    }
     if (requested) {
       await nextTick()
       if (!controller.signal.aborted) resultList.value?.querySelector<HTMLElement>('#search-' + group + ' .hit')?.focus()
@@ -369,20 +382,25 @@ function origin(hit:BotSearchHit) {
       <Sparkles v-else :size="18" />
       <div class="service-copy" role="status">
         <div class="row">
-          <strong>Claude-Mem</strong>
+          <strong>本地增强检索</strong>
           <span class="bot-ui-pill" :data-tone="warning ? 'warn' : status.phase === 'ready' ? 'success' : 'neutral'">
-            {{ phases[status.phase][0] }}
+            {{ missing ? '未安装' : phases[status.phase][0] }}
           </span>
         </div>
-        <p class="mt-0.5">{{ phases[status.phase][1] }}</p>
+        <p v-if="missing" class="mt-0.5">
+          当前使用基础搜索。{{ status.phase === 'fallback' ? '已保留本工程的启用设置。' : '安装后可在本工程启用。' }}
+          <template v-if="!canInstall">请到本机桌面工作台安装扩展。</template>
+        </p>
+        <p v-else class="mt-0.5">{{ phases[status.phase][1] }}</p>
         <p v-if="status.phase === 'ready' && !status.facts && !status.personal">暂无可增强资料。</p>
       </div>
       <div class="row ml-auto">
         <Button v-if="['ready','starting','restoring','sleeping','fallback'].includes(status.phase)" variant="outline"
           :disabled="managing" @click="show('disable', $event)">停用并清理</Button>
-        <Button v-if="['off','cleared'].includes(status.phase)"
+        <Button v-if="missing && canInstall" :disabled="managing" @click="offerInstall">{{ status.phase === 'fallback' ? '补装组件' : '安装组件' }}</Button>
+        <Button v-if="!missing && ['off','cleared'].includes(status.phase)"
           :disabled="managing" @click="show('enable', $event)">{{ status.phase === 'off' ? '启用增强' : '重新启用' }}</Button>
-        <Button v-if="warning" :disabled="managing" @click="refresh(status.phase === 'retry' ? 'cleanup' : 'retry')">
+        <Button v-if="warning && !missing" :disabled="managing" @click="refresh(status.phase === 'retry' ? 'cleanup' : 'retry')">
           {{ status.phase === 'retry' ? '重试清理' : '重试准备' }}
         </Button>
       </div>
@@ -529,6 +547,7 @@ function origin(hit:BotSearchHit) {
         </section>
       </aside>
     </div>
+    <ExtensionPrompt v-if="canInstall" v-model:open="installOpen" component-id="claude-mem" @closed="refresh()" />
     <Dialog :open="!!dialog" @update:open="open => { if (!open && !managing) dialog = undefined }">
       <DialogContent v-if="status && project" class="memory-confirm" :show-close-button="!managing" @close-auto-focus.prevent="releaseDialog(); restoreFocus()">
         <DialogTitle class="pr-7">{{ shownDialog === 'enable' ? '启用本机增强检索' : '停用并清理增强副本' }}</DialogTitle>
@@ -539,9 +558,9 @@ function origin(hit:BotSearchHit) {
             <div class="row"><LockKeyhole :size="15" />工程私用记忆 <b class="ml-auto">{{ status.personal }} 条</b></div>
           </div>
           <p>纳入全部有效资料，后续自动跟随新增、修订和撤回。私用记忆按助手隔离，频道只增强共享事实。</p>
-          <p>独立环境和模型随包预置，可离线检索。索引占用本机内存，重启后重建。原始对话、工具输出和通用偏好不纳入。</p>
+          <p>模型在本机运行。索引占用本机内存，重启后重建。原始对话、工具输出和通用偏好不纳入。</p>
         </template>
-        <p v-else>立即停止本工程增强读写，清理检索副本和向量。保留 YSS 原件、原搜索、预置模型和其他工程资料。</p>
+        <p v-else>立即停止本工程增强读写，清理检索副本和向量。保留原有资料、基础搜索和已安装的组件。</p>
         <DialogFooter>
           <Button variant="outline" :disabled="managing" @click="dialog = undefined">取消</Button>
           <Button :variant="shownDialog === 'enable' ? 'default' : 'destructive'" :disabled="managing" @click="dialog && refresh(dialog)">

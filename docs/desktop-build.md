@@ -16,18 +16,21 @@ GitHub Actions 不构建可视化桌面端。按下文在本地打包，核对 S
 
 桌面发行使用当前构建环境的 Node.js。界面和服务的兼容范围见各自的 `package.json`。在同一环境中安装依赖、编译原生锁组件并打包。切换 Node.js 后重新执行构建。
 
-打包时自动从运行 electron-builder 的 `process.execPath` 复制 Node.js 和对应许可证到 `workbench-node/runtime/desktop-node/`。若本机安装没有附带许可证，可通过 `YSS_NODE_LICENSE` 指向同版本的许可证文件。从仓库根目录构建 macOS ARM64 本地候选。
+打包时自动从运行 electron-builder 的 `process.execPath` 复制 Node.js 和对应许可证到 `workbench-node/runtime/desktop-node/`。若本机安装没有附带许可证，可通过 `YSS_NODE_LICENSE` 指向同版本的许可证文件。macOS ARM64 基础包保留中英文 Electron 资源、核心服务、记忆和基础检索。检索模型与桌面控制驱动单独分发。
+
+从仓库根目录构建本地候选。如需安装扩展，请先按下文准备扩展信任配置并导出 `YSS_EXTENSIONS_CONFIG`。
 
 ```text
 pnpm --dir workbench-node install --frozen-lockfile
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 MACOSX_DEPLOYMENT_TARGET=13.5 pnpm --dir workbench-node build
-node workbench-node/claude-mem/prepare.mjs
 CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
 ```
 
-产物在 `workbench-node/release/`。在从原目录迁移前，先结束旧服务并处理未完作业。使用实际旧数据的隔离副本和独立的备份位置演练。
+产物在 `workbench-node/release/`。校验基础 ZIP 的实际大小不超过 173,015,040 字节（165 MiB），分别计算 ZIP、DMG 与扩展的 SHA-256。使用 `unzip -tq` 和 `hdiutil verify` 检查归档，解压 ZIP 并只读挂载 DMG，分别核对应用签名、ARM64 架构、Node、原生锁、界面、许可及 `Contents/Resources/desktop-extensions.json`。确认资源目录没有 `claude-mem/` 或 `cua-driver/`。即使上次构建遗留模型和驱动，本次基础包也不会复制它们。
+
+从原目录迁移前，先结束旧服务并处理未完作业。使用实际旧数据的隔离副本和独立的备份位置演练。
 
 ### 连接 iPhone
 
@@ -51,30 +54,49 @@ CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir workbench-node run package --mac --
 - 「停止本次服务」会断开连接，保留配对和长期设置。本次可手动启动，下次登录按偏好恢复。停止前逐项核对任务和设备，影响变化需重新确认。结果不明确时查「本机操作记录」，恢复不会重派已中断任务。
 - 「关闭常驻及自启」取消两项偏好。运行中的服务改为随桌面退出，已停止的服务不会被启动。仍由旧版 CLI 管理的服务请回原入口操作，桌面不会接管或停止它。
 
-### 可选内置桌面控制驱动（`cua-driver`）
+### macOS 扩展组件构建与分发
 
-macOS ARM64 内嵌构建使用 [Cua Driver 0.84.1](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.84.1)。`workbench-node/scripts/prepare-desktop.mjs` 固定了官方 macOS Universal 归档的版本和 SHA-256。独立模式继续兼容 `0.73.0` 及以上版本。
+在「本机设置 → 扩展组件」安装本地增强检索或桌面控制驱动。相同 macOS 账号的各工作台共用同版组件，独立保存启用状态和工程权限。首次使用缺失的组件时按提示安装，也可稍后导入。基础搜索仍可用。独立的外部 CuaDriver 兼容下限为 0.73.0，继续由用户管理。切换到独立驱动后需核对 CuaDriver 的辅助功能与屏幕录制权限。
 
-- **精简构建（默认）**　全新检出按上面的命令打包，运行时使用本机独立的 `CuaDriver.app`。构建不会自动下载或升级共享驱动。
-- **随包内置构建**　完成上面的编译步骤后，在仓库根目录用以下命令替换最后一条打包命令。已有官方归档时，可直接将 `YSS_CUA_DRIVER_ARCHIVE` 指向其绝对路径。
+**基础包信任配置。** 将环境变量 `YSS_EXTENSIONS_CONFIG` 指向构建机上的 JSON 文件绝对路径。文件含 `publicKey`（Ed25519 SPKI PEM 公钥字符串）和 `catalogUrl`（不带账号密码的 HTTPS 清单地址，离线候选可填空字符串）。每次构建只把这两个公开字段写入应用。省略环境变量会重置为空配置，基础服务仍可启动，客户端不信任任何扩展包。正式发行使用独立保管的长期签名密钥及可持续访问的版本清单，不在包中保存私钥、访问凭据或临时构建地址。
+
+本地联调用以下命令生成一次性测试密钥和公钥配置。在同一终端执行上面的基础包构建后，再执行扩展构建。正式签名请使用发行环境提供的密钥。
+
+```bash
+test_root="$(mktemp -d)"
+export YSS_EXTENSIONS_CONFIG="$test_root/desktop-extensions.json"
+export YSS_EXTENSION_SIGNING_KEY="$test_root/signing.pem"
+node --input-type=module <<'JS'
+import { generateKeyPairSync } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+writeFileSync(process.env.YSS_EXTENSION_SIGNING_KEY, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
+writeFileSync(process.env.YSS_EXTENSIONS_CONFIG, JSON.stringify({
+  publicKey: publicKey.export({ type: 'spki', format: 'pem' }), catalogUrl: ''
+}))
+JS
+```
+
+**扩展构建。** 在 macOS ARM64 上使用同一源码和 Node 环境，安装 `workbench-node` 的锁定依赖。将 `YSS_EXTENSION_SIGNING_KEY` 指向对应 Ed25519 私钥文件，`YSS_CUA_DRIVER_ARCHIVE` 指向 [Cua Driver 0.84.1](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.84.1) 的官方归档。准备好归档后可直接从最后一条命令开始，输出目录须尚不存在。
 
 ```bash
 version=0.84.1
 archive="cua-driver-rs-${version}-darwin-universal.tar.gz"
-cache="$(mktemp -d)"
-curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/${archive}" -o "$cache/$archive" &&
-  YSS_CUA_DRIVER_ARCHIVE="$cache/$archive" CSC_IDENTITY_AUTO_DISCOVERY=false \
-  pnpm --dir workbench-node run package --mac --arm64 --config.mac.identity=-
+export YSS_CUA_DRIVER_ARCHIVE="$(mktemp -d)/$archive"
+curl --proto '=https' -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${version}/${archive}" -o "$YSS_CUA_DRIVER_ARCHIVE"
+node workbench-node/scripts/build-desktop-extensions.mjs "$PWD/dist/extensions"
 ```
 
-校验通过后，构建会提取 ARM64 可执行文件并临时签名，将驱动写入 `workbench-node/runtime/cua-driver`，将许可证和第三方声明写入同目录的 `CUA-LICENSE`。Electron 将两者复制到 `Contents/Resources/cua-driver/`。可用该目录中的 `./cua-driver --version` 核对版本。
+脚本校验官方归档摘要，完整保留驱动原签名、辅助程序和第三方声明。另行构建[本地增强检索](../workbench-node/claude-mem/README.md)，验证默认与旧版 CLS 两种检索模式。临时目录内完成两个扩展的准备、校验和签名，全部成功后再输出。基础构建不读取驱动归档，也不准备模型。GitLab 的桌面任务同样只生成基础包。
 
-这两个文件由本机保留，后续不传归档时仍会随包复用。要恢复精简构建，先将两者移出 `runtime/`。
+**分发与验收。** `extensions.json` 是签名清单，每个 `.yssext` 由一行签名清单项和其余的 gzip 压缩 tar 数据组成。签名覆盖组件、版本、平台、架构、最低工作台版本、文件名、压缩长度、压缩摘要及解包文件树摘要。在线安装时，将清单与两个同名版本文件放在同一 HTTPS 目录，先提供文件再更新清单。离线导入只需复制相应的 `.yssext`。两种途径均使用基础包内的公钥。切勿将临时测试私钥分发或提交。
 
-- **签名与默认模式策略**：
-  - 本地无 Developer ID 证书且需要测试嵌入式 TCC 权限时，**不要跳过 codesign**（跳过会残留 Electron 默认的 `Identifier=Electron` + `Info.plist=not bound`，导致 macOS TCC 无法匹配已勾选的授权）。应显式执行绑定 Bundle ID 的 ad-hoc 签名（打包时传 `--config.mac.identity=-`，或对 `.app` 执行 `codesign --force --deep --sign -`）。
-  - 未正式签名（`adhoc`）的本地开发候选即使内置驱动也默认保持 `standalone`，避免每次重打包后 CDHash 变化导致 macOS TCC 权限失效；可在设置页显式切换测试 `embedded`。
-  - 使用正式 Developer ID 签名并通过 Apple 公证的桌面发行包（移除 `CSC_IDENTITY_AUTO_DISCOVERY=false` 并提供签名凭据），`desktop.ts` 会自动识别正式签名并在首次无配置时默认启用 `embedded` 模式，权限主体直接归属应用本身。
+在本机联调内网镜像时，可仅为本次桌面进程指定 `YSS_EXTENSIONS_CATALOG_URL`，指向同一公钥签署的 HTTPS 清单。该地址只覆盖下载来源，打包后的公钥仍取自签名应用。未配置来源时，设置页提供离线导入。本机管理操作由桌面主窗口代理，普通浏览器、移动端和只读会话不能提交安装操作。
+
+同一用户的扩展位于 `~/Library/Application Support/com.ysstech.yss-workbench-extensions/`，按签名公钥指纹区分发布方。更新基础包时沿用正式扩展公钥才能复用已有安装。当前与上一可用版本的关联按工作台分别保存。修复损坏版本时重新导入同一签名内容，未能核实的旧文件保留在原位置。测试目录参数不会隔离用户级扩展、共享驱动或 macOS 系统权限。
+
+独立核对驱动应用的 `codesign --verify --deep --strict`、`xcrun stapler validate`，在专用测试账号验证断网首次启动与授权。分别检查未装、在线安装、断网导入、损坏包和更新失败时的行为。本地候选采用临时应用签名，正式应用签名、公证和扩展签名各自核验。
+
 ### 停服维护
 
 先核对原目录、数据库身份、备份位置和在途作业。停止对应工作台服务，保留目录锁检查。关窗或关闭浏览器未必停服，需在桌面确认常驻状态。下列命令分场景选择，在 macOS 应用资源目录中运行。路径以实际安装为准。Windows 在安装目录的 `resources` 下使用 `.\node-runtime\node.exe .\app\dist\cli.js` 和相同参数。
@@ -95,7 +117,7 @@ cd /Applications/yss-workbench.app/Contents/Resources
 
 Electron 首次启动会核对 Tauri 记住的目录及数据身份。没有选过自定义目录时，Electron、CLI 和候选 DSH 插件使用相同的本机默认目录。接入自定义目录时，CLI 使用 `--data-dir`，DSH 插件使用 `YSS_DSH_DATA_DIR` 指定同一已有目录。
 
-CLI 和 DSH 只连接已核验的服务。开发时可独立运行 `workbench-node/runtime/node workbench-node/dist/cli.js serve --data-dir /absolute/test --assets /absolute/yss-cli/ui/dist --initialize`，仅使用授权的新测试目录。生产用户通过桌面启动服务。保留既有常驻偏好，插件卸载、关闭浏览器和 CLI 退出都不停止服务。
+CLI 和 DSH 只连接已核验的服务。开发时可独立运行 `node workbench-node/dist/cli.js serve --data-dir /absolute/test --assets /absolute/yss-cli/ui/dist --initialize`，仅使用授权的新测试目录。生产用户通过桌面启动服务。保留既有常驻偏好，插件卸载、关闭浏览器和 CLI 退出都不停止服务。
 
 ### 客户端联调
 

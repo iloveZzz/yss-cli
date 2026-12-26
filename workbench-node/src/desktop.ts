@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { browserLink, call, connect } from './client.js'
 import { localPath, rememberedSelection, type Selection } from './entrypoints/desktop/desktop-selection.js'
 import { applyDevUiOrigin, createDevMenu, isDevToolsEnabled, resolveDevUiOrigin } from './entrypoints/desktop/dev-mode.js'
-import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode } from './entrypoints/desktop/cua-embedded-host.js'
+import { CuaEmbeddedHost, inspectMacDesktopSigning, readSavedCuaPreferredMode, resolveBundledCuaBinary } from './entrypoints/desktop/cua-embedded-host.js'
 import { createCuaPermissionGuide, type GuideCuaStatusSnapshot } from './entrypoints/desktop/cua-permission-guide.js'
 import { createMenuBarPanel, type MenuBarAction } from './entrypoints/desktop/menu-bar.js'
 import { bindPanelMotionSource } from './entrypoints/desktop/panel-motion.js'
@@ -15,6 +15,7 @@ import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirector
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
 import { ProbeFailure, probeDesktop, assertSameInstance } from './entrypoints/desktop/connection-check.js'
 import { WindowConnection, showDiagnostic, confirmRetry, confirmCompatibility } from './entrypoints/desktop/window-connection.js'
+import { registerExtensionIpc } from './entrypoints/desktop/extension-ipc.js'
 import { openService } from './entrypoints/desktop/launch-service.js'
 import { DesktopServiceManager, serviceCommand, type ManagedConnection } from './entrypoints/desktop/service-manager.js'
 import { publishPrivateFile, readLocal } from './kernel/app-paths.js'
@@ -60,19 +61,11 @@ type Connection = ManagedConnection
 let embeddedCuaHost: CuaEmbeddedHost | null = null
 const embeddedBrowserHost = createDesktopEmbeddedBrowserHost(() => window)
 
-function resolveBundledCuaBinary(): string | undefined {
-  const binName = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
-  if (app.isPackaged) {
-    return join(process.resourcesPath, 'cua-driver', binName)
-  }
-  return process.env.YSS_CUA_EMBEDDED_BINARY?.trim() || undefined
-}
-
 function prepareEmbeddedHost(dataDir: string) {
   if (!embeddedCuaHost) {
     const signing = inspectMacDesktopSigning(process.execPath, app.isPackaged, process.env)
     embeddedCuaHost = new CuaEmbeddedHost({
-      binaryPath: resolveBundledCuaBinary(),
+      binaryPath: resolveBundledCuaBinary(app.isPackaged),
       expectedBundleId: signing.bundleId,
       isAdhocSigned: signing.isAdhocSigned,
     })
@@ -345,6 +338,13 @@ async function showWindow(session: SessionInfo, route?: string) {
   created.webContents.ipc.handle('yss:desktop-open-cua-permission-guide', openCuaGuide)
   const isWorkbenchFrame = (frame: Electron.WebFrameMain | null) =>
     !!frame && isAuthorizedFrame(frame) && /^\/(?:index\.html)?$/.test(new URL(frame.url).pathname)
+  registerExtensionIpc(created, async frame => {
+    if (!current || !isWorkbenchFrame(frame) || connecting || quitting || quitPrompt || current.service?.mode === 'stopped')
+      throw new Error('请从本机桌面窗口管理扩展。')
+    const session = await reconnectSelected(current)
+    if (!isWorkbenchFrame(frame) || connecting || quitting || quitPrompt) throw new Error('工作台连接变化，请重新核对。')
+    return session
+  })
   bindPanelMotionSource(created, isWorkbenchFrame)
   created.webContents.ipc.on('yss:connection-action', (event, action: unknown) => {
     if (!isWorkbenchFrame(event.senderFrame) || created !== window || quitting || connecting || quitPrompt) return

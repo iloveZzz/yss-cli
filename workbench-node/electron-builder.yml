@@ -6,10 +6,6 @@ directories:
   buildResources: icons
 asar: false
 npmRebuild: false
-files:
-  - dist/**
-  - build/Release/workbench_lock.node
-  - package.json
 extraResources:
   - from: ../LICENSE
     to: YSS-LICENSE.txt
@@ -18,9 +14,6 @@ extraResources:
   - from: runtime/desktop-node
     to: node-runtime
     filter: [node, node.exe, LICENSE]
-  - from: runtime
-    to: cua-driver
-    filter: [cua-driver, cua-driver.exe, CUA-LICENSE]
   - from: src/entrypoints/desktop/assets/32x32.png
     to: workbench-icon.png
   - from: src/entrypoints/desktop/assets
@@ -35,13 +28,18 @@ mac:
     NSLocalNetworkUsageDescription: 在你选定的当前私网上，让 iPhone 发现临时配对邀请并安全连接本机。
     NSBonjourServices:
       - _yss-pair._tcp
+  electronLanguages: [zh, en]
+  # Keep includes and excludes together. A negative-only mac.files adds **/* to the app.
+  files:
+    - dist/**
+    - build/Release/workbench_lock.node
+    - package.json
+    - "!node_modules/**/*.map"
+    - "!node_modules/**/*.d.{ts,mts,cts}"
+    - "!node_modules/zod/src{,/**}"
   extraResources:
-    - from: runtime/claude-mem
-      to: claude-mem
-      filter: ["**/*", "!node_modules/**"]
-    - from: runtime/claude-mem/node_modules
-      to: claude-mem/node_modules
-      filter: ["**/*", "!.bin/**"]
+    - from: runtime/desktop-extensions.json
+      to: desktop-extensions.json
   icon: icons/app-icon.icns
   minimumSystemVersion: '13.5'
   hardenedRuntime: true
@@ -54,10 +52,21 @@ mac:
     - target: zip
       arch: arm64
 win:
+  files: &desktopFiles
+    - dist/**
+    - build/Release/workbench_lock.node
+    - package.json
+  extraResources: &legacyDriver
+    - from: runtime
+      to: cua-driver
+      filter: [cua-driver, cua-driver.exe, CUA-LICENSE]
   icon: icons/app-icon.ico
   target:
     - target: nsis
       arch: x64
+linux:
+  files: *desktopFiles
+  extraResources: *legacyDriver
 nsis:
   perMachine: false
   installerIcon: icons/app-icon.ico

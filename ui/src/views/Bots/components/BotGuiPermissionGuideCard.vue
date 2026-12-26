@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { ExternalLink, RefreshCw, ShieldAlert } from '@lucide/vue'
+import { ExtensionPrompt, canOpenExtensions, needsDriver, shouldOfferExtension } from '@/features/desktop-extensions'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { dshReadOnlyView, dshWorkbenchView, errorMessage } from '@/services/workbench'
@@ -25,6 +26,7 @@ const props = defineProps<{
   operationBusy?: boolean
   stalled?: boolean
   refreshTrigger?: number
+  driverMissingTrigger?: number
   embeddedBrowserBypass?: boolean
 }>()
 
@@ -44,6 +46,12 @@ let lastAutoCheckAt = 0
 let pending: AbortController | undefined
 
 const enabled = computed(() => props.guiLevel !== 'G0' && !props.embeddedBrowserBypass)
+const installOpen = shallowRef(false)
+const missing = computed(() => needsDriver(status.value))
+function offerInstall() {
+  shouldOfferExtension('cua-driver')
+  installOpen.value = true
+}
 const canManage = computed(() => !dshWorkbenchView.value && !props.stalled)
 const hasElectronEmbeddedBridge = computed(() =>
   Boolean(
@@ -52,7 +60,7 @@ const hasElectronEmbeddedBridge = computed(() =>
   ),
 )
 
-async function refreshStatus(refresh = false) {
+async function refreshStatus(refresh = false, userAttempt = false) {
   if (!enabled.value) {
     status.value = null
     return
@@ -69,6 +77,7 @@ async function refreshStatus(refresh = false) {
     status.value = next
     if (!next.ready) {
       wasNotReady.value = true
+      if (userAttempt && canManage.value && needsDriver(next) && shouldOfferExtension('cua-driver')) installOpen.value = true
     } else if (wasNotReady.value) {
       actionNotice.value = `系统权限已就绪（${next.permissionOwnerLabel}），可直接继续发送。`
     }
@@ -114,6 +123,7 @@ watch(enabled, (isEnabled) => {
   } else {
     pending?.abort()
     status.value = null
+    installOpen.value = false
     loading.value = wasNotReady.value = false
     actionNotice.value = actionError.value = ''
   }
@@ -126,11 +136,11 @@ watch(() => props.hasActiveRound, (active, prevActive) => {
   }
 })
 
-// Refresh when parent detects a GUI_RUNTIME_NOT_READY or runtime TCC error
-watch(() => props.refreshTrigger, (next, prev) => {
-  if (next && next !== prev && enabled.value && !dshReadOnlyView.value && !props.stalled) {
-    void refreshStatus(true)
-  }
+// Only a rejected send can open the opt-in prompt. Revisiting a historical
+// error or checking permissions should only refresh the inline diagnosis.
+watch([() => props.refreshTrigger, () => props.driverMissingTrigger], ([, attempt], [, previous]) => {
+  if (enabled.value && !dshReadOnlyView.value && !props.stalled)
+    void refreshStatus(true, attempt !== previous)
 })
 
 const missingPermissions = computed<Array<{ key: GuiPermissionKind; label: string }>>(() => {
@@ -220,7 +230,7 @@ async function restartEmbedded() {
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
         <ShieldAlert :size="14" aria-hidden="true" />
-        <span>{{ status.ready ? '桌面控制系统权限已就绪' : '桌面控制未就绪 · 系统权限引导' }}</span>
+        <span>{{ status.ready ? '桌面控制系统权限已就绪' : missing ? '桌面控制需要兼容的驱动' : '桌面控制未就绪 · 系统权限引导' }}</span>
         <Badge variant="outline" class="text-[11px]">{{ modeLabel }}</Badge>
         <Badge v-if="status.permissionOwnerBundleId" variant="secondary" class="text-[11px]">
           授权主体：{{ status.permissionOwnerLabel }}
@@ -246,6 +256,9 @@ async function restartEmbedded() {
     </p>
     <div v-else-if="canManage" class="flex flex-wrap items-center justify-end gap-1.5">
       <template v-if="!status.ready">
+        <Button v-if="missing && canOpenExtensions" type="button" size="sm" :disabled="busy || loading || hasActiveRound" @click="offerInstall">
+          补装桌面控制驱动
+        </Button>
         <Button
           v-for="perm in missingPermissions.slice(0, 1)"
           :key="perm.key"
@@ -277,7 +290,7 @@ async function restartEmbedded() {
           @click="refreshStatus(true)"
         >
           <RefreshCw :size="12" aria-hidden="true" />
-          <span>{{ loading ? '检测中…' : '已完成授权，重新检测' }}</span>
+          <span>{{ loading ? '检测中…' : missing ? '重新检测' : '已完成授权，重新检测' }}</span>
         </Button>
         <Button
           type="button"
@@ -303,4 +316,5 @@ async function restartEmbedded() {
       </template>
     </div>
   </section>
+  <ExtensionPrompt v-if="canOpenExtensions" v-model:open="installOpen" component-id="cua-driver" @closed="refreshStatus(true)" />
 </template>

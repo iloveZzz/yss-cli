@@ -319,3 +319,13 @@ export class CuaEmbeddedHost {
     this.removeDescriptor()
   }
 }
+
+export function resolveBundledCuaBinary(packaged: boolean): string | undefined {
+  // A leftover binary from a previous embedded build is not a standalone app.
+  if (packaged && process.platform === 'darwin' && process.arch === 'arm64') return undefined
+  const binName = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'
+  if (packaged) {
+    return join(process.resourcesPath, 'cua-driver', binName)
+  }
+  return process.env.YSS_CUA_EMBEDDED_BINARY?.trim() || undefined
+}

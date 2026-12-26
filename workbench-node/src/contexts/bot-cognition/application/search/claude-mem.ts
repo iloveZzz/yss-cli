@@ -6,7 +6,7 @@ import type { SearchEntry } from './local-index.js'
 
 type Phase = 'off' | 'sleeping' | 'restoring' | 'starting' | 'ready' | 'fallback' | 'clearing' | 'retry' | 'cleared'
 type Saved = { owner:string, enabled:boolean, cleared?:boolean }
-type State = Saved & { lease:string, phase:Phase, digest?:string, process?:MemoryProcess, closing?:Promise<void>, epoch?:number, update?:Promise<void>, lastUsed?:number, updatedAt?:string }
+type State = Saved & { lease:string, phase:Phase, restorePending?:boolean, digest?:string, process?:MemoryProcess, closing?:Promise<void>, epoch?:number, update?:Promise<void>, lastUsed?:number, updatedAt?:string }
 type Catalog = (pid:string) => SearchEntry[]
 const conflict = () => new WorkbenchError('CONFLICT','资料或状态已变化，请重新核对。',409)
 const denied = () => new WorkbenchError('FORBIDDEN','工程或当前身份已无法核实。',403)
@@ -24,7 +24,7 @@ export class ClaudeMem {
 
   private lease(pid:string) { return join(this.directory,'claude-mem-' + sha256(pid)) }
 
-  constructor(private readonly directory:string, private readonly runtime:string, private readonly authority:SearchAuthority,
+  constructor(private readonly directory:string, private runtime:string | undefined, private readonly authority:SearchAuthority,
     private readonly catalog:Catalog) {
     this.journal = join(directory,'claude-mem-projects.json')
     try {
@@ -32,11 +32,39 @@ export class ClaudeMem {
       for (const [pid,saved] of Object.entries(data) as [string,Saved][]) {
         if (typeof saved.owner !== 'string' || typeof saved.enabled !== 'boolean') throw conflict()
         this.states.set(pid,{owner:saved.owner,enabled:saved.enabled,lease:this.lease(pid),
-          phase:saved.enabled?'starting':saved.cleared?'cleared':'retry'})
+          phase:saved.enabled?(runtime?'starting':'fallback'):saved.cleared?'cleared':'retry'})
       }
     } catch (err) { if (!missing(err)) throw err }
     this.timer = setInterval(() => this.changed(), 15_000)
     this.timer.unref()
+    this.changed()
+  }
+
+  /** Switch only the worker assets. Opt-in and authorization belong to the project. */
+  async setRuntime(root?: string) {
+    if (this.closed || this.runtime === root) return
+    this.runtime = undefined
+    // Invalidate in-flight updates before waiting for the old children to exit.
+    await Promise.all([...this.states.values()].map(async state => {
+      if (!state.enabled && !state.process) return
+      state.epoch = (state.epoch ?? 0) + 1
+      if (state.enabled) {
+        state.phase = 'fallback'
+        state.digest = state.updatedAt = undefined
+        state.lastUsed = undefined
+      }
+      if (state.process) {
+        await this.release(state)
+        verifyReleased(state.lease)
+      }
+    }))
+    if (this.closed || !root) return
+    this.runtime = root
+    for (const state of this.states.values()) {
+      if (!state.enabled) continue
+      state.phase = 'starting'
+      state.restorePending = true
+    }
     this.changed()
   }
 
@@ -63,7 +91,7 @@ export class ClaudeMem {
   }
 
   changed() {
-    if (this.closed || !this.states.size) return
+    if (this.closed || !this.runtime || !this.states.size) return
     if (this.pending) { this.dirty = true; return }
     this.pending = true
     queueMicrotask(async () => {
@@ -79,10 +107,10 @@ export class ClaudeMem {
           }
           try {
             const owner = await this.owner(pid)
-            if (this.closed || this.states.get(pid) !== state || !state.enabled) return
+            if (this.closed || !this.runtime || this.states.get(pid) !== state || !state.enabled) return
             if (owner !== state.owner) throw denied()
             const rows = this.catalog(pid)
-            if (state.phase !== 'fallback' && state.digest !== digest(rows)) this.start(pid, state, rows)
+            if ((state.phase !== 'fallback' || state.restorePending) && state.digest !== digest(rows)) this.start(pid, state, rows)
           } catch {
             if (!this.closed && this.states.get(pid) === state && state.enabled) this.fail(state)
           }
@@ -111,11 +139,17 @@ export class ClaudeMem {
   }
 
   private start(pid:string, state:State, rows:SearchEntry[], rebuild = false) {
+    const runtime = this.runtime
+    if (!runtime) {
+      state.phase = 'fallback'
+      return
+    }
+    state.restorePending = false
     const stamp = digest(rows)
     const epoch = state.epoch = (state.epoch ?? 0) + 1
     state.phase = state.phase === 'sleeping' ? 'restoring' : 'starting'
     state.digest = stamp
-    const current = () => !this.closed && this.states.get(pid) === state && state.enabled && state.epoch === epoch
+    const current = () => !this.closed && this.runtime === runtime && this.states.get(pid) === state && state.enabled && state.epoch === epoch
     const run = async () => {
       if (state.closing) await state.closing
       if (!current()) return
@@ -125,7 +159,7 @@ export class ClaudeMem {
       const latest = this.catalog(pid)
       if (digest(latest) !== stamp) return this.start(pid,state,latest)
       if (!state.process) {
-        const proc = new MemoryProcess(this.runtime, state.lease, () => {
+        const proc = new MemoryProcess(runtime, state.lease, () => {
           if (state.enabled && state.process === proc && !state.closing && !this.closed) this.fail(state)
         })
         state.process = proc
@@ -172,7 +206,7 @@ export class ClaudeMem {
       this.states.delete(pid)
       state = undefined
     }
-    const revision = () => sha256(JSON.stringify([pid,owner,stamp,state?.phase ?? 'off']))
+    const revision = () => sha256(JSON.stringify([pid,owner,stamp,state?.phase ?? 'off',this.runtime ?? null]))
     if (action) {
       if (!expected || expected !== revision()) throw conflict()
       if (action === 'enable' && (!state || state.phase === 'cleared')) {
@@ -191,7 +225,7 @@ export class ClaudeMem {
       else throw conflict()
     } else if (state?.enabled && state.phase !== 'sleeping' && state.phase !== 'fallback' && stamp !== state.digest) this.start(pid,state,rows)
     const facts = rows.filter(r => r.type === 'project_fact').length
-    return {projectId:pid,catalog:sha256(owner+stamp),phase:state?.phase ?? 'off',rss:state?.process?.rss ?? 0,updatedAt:state?.updatedAt,facts,personal:rows.length-facts,revision:revision()}
+    return {projectId:pid,runtimeMissing:!this.runtime,catalog:sha256(owner+stamp),phase:state?.phase ?? 'off',rss:state?.process?.rss ?? 0,updatedAt:state?.updatedAt,facts,personal:rows.length-facts,revision:revision()}
   }
 
   generation(pid:string) {

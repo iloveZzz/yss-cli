@@ -15,6 +15,7 @@ export interface DesktopOpenApp {
 }
 
 interface DesktopWindowBridge {
+  manageExtensions?: (input: unknown) => Promise<unknown>
   platform?: string
   getWindowState?: () => Promise<DesktopWindowState | null>
   onWindowStateChanged?: (listener: (state: DesktopWindowState) => void) => () => void
@@ -31,6 +32,7 @@ function getBridge(): DesktopWindowBridge | undefined {
 
 const initialBridge = typeof window !== 'undefined' ? getBridge() : undefined
 
+export const manageDesktopExtensions = initialBridge?.manageExtensions
 export const chooseDesktopProjectDirectory = initialBridge?.chooseProjectDirectory
 export const isDesktopElectron = Boolean(initialBridge?.getWindowState)
 export const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)

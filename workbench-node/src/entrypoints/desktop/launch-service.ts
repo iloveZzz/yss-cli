@@ -18,8 +18,12 @@ export async function launchService(
     ...process.env,
     ...cuaEnv,
   }
-  if (process.platform === 'darwin' && process.arch === 'arm64')
-    environment.YSS_CLAUDE_MEM_RUNTIME = join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(),'runtime'), 'claude-mem')
+  // Only the service's verified extension selection may supply executable assets.
+  delete environment.YSS_CLAUDE_MEM_RUNTIME
+  if (app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64') {
+    environment.YSS_CUA_EMBEDDED_DISABLED = '1'
+    for (const name of ['BINARY', 'SOCKET', 'AVAILABLE']) delete environment[`YSS_CUA_EMBEDDED_${name}`]
+  }
   delete environment.NODE_OPTIONS
   delete environment.NODE_PATH
   delete environment.ELECTRON_RUN_AS_NODE

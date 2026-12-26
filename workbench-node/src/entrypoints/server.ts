@@ -44,6 +44,9 @@ import { registerProjectAndSpecRoutes } from '../transport/http/routes/projects-
 import { registerChannelHomeRoutes } from '../transport/http/routes/channel-home.js'
 import { registerOpenUiSettingsRoutes } from '../transport/http/routes/openui-settings.js'
 import { registerBotTraceDiagnosisRoutes } from '../transport/http/routes/bot-trace-diagnosis.js'
+import { detectCompatibleStandaloneDriver } from '../contexts/execution-sandbox/index.js'
+import { DesktopExtensions } from '../runtime/desktop-extensions/manager.js'
+import { registerDesktopExtensions } from '../transport/http/routes/desktop-extensions.js'
 import { registerDesktopService, type DesktopOwner } from '../transport/http/routes/desktop-service.js'
 import { terminalJobStatus } from '../kernel/storage/history.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
@@ -115,9 +118,8 @@ export async function startServer(
     throw error
   }
   if (options.sourceKind === 'desktop' && process.platform === 'darwin' && process.arch === 'arm64') {
-    const runtime = process.env.YSS_CLAUDE_MEM_RUNTIME ?? join(process.execPath,'..','..','claude-mem')
     try {
-      const close = services.botSearch.attachDesktop(store.directory,runtime,async pid => {
+      const close = services.botSearch.attachDesktop(store.directory, undefined, async pid => {
         const team = services.teamBridge.team
         const ids = services.deliveryRepo.teamIdsForProject(pid)
         const identity = team.memoryIdentity()
@@ -303,6 +305,18 @@ export async function startServer(
   app.use('/api', apiAuthGateMiddleware(ctx))
   app.use('/api', ...apiJsonAndActiveMiddleware(ctx))
 
+  let extensions: DesktopExtensions | undefined
+  if (options.sourceKind === 'desktop' && process.platform === 'darwin' && process.arch === 'arm64') {
+    extensions = new DesktopExtensions(store.directory, store.databaseId, build.version, {
+      external: detectCompatibleStandaloneDriver,
+      memory: root => services.botSearch.setMemoryRuntime(root),
+      driver: binary => services.guiControl.setManagedCuaDriver(binary),
+      busy: () => services.guiControl.isCuaDriverBusy(),
+    })
+    lifetime.add('desktop-extensions', () => extensions!.close())
+    await extensions.restore()
+  }
+  registerDesktopExtensions(app, ctx, extensions)
   registerViewRoutes(app, ctx)
   registerProjectAndSpecRoutes(app, ctx, previews)
   registerChannelHomeRoutes(app, ctx, engineering)

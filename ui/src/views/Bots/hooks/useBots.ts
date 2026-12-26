@@ -112,6 +112,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   const failedRead = shallowRef<{ id: string; message: string }>()
   const conversationReadError = computed(() => failedRead.value?.id === selected.value ? failedRead.value?.message ?? '' : '')
   const errors = reactive<Record<string, string>>({})
+  const driverMissingSignal = shallowRef(0)
   const catalogError = shallowRef('')
   const avatarError = shallowRef('')
   const editors = reactive<Record<string, Editor>>({})
@@ -1221,6 +1222,8 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     } catch (cause) {
       errors[id] = errorMessage(cause)
       if (pending && definitiveRejection(cause)) {
+        if (selected.value === id && cause instanceof ApiError && cause.context.driverMissing === 'true')
+          driverMissingSignal.value++
         try {
           await releaseRejectedReceipt(id, pending)
         } catch {
@@ -1604,7 +1607,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   return { currentDraftOrigin, reviewOriginChanged, chooseDraftCopy, submissionBlocked, appendVisualDraft, discardTemporaryDraft, acknowledgeSupplement, infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
     switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
-    inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,
+    inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, driverMissingSignal, catalogError, lastSeen,
     optimisticRounds, profileOwner, channelOwner, choose, openOverview, refreshCatalog, open, updateHandoff, changeCatalog, changeConversation, cleanChat, changeDraft, saveDraft,
     send, stop, verifyStop, stopRequests, verifyReceipt, withdrawableRequest, updateRound, pendingReceipts, pendingRequestId, reconcileOverviewReceipts,
     rememberReceipt, changeTaskDetails, appendDraftImage, sessionBlocked, saveConversation, branchConversation, saveAssistantAvatar, avatarError }
