@@ -85,6 +85,7 @@ export type Decision = {
   answer?: string
   answeredAt?: string
   receivedAt?: string
+  previousRound?: boolean
   review?: {
     spec?: string
     proof: string
@@ -112,12 +113,22 @@ export type Work = {
   // Computed on read against evidence accessible to this viewer.
   confirmed?: string[]
   canDispatch?: boolean
+  canResumeSelf?: boolean
+  manualActor?: string
+  lastEndedRevision?: number
   id: string
   number: number
   revision: number
   parent: string
   personal: boolean
   reminderDone: boolean
+  reminderRequest?: string
+  // Local projection only. Never sent as part of a shared task.
+  hasReminder?: boolean
+  originLink?: { team:string; task:string; title:string }
+  dispatchRequest?: string
+  dispatchTarget?: { conversation: string; tag: string }
+  completion?: 'candidate' | 'writeback'
   channel: string
   title: string
   product: string
@@ -148,6 +159,13 @@ export type Work = {
   remoteOrigin?: boolean
   unavailableReview?: string
 }
+// Assignment alone does not start a Bot. Its first accepted attempt advances the task.
+export function awaitingBotStart(t: Work) {
+  return !t.personal && t.stage === '待开始' && !!t.executor && t.executor !== 'human' && !t.attempts.length
+}
+export function workStatus(t: Work) {
+  return t.stage === '已结束' ? t.result ?? '结果待核实' : t.stage
+}
 export type BoardChannel = {
   id: string
   name: string
@@ -164,6 +182,7 @@ export type BoardChannel = {
     project: string
     skills: string[]
     runtime: string
+    deliveryTag?: string
     available: boolean
     blocked?: string
   }[]
@@ -172,6 +191,7 @@ export type BoardSnapshot = {
   actor: string
   identity: string
   tasks: Work[]
+  related?: Work[]
   members: { id: string; roles: Access[] }[]
   projects: { id: string; name: string }[]
   specs: { id: string; title: string; project: string; versions?: string[] }[]
@@ -184,6 +204,11 @@ export type BoardAction =
   | {
       kind: 'create'
       initialBot?: string
+      startSelf?: boolean
+      independent?: boolean
+      dispatchRequest?: string
+      dispatchTarget?: { conversation: string; tag: string }
+      completion?: 'candidate' | 'writeback'
       title: string
       product: string
       owner: string
@@ -210,9 +235,12 @@ export type BoardAction =
       reason: string
     }
   | { kind: 'move'; parent: string; targetRevision?: number; descendants?: string[] }
-  | { kind: 'remind'; done: boolean }
+  | { kind: 'remind'; done: boolean; previous?: string }
+  | { kind: 'owner'; owner: string }
   | { kind: 'stage'; stage: Stage; reason: string; result?: Result }
   | { kind: 'verifyExit'; job: string; reason: string }
+  | { kind: 'resumeSelf' }
+  | { kind: 'attachBot'; channel: string; executor: string; conversation: string; tag: string }
   | { kind: 'assign'; executor: string; reason: string }
   | { kind: 'attempt'; attempt: Attempt }
   | { kind: 'ask'; id: string; to: string; question: string; options: string[]; expires?: string; job?: string; input?: string }

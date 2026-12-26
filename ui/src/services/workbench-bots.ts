@@ -841,7 +841,7 @@ export function botSendScope(workspace?: BotHomeWorkspace | null, home?: string)
   }
 }
 
-type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted'; canWithdraw?: boolean }
+type BotReceipt = { state: 'accepted'; job: BotRound } | { state: 'pending' | 'notAccepted'; canWithdraw?: boolean; unreserved?: boolean }
 
 const resource = (id: string) => '/api/bots/' + encodeURIComponent(id)
 const round = (id: string, job: string) => resource(id) + '/rounds/' + encodeURIComponent(job)

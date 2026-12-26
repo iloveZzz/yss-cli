@@ -342,6 +342,8 @@ class TeamStore {
       for (const t of tasks) {
         if (origins.has(t.id) && origins.get(t.id)!==binding) {
           t.remoteOrigin=true
+          delete t.dispatchTarget
+          delete t.dispatchRequest
           t.attempts=t.attempts.map(a=>({...a,conversation:'',skills:[],delegation:undefined}))
         }
       }

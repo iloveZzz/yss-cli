@@ -199,7 +199,7 @@ watch(tab, async (next, before) => {
     <div class="reader-top">
       <img v-if="reader?.projectId" :src="appearance.iconFor(reader.projectId).src" width="42" height="42" alt="" />
       <div class="min-w-0 reader-title">
-        <WorkbenchBreadcrumb :title="reader?.title ?? '规格'" :ancestors="[{ label: '规格', to: list }]" />
+        <WorkbenchBreadcrumb :title="reader?.title ?? '规格'" :ancestors="[{ label: list.split('?')[0] === '/tasks' ? '返回任务' : '规格', to: list }]" />
       <div v-if="reader" class="source-line">
         <span v-if="team" class="font-medium">团队共享</span>
         <span v-if="reader.projectName" class="project-name font-medium" :title="reader.projectName">{{ reader.projectName }}</span>

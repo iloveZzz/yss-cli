@@ -224,6 +224,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
       error.value = '上次操作结果待核实，请先核对原请求。'
       return Promise.resolve(undefined)
     }
+    if (action.kind === 'remind' && task?.reminderRequest) action = {...action, previous:task.reminderRequest}
     return submit({ key, action, task: task?.id ?? '', revision: task?.revision ?? 0 })
   }
   watch(

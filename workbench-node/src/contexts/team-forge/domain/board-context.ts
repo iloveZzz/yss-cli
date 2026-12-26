@@ -5,6 +5,7 @@ export type BoardContext = {
   actor: string
   now: string
   shared: boolean
+  verifiedJob?: string
   can: (actor: string, project: string, role: Access, clauses?: string[]) => boolean
   reader: (spec: string, version?: string) => SpecReader | undefined
   verify: (proof: Proof, task: Work, viewer?: string) => boolean

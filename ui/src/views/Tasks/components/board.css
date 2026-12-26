@@ -13,6 +13,13 @@
   font-size: 24px;
   font-weight: 650;
 }
+.acb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: min-content;
+}
 .acb-line,
 .acb-tools,
 .acb-states,
@@ -280,6 +287,12 @@
 .acb-ac {
   grid-template-columns: minmax(0, 2.5fr) minmax(90px, 0.6fr) minmax(70px, 0.5fr) minmax(100px, 1.4fr) 32px;
 }
+.acb-linked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+}
 .acb-todo {
   grid-template-columns: minmax(0, 4fr) 140px 115px 90px;
   min-height: 64px;
@@ -343,11 +356,12 @@
 }
 .acb-sheet .accent,
 .task-page .accent,
-[data-stage='已结束'],
+[data-stage='成功'],
 [data-stage='有在办'],
 [data-stage='进行中'] {
   color: var(--acb-accent);
 }
+[data-stage='未达成'],
 [data-stage='待确认'],
 [data-stage='等待中'] {
   color: light-dark(#924800, #ffbc79);
@@ -621,7 +635,7 @@
   .acb-tools .acb-filter {
     display: flex;
   }
-  .acb-tools:not(.more) > [data-slot='select-trigger'],
+  .acb-tools:not(.more) > [data-slot='select-trigger']:not(.active-type),
   .acb-tools:not(.more) > code,
   .acb-tools > .grow,
   .acb-head,

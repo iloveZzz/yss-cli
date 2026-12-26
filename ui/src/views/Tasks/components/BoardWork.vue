@@ -4,19 +4,22 @@ import { Ellipsis, Bot, ChevronRight, Layers, ListChecks, BookOpen, ArrowRight, 
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import BoardIntake from './BoardIntake.vue'
+import type { ProgressDraft } from '../hooks/boardReturn'
 import type { IntakeSession } from '../hooks/useIntake'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect from '@/components/SingleSelect.vue'
 import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
-import { attemptFinished, attemptHalted, branchKey, reviewConflict, type Signoff, supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
+import { awaitingBotStart, boardPrompt, workStatus, attemptFinished, attemptHalted, branchKey, reviewConflict, type Signoff, supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
 import { readSpec, type Reader } from '@/services/spec-reader'
 import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
 import { person, executor, choices, fromEvidence } from '../schemas/board'
-const props = defineProps<{ drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
+const props = defineProps<{ progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
 const emit = defineEmits<{
+  configureChannel: []
+  dispatch: []
   refresh: []
   reload: []
   draft: [key: string, value: { answer: string; reason: string }]
@@ -35,8 +38,25 @@ const t = computed(() => props.task)
 const kids = computed(() => props.board.tasks.filter((c) => c.parent === t.value.id))
 const unfinishedChildren = computed(() => kids.value.filter(c => c.stage !== '已结束').length)
 const parent = computed(() => props.board.tasks.find((c) => c.id === t.value.parent))
-const channel = computed(() => props.board.channels.find((c) => c.id === t.value.channel))
-const manage = computed(() => canManage(t.value, props.board))
+const bindChannel = ref('')
+const canAttach = computed(() => !props.team && !t.value.channel && !t.value.executor && !t.value.parent &&
+  !kids.value.length && !t.value.attempts.length && !t.value.dispatchRequest && !t.value.completion &&
+  t.value.creator === props.board.actor && t.value.stage === '待开始' && !t.value.blocked && !hasPendingRequest(t.value))
+const eligibleChannels = computed(() => props.board.channels.filter(c => c.members.some(m =>
+  m.available && m.deliveryTag && t.value.projects.includes(m.project) &&
+  (t.value.responsibility !== '独立审查' || m.skills.includes('code-review')) &&
+  !reviewConflict(props.board.tasks, t.value, m.id))))
+const channel = computed(() => t.value.channel
+  ? props.board.channels.find(c => c.id === t.value.channel)
+  : eligibleChannels.value.find(c => c.id === bindChannel.value))
+const pendingBot = computed(() => awaitingBotStart(t.value))
+const showDispatch = computed(() => !!t.value.dispatchRequest && t.value.creator === props.board.actor &&
+  !t.value.attempts.length && t.value.stage !== '已结束')
+const dispatchMember = computed(() => channel.value?.members.find(m => m.id === t.value.executor))
+const matchingTarget = computed(() => !!dispatchMember.value?.available && !!dispatchMember.value.deliveryTag &&
+  t.value.dispatchTarget?.tag === dispatchMember.value.deliveryTag &&
+  t.value.dispatchTarget.conversation === channel.value?.conversation)
+const manage = computed(() => !t.value.hidden && canManage(t.value, props.board))
 const scroller = ref<HTMLElement>()
 const selectedRequest = computed(() => t.value.decisions.find(d => decisionKey(d) === props.targetRequest))
 const missing = computed(() => {
@@ -81,14 +101,23 @@ const branch = ref('')
 const agreement = ref<Signoff[]>([])
 const agreementIssue = computed(() => scopeIssue(agreement.value,t.value.scope?.clauses ?? []))
 const confirmedCount = computed(() => t.value.signoffs?.filter(i => t.value.confirmed?.includes(branchKey(i))).length ?? 0)
+const newOwner = ref('')
+const ownerOptions = computed(() => props.board.members.filter(m => m.id !== t.value.owner &&
+  m.roles.includes('manage') && m.roles.includes('view')).map(m => ({value:m.id,label:person(m.id)})))
 const activeAttempt = computed(() => t.value.attempts.find(a => !attemptFinished(a.status)))
+const canChangeOwner = computed(() => props.team && manage.value && !props.board.notice && t.value.shared &&
+  !t.value.hidden && !ended.value && !t.value.blocked && !t.value.personal && ownerOptions.value.length &&
+  !hasPendingRequest(t.value) && !activeAttempt.value && !t.value.dispatchRequest)
+const quickFinish = computed(() => t.value.stage === '进行中' && !unfinishedChildren.value && !t.value.needsAcceptance &&
+  (t.value.personal || t.value.executor === 'human') && !t.value.attempts.length)
 const canFinish = computed(() => {
   const task = t.value
-  if ((task.personal && task.stage === '等待中') || task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
+  if (task.completion || (task.personal && task.stage === '等待中') || task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
   return !task.needsAcceptance ||
     (task.stage === '待确认' && !!task.signoffs?.length && confirmedCount.value === task.signoffs.length)
 })
 const statusOptions = computed(() => {
+  if (pendingBot.value) return ['取消', '未达成']
   const active = activeAttempt.value
   if (active) return attemptHalted(active.status) ? ['取消'] : ['等待中', '取消']
   return ['进行中', '等待中', '待确认', ...(canFinish.value ? ['成功'] : []), '取消', '未达成']
@@ -96,10 +125,32 @@ const statusOptions = computed(() => {
 const supplement = ref('')
 const uncovered = ref('')
 const candidate = ref('')
+// Preselect the only eligible channel, never a recipient. Restoring a draft
+// must not silently redirect an earlier recipient to a different channel.
+watch([canAttach, eligibleChannels, bindChannel], ([allowed, channels, selected]) => {
+  if (allowed && !selected && !candidate.value && channels.length === 1) bindChannel.value = channels[0].id
+}, { immediate: true })
 
 const corrections = ref<Record<string, string>>({})
 const reviewAction = ref('')
-// Keep unsubmitted inputs on this sheet's return stack only.
+const scopeKey = computed(() => JSON.stringify([t.value.projects, t.value.scope?.spec, t.value.scope?.path,
+  t.value.scope?.version, t.value.scope?.basis, t.value.blocked, t.value.comparison]))
+const savedDraft = computed(() => manage.value ? props.progressDrafts.get(t.value.id) : undefined)
+const outdated = computed(() => !!savedDraft.value &&
+  (savedDraft.value.revision !== t.value.revision || savedDraft.value.scope !== scopeKey.value))
+function discardProgress() {
+  props.progressDrafts.delete(t.value.id)
+  reason.value = ''
+  reviewAction.value = ''
+}
+function restoreProgress() {
+  const draft = savedDraft.value
+  if (!draft || ended.value || !manage.value) return
+  reviewAction.value = outdated.value ? '' : draft.reviewAction
+  reason.value = draft.reason
+}
+if (!outdated.value) restoreProgress()
+// Keep other unsubmitted inputs on the nested return stack only.
 const adding = ref(false)
 const delivery = ref<HTMLDetailsElement>()
 const handoffPanel = ref<HTMLDetailsElement>()
@@ -109,7 +160,7 @@ const childButton = ref<HTMLElement>()
 const pending = computed(() => t.value.decisions.find(d => actionable(t.value,d,props.board)))
 const primaryAction = computed(() => {
   if (ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
-  if (!t.value.personal && !t.value.executor && t.value.stage === '待开始') return ''
+  if (pendingBot.value || (!t.value.personal && !t.value.executor && t.value.stage === '待开始')) return ''
   if (t.value.stage === '等待中') return '解除等待'
   if (t.value.stage === '待开始') return t.value.personal ? '开始跟进' : '开始处理'
   return t.value.stage === '待确认' ? '查看并更新进度' : '更新进度'
@@ -143,18 +194,31 @@ function closeChild() {
 }
 const inputs = reactive({
   adding,
-  reason, reviewAction, supplement, uncovered, question, options, handoff,
-  reviewer, recipient, forward, branch, agreement, candidate, corrections, redirects,
+  supplement, uncovered, question, options, handoff,
+  reviewer, recipient, forward, branch, agreement, bindChannel, candidate, corrections, redirects,
 })
 function rememberInputs() {
-  return { ...inputs }
+  return { fields: { ...inputs }, reviewAction: reviewAction.value, revision: revision.value }
 }
 function restoreInputs(saved: ReturnType<typeof rememberInputs>) {
-  Object.assign(inputs, saved)
+  if (saved.revision !== t.value.revision || !manage.value) return
+  // Progress has its own lifetime. A discarded draft must not reappear on Back.
+  if (!savedDraft.value) reviewAction.value = saved.reviewAction
+  Object.assign(inputs, saved.fields)
 }
-defineExpose({ rememberInputs, restoreInputs, closeChild, adding })
+const sourceReady = computed(() => !t.value.scope || !!source.value || !!problem.value)
+defineExpose({ rememberInputs, restoreInputs, closeChild, adding, sourceReady })
 const stale = ref(false)
 const revision = ref(props.task.revision)
+watch([reason, reviewAction], () => {
+  if (!manage.value || ended.value || t.value.revision !== revision.value) return
+  if (!reason.value.trim()) {
+    if (!outdated.value) props.progressDrafts.delete(t.value.id)
+    return
+  }
+  props.progressDrafts.set(t.value.id, { revision: revision.value, scope: scopeKey.value,
+    reason: reason.value, reviewAction: reviewAction.value })
+}, { flush: 'sync' })
 watch(
   () => props.task.revision,
   (v) => {
@@ -222,7 +286,7 @@ const choicesForBot = computed(
         reviewConflict(props.board.tasks,t.value,m.id) ? '实现与独立审查冲突' :
           t.value.responsibility === '独立审查' && !m.skills.includes('code-review') ? '缺少 code-review' : ''
       const why =
-        missing ||
+        missing || (canAttach.value && !m.deliveryTag ? '缺少授权信息' : '') ||
         (!m.available ? m.blocked || '运行时或委派不可用' : !props.team && !t.value.projects.includes(m.project) ? '工程不匹配' : '')
       return {
         value: m.id,
@@ -234,6 +298,14 @@ const choicesForBot = computed(
       }
     }) ?? [],
 )
+const attaching = computed(() => canAttach.value && candidate.value !== 'human')
+function attach() {
+  const c = channel.value
+  const m = c?.members.find(m => m.id === candidate.value)
+  if (!c || !m?.deliveryTag || !eligibleChannels.value.includes(c) ||
+      !choicesForBot.value.some(o => o.value === m.id && !o.disabled)) return
+  run({ kind: 'attachBot', channel: c.id, executor: m.id, conversation: c.conversation, tag: m.deliveryTag })
+}
 function run(a: BoardAction) {
   if (!stale.value && !props.busy) emit('run', a)
 }
@@ -283,9 +355,10 @@ function sendReview() {
     >
     <details><summary>{{ t.personal ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
     <BoardStatus :task="t">
-      <small v-if="!t.personal && !t.attempts.length">已登记 · 0 次执行</small>
+      <small v-if="!t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
+      <small v-if="t.completion">完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}。仅核对本轮隔离研发的验证器凭证。</small>
       <span v-if="t.comparison">{{ t.comparison }}</span>
-      <span v-if="t.delivered">工程交付 · {{ new Date(t.delivered).toLocaleString() }}</span>
+      <span v-if="t.delivered && t.result === '成功' && ended">工程交付 · {{ new Date(t.delivered).toLocaleString() }}</span>
       <small v-if="t.remoteOrigin && t.creator === board.actor">执行与转问请回到原工作台</small>
       <small v-if="t.hidden">已撤回共享</small>
     </BoardStatus>
@@ -295,13 +368,16 @@ function sendReview() {
         <Button v-if="!pending && manage && !ended && !t.personal && !t.executor && !t.blocked && !activeAttempt" @click="reveal(handoffPanel)">配置助手或人工接管</Button>
         <Button v-if="pending" @click="focusPending">{{ pending.review ? '查看成果并验收' : '直接答复' }}</Button>
         <Button v-if="primaryAction" @click="updateStage(t.stage === '待确认' ? '待确认' : '进行中')">{{ primaryAction }}</Button>
-        <Button v-if="primaryAction && canFinish && (t.stage === '进行中' || t.stage === '待确认')" variant="outline" @click="updateStage('成功')">完成</Button>
-      <Button v-if="ended && manage" :disabled="!!activeAttempt" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
+        <Button v-if="primaryAction && canFinish && (t.stage === '进行中' || t.stage === '待确认')" variant="outline" @click="quickFinish && !savedDraft ? run({kind:'stage',stage:'已结束',result:'成功',reason:'本人确认完成'}) : updateStage('成功')">完成</Button>
+        <Button v-if="ended && manage && !activeAttempt && !hasPendingRequest(t) && !t.blocked &&
+          (t.canResumeSelf || (team && t.personal && t.owner === board.actor && t.executor === 'human' && mayRead))"
+          @click="run({ kind: 'resumeSelf' })">由我继续</Button>
+      <Button v-else-if="ended && manage" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
         >续办原目标</Button
       >
         <span class="grow" />
         <DropdownMenu v-if="t.scope || t.log.length || t.attempts.length || (t.personal && manage)" :modal="false">
-          <DropdownMenuTrigger aria-label="更多操作" class="p-2 rounded-md hover:bg-muted"><Ellipsis /></DropdownMenuTrigger>
+          <DropdownMenuTrigger aria-label="更多操作" data-return-id="more" class="p-2 rounded-md hover:bg-muted"><Ellipsis /></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem v-if="manage && t.personal" @select="emit('move')">调整上级</DropdownMenuItem>
             <DropdownMenuItem v-if="manage && t.scope && !ended && !t.personal" @select="emit('rebind')">更正范围</DropdownMenuItem>
@@ -310,8 +386,40 @@ function sendReview() {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-        <details v-if="manage && !ended" ref="delivery" data-request="delivery" tabindex="-1" :open="targetRequest === 'delivery'">
-          <summary>{{ t.personal ? '更新状态与下一步' : '交付与状态' }}</summary>
+      <div v-if="manage && !ended && !t.hidden" class="acb-line">
+        <Button variant="ghost" @click="run({kind:'remind',done:t.personal || t.hasReminder ? !t.reminderDone : false})">{{
+          t.personal || t.hasReminder ? t.reminderDone ? '恢复提醒' : '处理提醒' : '提醒我'
+        }}</Button><small>仅自己可见，提醒不改变任务进度</small>
+      </div>
+      <details v-if="canChangeOwner">
+        <summary>更多设置</summary>
+        <div class="acb-box">
+          <label>指定负责人 · 当前 {{person(t.owner)}}
+            <SingleSelect aria-label="指定负责人" v-model="newOwner" :options="ownerOptions" />
+          </label>
+          <small>保留执行者、进度和历史，不发起新的执行。</small>
+          <Button variant="outline" :disabled="!ownerOptions.some(m=>m.value===newOwner)" @click="run({kind:'owner',owner:newOwner})">确认指定</Button>
+        </div>
+      </details>
+      <div v-if="showDispatch" class="acb-box" data-request="handoff" tabindex="-1">
+        <b>核对只读执行 · #{{ t.number }}</b>
+        <small>{{ channel?.name }} · {{ dispatchMember?.name }} · {{ board.localProjects?.find(p => p.id === dispatchMember?.project)?.name }}</small>
+        <p class="whitespace-pre-wrap">{{ boardPrompt(team, t) }}</p>
+        <small>仅向上述频道成员发送一次。先查原回执，仅在尚未受理时沿用同一请求。</small>
+        <small v-if="!matchingTarget || !t.canDispatch">原话题、助手或授权不可用，请重新核对。</small>
+        <Button :disabled="!matchingTarget || !t.canDispatch" @click="emit('dispatch')">确认并开始只读执行</Button>
+      </div>
+      <div v-if="savedDraft" class="acb-box">
+        <template v-if="outdated">
+          <b>任务或版本已变化，请核对上次未提交的说明</b>
+          <p class="preserve">{{ savedDraft.reason }}</p>
+          <Button v-if="!ended && !stale && !t.blocked" variant="outline" @click="restoreProgress(); reveal(delivery)">沿用说明，重新选择状态</Button>
+        </template>
+        <small v-else>进度草稿仅在本次会话保留，尚未提交。</small>
+        <Button variant="ghost" @click="discardProgress">放弃进度草稿</Button>
+      </div>
+        <details v-if="manage && !ended" ref="delivery" data-request="delivery" tabindex="-1" :open="targetRequest === 'delivery' || (!!savedDraft && !outdated)">
+          <summary>{{ pendingBot ? '取消或标为未达成' : t.personal ? '更新状态与下一步' : '交付与状态' }}</summary>
           <div class="acb-box">
             <SingleSelect
               v-model="reviewAction"
@@ -320,11 +428,11 @@ function sendReview() {
               :options="choices(statusOptions)"
             />
             <small v-if="t.personal && t.stage === '等待中'">先更新为进行中并说明如何解除等待，再确认完成。</small>
-            <Textarea v-model="reason" aria-label="状态说明"
+            <Textarea v-model="reason" :disabled="outdated" aria-label="状态说明"
               :placeholder="reviewAction === '等待中' ? '填写等待原因，说明还需要什么' :
                 reviewAction === '成功' ? '填写交接成果' : t.stage === '等待中' && reviewAction === '进行中' ? '说明等待如何解除' : '填写下一步或结束原因'" />
             <Button
-              :disabled="!reason.trim() || !statusOptions.includes(reviewAction)"
+              :disabled="outdated || !reason.trim() || !statusOptions.includes(reviewAction)"
               @click="
                 run(
                   ['进行中', '等待中', '待确认'].includes(reviewAction)
@@ -365,7 +473,7 @@ function sendReview() {
       </div>
       <div v-for="d in [...t.decisions].reverse()" :key="decisionKey(d)" class="acb-box"
         :data-request="decisionKey(d)" :class="{ 'request-focus': selectedRequest === d && !missing }" tabindex="-1">
-        <b>{{ d.review ? '业务验收' : d.invalid ? '已失效' : d.answer ? '已答复' : '待答问题' }} · {{ person(d.to) }} · 第 {{ displayRevision(d) }} 版</b>
+        <b>{{ d.previousRound ? '上轮业务验收' : d.review ? '业务验收' : d.invalid ? '已失效' : d.answer ? '已答复' : '待答问题' }} · {{ person(d.to) }} · 第 {{ displayRevision(d) }} 版</b>
         <p>{{ d.question }}</p>
         <template v-if="d.review">
           <strong>{{ d.review.branch }} · {{ d.review.combination }} · {{ d.review.clauses.join('、') }}</strong>
@@ -402,13 +510,21 @@ function sendReview() {
         </div>
       </div>
       <template v-if="manage && !ended">
-        <details v-if="!t.personal" ref="handoffPanel" data-request="handoff" tabindex="-1" :open="!t.executor || targetRequest === 'handoff'">
+        <details v-if="!t.personal" ref="handoffPanel" :data-request="showDispatch ? undefined : 'handoff'" tabindex="-1" :open="!t.executor || (!!t.completion && t.stage==='待开始') || (!showDispatch && targetRequest === 'handoff')">
           <summary>配置与派发</summary>
           <div class="acb-box">
+            <template v-if="canAttach">
+              <label v-if="eligibleChannels.length">选择频道
+                <SingleSelect v-model="bindChannel" aria-label="选择频道" :options="eligibleChannels.map(c => ({ value: c.id, label: c.name }))"
+                  @update:model-value="candidate = ''" />
+              </label>
+              <small v-else>当前工程没有可授权的频道助手。可配置后返回此任务，或选择人工接管。</small>
+              <Button variant="outline" @click="emit('configureChannel')">去配置频道并返回</Button>
+            </template>
             <SingleSelect
               v-model="candidate"
               aria-label="推荐助手"
-              placeholder="查看推荐助手"
+              :placeholder="canAttach && !eligibleChannels.length ? '选择人工接管' : '查看推荐助手'"
               :options="[...choicesForBot, { value: 'human', label: '人工接管' }]"
             />
             <small>{{
@@ -417,7 +533,7 @@ function sendReview() {
             <small v-if="t.canDispatch === false && t.executor && t.executor !== 'human' && t.stage === '待开始'">
               当前无法派发，请核实原端、工程范围、执行者状态与委派权限。
             </small>
-            <Input v-model="handoff" aria-label="交接说明" placeholder="交接说明、退出依据与剩余工作" />
+            <Input v-if="!attaching" v-model="handoff" aria-label="交接说明" placeholder="交接说明、退出依据与剩余工作" />
             <Button
               v-if="last?.status === 'interrupted' && t.creator === board.actor"
               :disabled="!handoff.trim()"
@@ -426,17 +542,20 @@ function sendReview() {
             >
             <small v-if="last?.status === 'interrupted' && t.creator !== board.actor">请由发起人在原工作台核实退出。</small>
             <small v-if="last?.status === 'recoveryRequired'">请先在原工作台处理待恢复作业。</small>
-            <Button :disabled="!candidate || !handoff.trim() || !!activeAttempt || hasPendingRequest(t)" @click="run({ kind: 'assign', executor: candidate, reason: handoff })"
+            <Button v-if="attaching" :disabled="!candidate || !choicesForBot.some(o => o.value === candidate && !o.disabled)" @click="attach">
+              关联并预览，不发送
+            </Button>
+            <Button v-else :disabled="!candidate || !handoff.trim() || !!activeAttempt || hasPendingRequest(t)" @click="run({ kind: 'assign', executor: candidate, reason: handoff })"
               >确认关联</Button
             >
             <Button
-              v-if="t.executor && t.executor !== 'human' && channel && !t.remoteOrigin && t.creator === board.actor && t.stage === '待开始' && t.canDispatch !== false"
+              v-if="!t.dispatchRequest && t.executor && t.executor !== 'human' && channel && !t.remoteOrigin && t.creator === board.actor && t.stage === '待开始' && t.canDispatch !== false"
               :disabled="!!t.blocked"
               @click="emit('bot', 'dispatch')"
-              >核对本次授权，前往原频道 <ArrowRight
+              >{{ t.completion ? '前往原频道授权隔离研发' : '核对本次授权，前往原频道' }} <ArrowRight
             /></Button>
             <BoardMember
-              v-if="channel && !t.blocked"
+              v-if="t.channel && channel && !t.blocked"
               :task="t"
               :team="team"
               :board="board"
@@ -481,7 +600,7 @@ function sendReview() {
         <div class="acb-line"><i v-for="k in kids" :key="k.id" :class="{ success: k.result === '成功' }" /></div>
         <button v-for="k in kids" :key="k.id" :data-child="k.id" class="acb-jump" @click="emit('open', k.id)">
           <span class="grow"><small>#{{ k.number }}</small>{{ k.title }}</span>
-          <span class="acb-badge" :data-stage="k.stage">{{ k.result || k.stage }}</span><ChevronRight />
+          <span class="acb-badge" :data-stage="workStatus(k)">{{ workStatus(k) }}</span><ChevronRight />
         </button>
       </div>
       <template v-if="manage && !ended">
@@ -496,7 +615,7 @@ function sendReview() {
       <template v-if="t.scope">
         <details v-if="t.scope.clauses.length" :open="t.personal && t.scope.clauses.length <= 3">
           <summary>关联验收 · {{ t.scope.clauses.length }} 条</summary>
-        <button v-for="id in t.scope.clauses" :key="id" class="acb-jump" @click="emit('clause', id)">
+        <button v-for="id in t.scope.clauses" :key="id" :data-return-id="'clause:' + id" class="acb-jump" @click="emit('clause', id)">
           <span class="grow"><small>{{ id }}</small>{{ mayRead ? source?.acs.find((c) => c.id === id)?.title || '条款待核实' : '原版本待核实' }}</span><ChevronRight />
         </button>
         </details>
@@ -590,6 +709,7 @@ function sendReview() {
           </button>
           <span v-else>{{ a.cleared ? '原会话已清空或不可读' : '原件受限' }}</span>
         </div>
+        <p v-if="t.delivered && (!ended || t.result !== '成功')">上轮工程交付 · {{ localTime(t.delivered) }}</p>
         <p v-for="(log, i) in t.log" :key="i">
           {{ log.by }} · {{ log.label }} <small>{{ log.at }} {{ log.scope?.version }}</small>
         </p>

@@ -1,6 +1,6 @@
 import { apiRequest } from './workbench'
 import type { BoardSnapshot, BoardCommand, BoardChannel, Proof } from '@yss/protocol/acceptance-board'
-export { candidatePrompt, attemptFinished, attemptHalted, repairCount, repairPrompt, reviewConflict, branchKey, boardPrompt, observationResult, supersedes } from '@yss/protocol/acceptance-board'
+export { awaitingBotStart, workStatus, candidatePrompt, attemptFinished, attemptHalted, repairCount, repairPrompt, reviewConflict, branchKey, boardPrompt, observationResult, supersedes } from '@yss/protocol/acceptance-board'
 export type {
   Signoff,
   BoardAction,

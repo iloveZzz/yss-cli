@@ -242,6 +242,9 @@ watch(board, (b, before) => {
     trip.value = undefined
   } else if (!from.value) trip.value = undefined
 })
+watch(() => task.value?.completion && task.value.scope?.clauses[0], clause => {
+  if (clause) repairAC.value = clause
+}, { immediate: true })
 watch(
   [() => props.conversation, team, reference, () => route.query.inspect, () => route.query.round],
   () => {
@@ -390,21 +393,22 @@ async function correct(finding: string, job: string, product: string, active: bo
     <template v-if="dispatch && task.id === reference && !task.remoteOrigin && task.stage === '待开始'">
       <span
         >{{ execution?.name || '待核对助手' }} · {{ scopeLabel }} · {{ task.scope?.version.slice(0, 12) || '工程维护' }} ·
-        {{ execution?.skills.join('、') || '未指定技能' }} · 默认只读，交付后停止</span
+        {{ execution?.skills.join('、') || '未指定技能' }} · {{ task.completion ? '仅限隔离研发，需核对授权' : '默认只读，交付后停止' }}</span
       >
-      <Button variant="outline" :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available" @click="fill">{{
+      <Button v-if="!task.completion && !task.dispatchRequest" variant="outline" :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available" @click="fill">{{
         draft.trim() ? '请先处理原草稿' : '准备只读交办，发送前核对'
       }}</Button>
-      <details v-if="task.canDispatch && task.responsibility === '实现' && task.scope?.clauses.length">
+      <details :open="!!task.completion" v-if="!task.dispatchRequest && task.canDispatch && task.responsibility === '实现' && task.scope?.clauses.length">
         <summary>委托持续研发</summary>
-        <p>选择验收条件后，可选择隔离研发或单轮逐次审批。</p>
+        <p v-if="task.completion">完成条件 · {{ task.completion==='candidate' ? '候选核验通过' : '核验通过并取得写回回执' }}</p>
+        <p v-else>选择验收条件后，可选择隔离研发或单轮逐次审批。</p>
         <SingleSelect v-model="repairAC" aria-label="本次研发范围" placeholder="选择验收条件"
           :options="task.scope.clauses.map(id => ({value:id,label:id + ' · 已用 ' + repairCount(task!,id) + '/3 轮'}))" />
         <small v-if="repairCount(task,repairAC) >= 3">返修次数已用尽，请转人工核实。</small>
         <BoardCandidate v-else :task="task" :team="team" :clause="repairAC"
           :channel="board?.channels.find(c => c.id === owner)" :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available"
           @draft="(ids, text) => emit('draft', ids, text)" />
-        <Button v-if="repairAC && repairCount(task,repairAC) < 3" variant="outline"
+        <Button v-if="!task.completion && repairAC && repairCount(task,repairAC) < 3" variant="outline"
           :disabled="!!draft.trim() || busy || !!task.blocked || !execution?.available || !repairPrompt(team,task,repairAC)"
           @click="emit('draft',[task.executor],repairPrompt(team,task,repairAC))">单轮研发 · 逐次审批</Button>
       </details>

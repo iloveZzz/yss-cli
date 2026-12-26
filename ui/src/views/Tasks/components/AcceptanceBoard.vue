@@ -1,19 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, reactive, ref, shallowRef, watch, watchPostEffect } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { RefreshCw, Plus, SlidersHorizontal, Users, ArrowLeft } from '@lucide/vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
-import { boardCombinations, type BoardAction, type Work, type Attempt, type ChannelSettings } from '@/services/acceptance-board'
+import { dispatchBoardWork } from '../hooks/dispatchBoardWork'
+import { workStatus, boardCombinations, type BoardAction, type Work, type Attempt, type ChannelSettings } from '@/services/acceptance-board'
 import { useProjectScope } from '@/hooks/useProjectScope'
-import { useBoard } from '@/features/acceptance-board'
+import { canManage, useBoard } from '@/features/acceptance-board'
 import { choices, names, progress, removed } from '../schemas/board'
 import ClauseActions from './ClauseActions.vue'
 import BoardRows from './BoardRows.vue'
-import type { IntakeSession } from '../hooks/useIntake'
+import type { IntakeSession, IntakeView } from '../hooks/useIntake'
+import { takeBoardReturn, tripAccess, visitFromBoard, type BoardFrame, type ProgressDraft } from '../hooks/boardReturn'
 import BoardIntake from './BoardIntake.vue'
 import BoardWork from './BoardWork.vue'
 import PlanDestination from './PlanDestination.vue'
@@ -36,7 +38,68 @@ const { data, reader, spec, version, busy, writing, error, readError, epoch, dra
   () => props.active,
   !!props.reading,
 )
+const dispatching = ref(false)
+async function dispatch(t:Work) {
+  const b = data.value
+  if (!b || dispatching.value || writing.value || !t.dispatchRequest || uncertain.value) return
+  dispatching.value = true
+  error.value = ''
+  const group = team.value
+  const same = () => b.identity === data.value?.identity && group === team.value &&
+    data.value?.tasks.some(w=>w.id===t.id && w.revision===t.revision && w.dispatchRequest===t.dispatchRequest)
+  try {
+    await dispatchBoardWork(b,t,group,()=>!!same())
+  } catch (e) {
+    if (same()) error.value = '任务已保留。' + (e instanceof Error ? e.message : '请核对原请求。')
+  } finally {
+    dispatching.value = false
+    await refresh()
+  }
+}
+const additional = shallowRef<Work[]>([])
+const partial = ref(false)
+const linking = ref(false)
+let linkedScope = ''
+const contextBoard = computed(() => data.value && {...data.value,related:additional.value})
+watch([data,reader,team,()=>props.reading?.doc,()=>props.view], async ([snapshot,current,group,reading,view],_,onCleanup)=>{
+  const doc = reading ?? current
+  const controller = new AbortController()
+  onCleanup(()=>controller.abort())
+  const scopeKey = snapshot?.teams.length && doc?.version && (reading || view==='scope')
+    ? JSON.stringify([snapshot.identity, snapshot.actor, snapshot.teams, group, doc.specId, doc.version]) : ''
+  if (!scopeKey || scopeKey !== linkedScope) additional.value = []
+  linkedScope = scopeKey
+  linking.value = false
+  partial.value = !!snapshot?.notice
+  if (!scopeKey || !snapshot || !doc?.version) return
+  linking.value = true
+  try {
+    const cross = await apiRequest<{identity:string;tasks:Work[];partial:boolean}>(
+      '/api/acceptance-board/related?'+new URLSearchParams({spec:doc.specId,team:group,version:doc.version}),
+      {signal:controller.signal})
+    if (controller.signal.aborted) return
+    additional.value = cross.identity===snapshot.identity ? cross.tasks : []
+    partial.value = cross.partial || cross.identity!==snapshot.identity
+  } catch {
+    if (!controller.signal.aborted) {
+      additional.value = []
+      partial.value = true
+    }
+  }
+  finally { if (!controller.signal.aborted) linking.value = false }
+})
 const selected = ref<string[]>([])
+const outsideIds = computed(() => props.reading || single.value ? [] : rows.value?.outsideIds() ?? [])
+const feedback = ref('')
+watch(() => props.view, () => { feedback.value = '' })
+function keepIntake() {
+  close()
+  feedback.value = '已在本次会话暂存，从相同入口可恢复。未新建任务或发送消息。'
+}
+function configureChannel() {
+  if (team.value && data.value?.channels.length) return showSettings()
+  visit({ path: '/bots', state: { boardChannelSetup: true } }, route.fullPath)
+}
 const readingIds = computed(() => {
   const entry = props.reading
   if (!entry) return []
@@ -65,6 +128,19 @@ const channel = ref('')
 const project = ref('')
 const settings = reactive<ChannelSettings>({ channel: '', projects: [], team: '', defaultBot: '', sync: false })
 const drafts = reactive(new Map<string, IntakeSession>())
+// This map belongs only to this authorised board. Carry it on the same
+// in-memory return trip as the intake drafts, never in history or storage.
+const progressDrafts = reactive(new Map<string, ProgressDraft>())
+function pruneProgress() {
+  const b = data.value
+  if (!b) return
+  for (const id of progressDrafts.keys()) {
+    const t = b.tasks.find(w => w.id === id)
+    if (!t || t.hidden || !canManage(t, b) || (t.scope && !b.specs.some(s => s.id === t.scope?.spec)))
+      progressDrafts.delete(id)
+  }
+}
+watch(data, pruneProgress)
 const intake = ref<InstanceType<typeof BoardIntake>>()
 const preparing = computed(() => mode.value === '准备 Bot 草稿' && intake.value?.brief !== false)
 function forgetRegistration(key: string) {
@@ -77,8 +153,13 @@ function forgetRegistration(key: string) {
 async function checkRequest() {
   const cmd = uncertain.value
   const id = await retry()
+  if (id && cmd?.action.kind === 'stage') {
+    progressDrafts.delete(id)
+    if (taskId.value === id) nonce.value++
+  }
   if (id && cmd?.action.kind === 'create') finishCreate(id, cmd.action, cmd.key)
-  else if (id && cmd?.action.kind === 'move' && mode.value === '调整上级') back()
+  else if (id && ((cmd?.action.kind === 'move' && mode.value === '调整上级') ||
+    (cmd?.action.kind === 'bind' && mode.value === '更正范围'))) back()
 }
 const mode = ref('')
 const nonce = ref(0)
@@ -89,34 +170,40 @@ const reason = ref('')
 const focus = ref<HTMLElement>()
 const work = ref<InstanceType<typeof BoardWork>>()
 const canWrite = computed(() => data.value?.members.some(m => m.id === data.value?.actor && m.roles.includes('manage')))
-type Editor = {brief:boolean;review:boolean;expanded:boolean}
-const resume = ref<Editor>()
+const resume = ref<IntakeView>()
+const restoring = shallowRef<BoardFrame>()
 const pane = () => document.querySelector<HTMLElement>('.acb-sheet .acb-scroll')
 const controlName = (el: Element) =>
-  el.getAttribute('data-child') || el.getAttribute('aria-label') || el.textContent?.trim()
+  el.getAttribute('data-return-id') || el.getAttribute('data-child') || el.getAttribute('data-work') ||
+  el.getAttribute('data-clause') || el.getAttribute('aria-label') || el.textContent?.trim()
 const summary = (el: HTMLDetailsElement) => el.querySelector('summary')?.textContent?.trim() ?? ''
-function remember() {
+function remember(): BoardFrame {
   const body = pane()
   const w = work.value
   const editor = intake.value
   return {
     task: taskId.value, clause: clauseId.value, mode: mode.value, target: target.value,
-    top: body?.scrollTop || 0, focus: document.activeElement && controlName(document.activeElement),
+    combination: combination.value,
+    top: body?.scrollTop || 0,
+    focus: document.activeElement?.closest('[role="menuitem"]') ? 'more' :
+      document.activeElement ? controlName(document.activeElement) : undefined,
     details: new Map(Array.from(body?.querySelectorAll('details') ?? [], d => [summary(d), d.open])),
     inputs: w?.rememberInputs(),
-    editor: editor && { brief: editor.brief, review:editor.review, expanded:editor.expanded },
+    editor: editor?.rememberView(),
   }
 }
-const stack = ref<ReturnType<typeof remember>[]>([])
+const stack = ref<BoardFrame[]>([])
 const backLabel = computed(() => {
-  if (intake.value?.review) return '返回填写'
+  if (work.value?.adding) return '返回计划 #' + task.value?.number
+  if (intake.value?.review && !intake.value.direct) return '返回填写'
   if (intake.value?.transferred) return '返回 Bot 草稿'
   const prior = stack.value.at(-1)
   if (!prior) return ''
   if (prior.mode === 'task') {
     const t = data.value?.tasks.find(item => item.id === prior.task)
-    return t ? (t.personal ? '返回计划 #' : '返回任务 #') + t.number : '返回上一页'
+    return t ? (t.personal && t.responsibility !== '本人处理' ? '返回计划 #' : '返回任务 #') + t.number : '返回上一页'
   }
+  if (prior.mode === '我来处理') return '返回相关工作'
   if (prior.mode === 'clause') return '返回 ' + prior.clause
   if (prior.mode === '建个人计划') return '返回计划编辑'
   return prior.editor?.brief ? '返回 Bot 草稿' : '返回交办任务'
@@ -151,6 +238,7 @@ watch([requested,reader,data], async ([scope],_,onCleanup) => {
     if (!signal.aborted) {
       if (e instanceof ApiError && [401, 403, 404].includes(e.status)) {
         drafts.clear()
+        progressDrafts.clear()
         close()
         error.value = '原版范围已失效或不再可见，请重新核对'
         return
@@ -161,7 +249,7 @@ watch([requested,reader,data], async ([scope],_,onCleanup) => {
   }
 })
 const ac = computed(() =>
-  data.value && detailReader.value ? progress(data.value.tasks, detailReader.value).find((r) => r.c.id === clauseId.value) : undefined,
+  data.value && detailReader.value ? progress([...data.value.tasks,...additional.value], detailReader.value).find((r) => r.c.id === clauseId.value) : undefined,
 )
 const evidence = computed(() => {
   const facts =
@@ -194,7 +282,7 @@ const dateLabel = (stamp?: string) =>
   stamp && !Number.isNaN(Date.parse(stamp)) ? new Date(stamp).toLocaleString('zh-CN', { hour12: false }) : stamp
 watch([clauseId, () => reader.value?.version], () => {
   combination.value = ''
-})
+}, { flush: 'sync' })
 const currentChannel = computed(() => data.value?.channels.find((c) => c.id === channel.value))
 const teams = computed(() => [
   { value: '', label: '本机工作' },
@@ -204,8 +292,8 @@ const allProjects = computed(() => [{ value: '', label: '全部工程' }, ...nam
 const list = computed(() => data.value?.channels.map((c) => ({ value: c.id, label: c.name })) ?? [])
 const sheetTitle = computed(() =>
   mode.value === '建个人计划' && task.value ? '添加子任务' :
-  mode.value === 'task' ? (task.value?.personal ? '个人计划 #' : '任务 #') + (task.value?.number ?? '不可用') : mode.value === 'clause' ? clauseId.value :
-    mode.value === '准备 Bot 草稿' && !preparing.value ? '交办任务' : mode.value,
+  mode.value === 'task' ? (task.value?.personal && task.value.responsibility !== '本人处理' ? '个人计划 #' : '任务 #') + (task.value?.number ?? '不可用') : mode.value === 'clause' ? clauseId.value :
+    mode.value === '交办任务' || (mode.value === '准备 Bot 草稿' && !preparing.value) ? '交给 Bot' : mode.value,
 )
 watch(
   data,
@@ -215,9 +303,85 @@ watch(
   },
   { immediate: true },
 )
+function visit(destination: RouteLocationRaw, link = '') {
+  if (!data.value || (props.reading && !link)) return void router.push(destination)
+  const trail = [...stack.value, remember()]
+  void visitFromBoard(router, destination, link, {
+    trail, access: tripAccess(team.value, data.value, trail), single: single.value,
+    progress: new Map(progressDrafts), drafts: new Map(drafts), trigger: focus.value && controlName(focus.value),
+    spec: spec.value, version: reader.value?.version, archive: version.value,
+    selected: [...selected.value], readingVersion: props.reading?.doc.version,
+  }).catch(() => { error.value = '无法打开目标页面，请重试' })
+}
+let returning = takeBoardReturn(route.path, route.fullPath)
+const rows = ref<InstanceType<typeof BoardRows>>()
+const linkedView = shallowRef<ReturnType<NonNullable<typeof rows.value>['rememberView']>>()
+let crossing: {
+  from:string; to:string; position:number; saved:NonNullable<typeof returning>
+  view:typeof linkedView.value; self:string[]; primary:string; project:string
+} | undefined
+function linkedParent() {
+  return crossing && route.fullPath===crossing.to && window.history.state?.position===crossing.position+1
+}
+onBeforeRouteUpdate(to => {
+  if (!crossing || to.fullPath===crossing.to) return
+  if (to.fullPath===crossing.from && window.history.state?.position===crossing.position &&
+      (!mode.value || (!backLabel.value && !writing.value))) {
+    returning = crossing.saved
+  } else if (to.fullPath!==crossing.from) crossing=undefined
+})
+function resumeTrip(saved: NonNullable<typeof returning>) {
+  if (mode.value || !data.value) return
+  if (saved.access !== tripAccess(team.value, data.value, saved.trail)) {
+    error.value = '原工作或权限已变化，请重新核对'
+    return
+  }
+  if (saved.readingVersion !== props.reading?.doc.version || saved.version && (reader.value?.specId !== saved.spec || reader.value.version !== saved.version)) {
+    error.value = '原规格版本已变化，请重新核对'
+    return
+  }
+  if (crossing?.saved===saved) {
+    selfIds.value=crossing.self
+    selfProject.value=crossing.project
+    selfPrimary.value=crossing.primary
+    crossing=undefined
+  }
+  const frame = saved.trail.pop()
+  if (!frame) return
+  sheetPosition = window.history.state?.position
+  stack.value = saved.trail
+  single.value = saved.single
+  if (saved.selected) selected.value = saved.selected
+  for (const [id, draft] of saved.progress ?? []) progressDrafts.set(id, draft)
+  pruneProgress()
+  for (const [key, session] of saved.drafts) drafts.set(key, session)
+  restore(frame)
+  void nextTick(() => {
+    focus.value = Array.from(document.querySelectorAll<HTMLElement>('.task-page button'))
+      .find(el => controlName(el) === saved.trigger && el.getClientRects().length)
+  })
+}
 watch(
   [() => data.value?.identity, () => route.query.work, () => route.query.request, () => props.active],
   () => {
+    if (returning && data.value) {
+      const saved = returning
+      returning = undefined
+      if (saved.access !== tripAccess(team.value, data.value, saved.trail)) {
+        crossing = undefined
+        error.value = '原工作或权限已变化，请重新核对'
+        return
+      }
+      if (crossing?.saved===saved) {
+        linkedView.value=crossing.view
+        void nextTick(()=> { linkedView.value=undefined })
+      }
+      if (saved.spec) spec.value = saved.spec
+      version.value = saved.archive
+      if (!saved.version || reader.value) resumeTrip(saved)
+      else watch([reader, readError, draftEpoch, spec, mode], () => resumeTrip(saved), { once: true })
+      return
+    }
     if (props.reading) return
     const work = route.query.work
     if (!work && mode.value==='task' && taskId.value && !stack.value.length && !task.value) close()
@@ -230,7 +394,7 @@ let suspended: { spec: string; version: string; ids: string[] } | undefined
 watch([reader, draftEpoch], ([current, access], [previous, priorAccess]) => {
   if (access !== priorAccess) suspended = undefined
   if (previous?.specId === current?.specId && previous?.version === current?.version) return
-  if (previous && (intake.value || stack.value.some(s => s.editor))) close()
+  if (previous && (mode.value === '我来处理' || intake.value || stack.value.some(s => s.editor))) close()
   if (!current && !data.value && previous?.version && access === priorAccess && selected.value.length)
     suspended = { spec: previous.specId, version: previous.version, ids: selected.value }
   selected.value = current && suspended && current.specId === suspended.spec && current.version === suspended.version
@@ -239,6 +403,8 @@ watch([reader, draftEpoch], ([current, access], [previous, priorAccess]) => {
   if (current) suspended = undefined
 })
 watch(draftEpoch, () => {
+  feedback.value = ''
+  progressDrafts.clear()
   selected.value = []
   drafts.clear()
   if (mode.value && mode.value !== '频道设置') close()
@@ -260,6 +426,7 @@ function correctScope() {
   show('更正范围', taskId.value)
 }
 function close(keepTarget = false) {
+  restoring.value = undefined
   single.value = undefined
   resume.value = undefined
   reason.value = ''
@@ -275,7 +442,24 @@ function returnFocus() {
   const fallback = document.querySelector<HTMLElement>('.acb-heading button:not(:disabled)')
   ;(dest?.isConnected && dest.getClientRects().length ? dest : fallback)?.focus({ preventScroll:true })
 }
+// In a history traversal the browser has already moved, whereas router.push
+// leaves the current position intact until the guards accept it.
+let sheetPosition: number | undefined
+function backThroughSheet() {
+  if (!mode.value || sheetPosition === undefined || !(window.history.state?.position < sheetPosition)) return
+  if (!backLabel.value && route.query.work && !props.reading && !writing.value) {
+    close(true)
+    return
+  }
+  back()
+  return false
+}
+onBeforeRouteUpdate(backThroughSheet)
+onBeforeRouteLeave(backThroughSheet)
 function show(next: string, id = '', clause = '') {
+  sheetPosition = window.history.state?.position
+  restoring.value = undefined
+  feedback.value = ''
   if (mode.value) stack.value.push(remember())
   else focus.value = document.activeElement as HTMLElement
   if (!uncertain.value) error.value = ''
@@ -299,9 +483,10 @@ function recordReturn() {
 function back() {
   if (writing.value) return
   if (work.value?.adding) return work.value.closeChild()
-  if (intake.value?.review || intake.value?.transferred) return intake.value.back()
+  if ((intake.value?.review && !intake.value.direct) || intake.value?.transferred) return intake.value.back()
   const prior = stack.value.pop()
   if (!prior) {
+    if (linkedParent()) return router.back()
     const path = recordReturn()
     if (path && task.value) {
       const { query } = router.resolve(path)
@@ -310,6 +495,9 @@ function back() {
     }
     return close()
   }
+  restore(prior)
+}
+function restore(prior: BoardFrame) {
   if (prior.task && !data.value?.tasks.some(t => t.id === prior.task)) {
     close()
     error.value = '原任务已失效或不可见'
@@ -320,26 +508,55 @@ function back() {
   target.value = prior.target
   taskId.value = prior.task
   clauseId.value = prior.clause
+  combination.value = prior.combination
   if (!uncertain.value) error.value = ''
-  void nextTick(async () => {
-    if (work.value && prior.inputs) work.value.restoreInputs(prior.inputs)
-    await nextTick()
-    const body = pane()
-    if (!body || mode.value !== prior.mode || taskId.value !== prior.task) return
-    for (const d of body.querySelectorAll('details')) d.open = prior.details.get(summary(d)) ?? d.open
-    const trigger = Array.from(body.querySelectorAll<HTMLElement>('button,summary,a')).find(
-      c => controlName(c) === prior.focus && c.getClientRects().length,
-    )
-    body.scrollTop = prior.top
-    ;(trigger ?? body)?.focus({preventScroll:true})
-  })
+  restoring.value = prior
 }
+// The task's source and the editor can mount after the first render. Restore
+// only the requested frame, once its controls exist, without a timer.
+watchPostEffect(async () => {
+  const prior = restoring.value
+  if (!prior || prior.mode !== mode.value || prior.task !== taskId.value) return
+  if (prior.mode === 'task' && !work.value) return
+  if (prior.editor && !intake.value) return
+  if (prior.mode === 'clause' && !detailReader.value && !sourceError.value) return
+  if (linking.value && prior.focus?.includes('linked:')) return
+  if (work.value && prior.inputs) {
+    work.value.restoreInputs(prior.inputs)
+    prior.inputs = undefined
+  }
+  if (work.value && !work.value.sourceReady) return
+  await nextTick()
+  if (restoring.value !== prior) return
+  restoring.value = undefined
+  const body = pane()
+  if (!body) return
+  for (const d of body.querySelectorAll('details')) d.open = prior.details.get(summary(d)) ?? d.open
+  const trigger = Array.from(body.querySelectorAll<HTMLElement>('button,summary,a')).find(
+    c => controlName(c) === prior.focus && c.getClientRects().length,
+  )
+  body.scrollTop = prior.top
+  ;(trigger ?? body)?.focus({ preventScroll: true })
+})
 function open(id: string, request = '') {
+  const link = additional.value.find(w=>w.id===id)?.originLink
+  if (link && data.value) {
+    const destination = {path:'/tasks',query:{team:link.team||undefined,view:'scope',work:link.task}}
+    const trail = mode.value ? [...stack.value, remember()] : []
+    crossing = {
+      from:route.fullPath, to:router.resolve(destination).fullPath, position:window.history.state?.position,
+      view:rows.value?.rememberView(), self:[...selfIds.value], primary:selfPrimary.value, project:selfProject.value,
+      saved:{trail,progress:new Map(progressDrafts),access:tripAccess(team.value,data.value,trail),single:single.value,drafts:new Map(drafts),
+        trigger:focus.value && controlName(focus.value),spec:spec.value,version:reader.value?.version,archive:version.value},
+    }
+    void router.push(destination)
+    return
+  }
   show('task', id)
   target.value = request
 }
 function finishCreate(id:string,a:Extract<BoardAction,{kind:'create'}>, key:string) {
-  if (key === batchCreation && a.personal && !a.parent && reader.value?.specId === a.spec && reader.value.version === a.version)
+  if (key === batchCreation && !a.parent && reader.value?.specId === a.spec && reader.value.version === a.version)
     selected.value = selected.value.filter(i => !a.clauses.includes(i))
   const inline = mode.value === 'task' && taskId.value === a.parent
   if (a.personal && a.parent && (inline || (stack.value.at(-1)?.task === a.parent && mode.value === '建个人计划'))) {
@@ -358,46 +575,109 @@ function finishCreate(id:string,a:Extract<BoardAction,{kind:'create'}>, key:stri
       child?.scrollIntoView({block:'nearest'})
     })
   } else {
-    stack.value = []
+    // The editor is replaced by its result. Keep the originating task and its ancestors.
     mode.value = 'task'
     taskId.value = id
     target.value = ''
     void nextTick(() => pane()?.focus({preventScroll:true}))
   }
   void nextTick(() => forgetRegistration(key))
+  const saved = data.value?.tasks.find(t=>t.id===id)
+  if (a.dispatchRequest && saved?.dispatchRequest === a.dispatchRequest) void dispatch(saved)
 }
 async function action(a: BoardAction, t = task.value, key?: string) {
+  feedback.value = ''
   if (a.kind === 'create' && !uncertain.value && !writing.value)
     batchCreation = !single.value && !props.reading && props.view === 'scope' ? key : undefined
   const id = await run(a, a.kind === 'create' ? undefined : t, key)
+  if (id && a.kind === 'stage') progressDrafts.delete(id)
+  if (a.kind === 'remind') {
+    if (id) feedback.value = a.done ? '个人提醒已处理，任务进度不变。' : '已加入待处理提醒，任务进度不变。'
+    if (id && t?.personal && taskId.value===id) nonce.value++
+    return
+  }
   if (id && mode.value && data.value?.tasks.some((w) => w.id === id)) {
     if (a.kind === 'create' && key) return finishCreate(id,a,key)
-    if (a.kind === 'move') return back()
+    if (a.kind === 'move' || a.kind === 'bind') return back()
     if (a.kind === 'answer') target.value = a.id + '/' + a.decision
     nonce.value++
-    if (mode.value !== 'task') stack.value = []
     mode.value = 'task'
     taskId.value = id
 
   }
 }
+const selfIds = ref<string[]>([])
+const selfSource = computed(() => props.reading?.doc ?? reader.value)
+const selfRows = computed(() => selfSource.value?.acs.filter(c=>selfIds.value.includes(c.id)) ?? [])
+const selfMatches = computed(() => {
+  const doc = selfSource.value
+  if (!doc || !data.value) return []
+  return [...new Set(progress([...data.value.tasks,...additional.value],doc).filter(r=>selfIds.value.includes(r.c.id)).flatMap(r=>r.work))]
+})
+const remaining = computed(() => selfIds.value.filter(id =>
+  !selfMatches.value.some(t=>t.stage!=='已结束' && t.scope?.clauses.includes(id))))
+const selfVisible = computed(() => selfIds.value.filter(id => !outsideIds.value.includes(id)))
+function adjustSelf(ids: string[]) {
+  selfIds.value = [...ids]
+  selfPrimary.value = selfOptions.value.length === 1 ? selfOptions.value[0].value : ''
+}
+const selfProject = ref('')
+const selfPrimary = ref('')
+const selfOptions = computed(() => {
+  const refs = [...new Set(selfRows.value.flatMap(c=>c.frRefs ?? []))]
+  const common = refs.filter(f=>selfRows.value.every(c=>c.frRefs?.includes(f)))
+  return (common.length ? common : refs).map(value=>({value,label:value+' '+(selfSource.value?.frs.find(f=>f.id===value)?.title ?? '')}))
+})
+function beginSelf(ids:string[], independent = false, review = true, fromBot = false) {
+  const b = data.value, doc = selfSource.value
+  if (!b || !doc?.version || !canWrite.value || writing.value || uncertain.value || !ids.length) return
+  if (linking.value) {
+    error.value = '正在核实已有工作，请稍候。'
+    return
+  }
+  if (review) {
+    selfIds.value = [...ids]
+    const hidden = selfVisible.value.length !== ids.length
+    const live = selfMatches.value.filter(t=>t.stage!=='已结束')
+    const only = live[0]
+    if (!hidden && !fromBot && live.length===1 && !only.originLink && only.owner===b.actor && !only.blocked &&
+        ids.every(id=>only.scope?.clauses.includes(id))) return open(only.id)
+    selfProject.value = b.projects.find(p=>p.id===doc.projectId)?.id ?? (b.projects.length===1 ? b.projects[0].id : '')
+    selfPrimary.value = selfOptions.value.length===1 ? selfOptions.value[0].value : ''
+    if (mode.value!=='我来处理') show('我来处理')
+    if (hidden || fromBot || selfMatches.value.length || !selfPrimary.value || !selfProject.value) return
+  }
+  const first = selfRows.value[0]
+  if (!first || !selfOptions.value.some(o => o.value === selfPrimary.value) ||
+      !b.projects.some(p => p.id === selfProject.value) || selfRows.value.length !== ids.length) return
+  const title = first.title.replace(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi,'').trim().slice(0,80)
+  void action({ kind:'create',startSelf:true,independent,personal:!!team.value,
+    owner:b.actor,projects:[selfProject.value],channel:'',parent:'',responsibility:'本人处理',
+    spec:doc.specId,version:doc.version,primary:selfPrimary.value,clauses:[...ids],
+    title:'复验：'+(title || '所选条款')+(ids.length>1?'等 '+ids.length+' 条':''),
+    product:'逐条核对验收条件，记录进展和待解决的问题。',needsAcceptance:false,
+  },undefined,crypto.randomUUID())
+}
 function compose(next: string, parent?: Work) {
   if (!canWrite.value) return
+  if (linking.value && ['我来处理','交办任务'].includes(next)) {
+    error.value='正在核实关联工作，请稍后再试。'
+    return
+  }
+  if (next === '我来处理') return beginSelf(single.value ? [single.value] : selected.value)
   show(next, parent?.id)
 }
 function clause(id: string) {
   show('clause', task.value?.id, id)
 }
 function source(id: string, c?: string, fact?: string) {
-  void router.push({
+  const link = props.reading ? route.fullPath : router.resolve({
+    path: '/tasks', query: { ...route.query, view: props.view, work: task.value?.id, request: target.value || undefined },
+  }).fullPath
+  visit({
     path: '/specs/' + (team.value ? 'team/' : '') + encodeURIComponent(id),
-    query: {
-      tab: fact ? 'playbook' : 'clauses',
-      clause: c,
-      fact,
-      return: router.resolve({ path: '/tasks', query: { ...route.query, work: task.value?.id } }).fullPath,
-    },
-  })
+    query: { tab: fact ? 'playbook' : 'clauses', clause: c, fact, return: link },
+  }, link)
 }
 function bot(next: string, a?: Attempt) {
   const t = task.value
@@ -407,7 +687,7 @@ function bot(next: string, a?: Attempt) {
     error.value = '原话题不可用，仅保留可查的工作记录。'
     return
   }
-  void router.push({
+  visit({
     path: '/bots',
     query: { conversation, round: a?.job, board: t.id, team: team.value || undefined, inspect: next },
   })
@@ -428,7 +708,7 @@ function editChannel(id: string) {
   })
 }
 async function saveChannel() {
-  if (await configure(settings)) close()
+  if (await configure(settings)) back()
 }
 const descendants = computed(() => {
   const root = task.value
@@ -501,7 +781,7 @@ function bind() {
     />
     <Button variant="ghost" aria-label="刷新看板" :disabled="busy || writing" @click="refresh"><RefreshCw /></Button>
     <Button variant="outline" :disabled="!data" @click="showSettings"><SlidersHorizontal />频道设置</Button>
-    <Button v-if="view === 'team' && canWrite" :disabled="!data" @click="compose('交办任务')"><Plus />交办任务</Button>
+    <Button v-if="view === 'team' && canWrite" :disabled="!data" @click="compose('交办任务')"><Plus />交给 Bot</Button>
   </header>
   <slot v-if="!data" :totals="undefined" :placeholder="busy ? '…' : '—'" />
   <div v-if="!data && busy" role="status">正在读取可见工作…</div>
@@ -509,14 +789,20 @@ function bind() {
     {{ readError || data?.notice }} <Button variant="outline" @click="refresh">重试</Button>
     <Button v-if="team" variant="ghost" @click="router.push('/tasks')">回本机工作</Button>
   </div>
+  <small v-if="!mode && feedback" role="status">{{ feedback }}</small>
   <div v-if="!mode && error" role="alert">{{ error }}<Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
+  <small v-if="view==='scope' && (linking || partial)" role="status">
+    {{linking?'正在核实其他来源的工作…':'部分来源无法核实，当前仅统计可确认的关联。'}}
+  </small>
   <BoardRows
-    v-if="data"
+    ref="rows"
+    :saved-view="linkedView"
+    v-if="contextBoard"
     :key="epoch"
     v-slot="{ totals }"
     v-model:selected="selected"
     v-model:spec="spec"
-    :board="data"
+    :board="contextBoard"
     :reader="reader"
     :view="view"
     :busy="writing"
@@ -538,16 +824,24 @@ function bind() {
       }
     "
   >
-    <SheetContent v-if="data" class="acb-sheet" @escape-key-down.prevent="back" @close-auto-focus.prevent="returnFocus">
+    <SheetContent v-if="data" class="acb-sheet" @pointer-down-outside.prevent="back" @escape-key-down.prevent="back" @close-auto-focus.prevent="returnFocus">
       <SheetHeader>
         <Button v-if="backLabel" class="acb-back accent" variant="ghost" :disabled="writing" @click="back"><ArrowLeft />{{backLabel}}</Button>
+        <Button v-else-if="linkedParent()" class="acb-back accent" variant="ghost" :disabled="writing" @click="back">
+          <ArrowLeft />返回 {{ crossing?.saved.trail.at(-1)?.clause || '需求进展' }}
+        </Button>
         <Button v-else-if="recordReturn()" variant="ghost" @click="back"><ArrowLeft />返回工作记录</Button>
+        <Button v-else-if="mode !== '频道设置'" class="acb-back accent" variant="ghost" :disabled="writing" @click="back">
+          <ArrowLeft />返回{{ reading ? '规格' : view==='scope' ? '需求进展' : view==='team' ? '团队任务' : '我的工作' }}
+        </Button>
         <SheetTitle>{{ sheetTitle }}</SheetTitle>
         <SheetDescription>{{
           preparing ? '仅本页暂存' : team && !task?.personal && mode !== '建个人计划' ? '团队共享摘要 · ' + data.actor : '本机可见'
         }}</SheetDescription></SheetHeader
       >
       <div v-if="error" role="alert">{{ error }} <Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
+      <small v-if="feedback" role="status">{{ feedback }}</small>
+      <p v-if="dispatching" role="status">正在核对原请求和执行回执…</p>
       <template v-if="mode === '频道设置'">
         <div class="acb-scroll">
           <label>频道<SingleSelect :model-value="channel" :options="list" @update:model-value="editChannel" /></label>
@@ -576,14 +870,44 @@ function bind() {
             >
             <Button :disabled="writing" @click="saveChannel">保存设置</Button>
           </template>
-          <RouterLink class="accent" to="/bots">前往 Bot 管理频道与助手</RouterLink>
+          <Button variant="outline" @click="visit({ path: '/bots', state: { boardChannelSetup: true } }, route.fullPath)">去配置频道并返回</Button>
         </div>
       </template>
-      <PlanDestination v-else-if="mode === '调整上级' && task && canWrite" :board="data" :task="task" :busy="writing || !!uncertain" @move="action" @cancel="back" />
+      <div v-else-if="mode==='我来处理'" class="acb-scroll" tabindex="-1">
+        <p v-if="writing" role="status">正在核对并开始处理…</p>
+        <template v-else>
+          <h3>{{ selfMatches.length ? '优先继续已有工作' : '确认处理范围' }}</h3>
+          <p>已选 {{selfIds.length}} 条 · 仍需安排 {{remaining.length}} 条</p>
+          <small>{{ selfSource?.title }} · {{ selfSource?.version?.slice(0,12) }}</small>
+          <div v-for="c in selfRows" :key="c.id" class="acb-line">
+            <span class="grow"><b>{{ c.id }}{{ outsideIds.includes(c.id) ? ' · 筛选外' : '' }}</b> {{ c.title }}
+              <small>{{ c.frRefs?.join('、') }}{{ c.line ? ' · 第 ' + c.line + ' 行' : '' }}</small>
+            </span>
+            <Button v-if="selfIds.length > 1" variant="ghost" :aria-label="'本次移除 ' + c.id" @click="adjustSelf(selfIds.filter(id => id !== c.id))">移除</Button>
+          </div>
+          <Button v-if="selfVisible.length && selfVisible.length < selfIds.length" variant="outline" @click="adjustSelf(selfVisible)">只处理当前可见</Button>
+          <button v-for="w in selfMatches" :key="w.id" class="acb-jump" :data-work="w.id" @click="open(w.id)">
+            {{w.originLink?.title}} #{{w.number}} {{w.title}} · {{workStatus(w)}} · 覆盖 {{w.scope?.clauses.filter(c=>selfIds.includes(c)).length}} 条
+          </button>
+          <Button v-if="remaining.length && remaining.length < selfIds.length" variant="outline"
+            @click="beginSelf(remaining)">只安排剩余 {{remaining.length}} 条</Button>
+          <label v-if="selfOptions.length>1">主需求<SingleSelect v-model="selfPrimary" aria-label="主需求" :options="selfOptions" />
+            <small>主归属不唯一，请选择用于分组的需求。各条款原有归属保留。</small>
+          </label>
+          <small v-else-if="selfPrimary">主需求 · {{ selfPrimary }}（共同关联）</small>
+          <label v-if="data.projects.length>1">执行工程<SingleSelect v-model="selfProject" :options="names(data.projects)" /></label>
+          <small>仅自己可见。<template v-if="selfMatches.length">独立复验保留原任务，不沿用成果或签收。</template></small>
+          <Button variant="ghost" @click="back">取消</Button>
+          <Button :disabled="!selfPrimary || !selfProject || !!uncertain"
+            @click="beginSelf(selfIds,!!selfMatches.length,false)">{{selfMatches.length?'确认独立复验全部条款':'开始处理'}}</Button>
+        </template>
+      </div>
+      <PlanDestination v-else-if="mode === '调整上级' && task && canWrite" :board="data" :task="task" :busy="writing || dispatching || !!uncertain" @move="action" @cancel="back" />
       <template v-else-if="mode === 'task'">
         <BoardWork ref="work"
           v-if="task"
           :key="task.id + ':' + nonce"
+          :progress-drafts="progressDrafts"
           :drafts="drafts"
           @create="(a,k) => action(a, undefined, k)"
           :target-request="target"
@@ -593,8 +917,10 @@ function bind() {
           :board="data"
           :task="task"
           :team="team"
-          :busy="writing || !!uncertain"
+          :busy="writing || dispatching || !!uncertain"
           @refresh="refresh"
+          @configure-channel="configureChannel"
+          @dispatch="dispatch(task)"
           @run="action"
           @open="open"
           @move="show('调整上级',task.id)"
@@ -618,10 +944,10 @@ function bind() {
         </section>
         <Button :disabled="!reader?.version || !reason.trim() || writing" @click="bind">{{ descendants.length ? acceptedPreview === preview ? '确认整组更正' : '核对父子任务范围' : '重新核实并更正' }}</Button>
       </div>
-      <div v-else-if="mode === 'clause'" class="acb-scroll">
+      <div v-else-if="mode === 'clause'" class="acb-scroll" tabindex="-1">
         <template v-if="ac && detailReader && (!task || task.scope?.version === detailReader.version)">
           <h3>{{ ac.c.title }}</h3>
-          <b>{{ ac.status }} · {{ ac.work.length }} 项可见团队工作</b>
+          <b>{{ ac.status }} · {{ ac.work.length }} 项可见工作</b>
           <p>{{ ac.c.frRefs?.join(' · ') }}</p>
           <p v-if="ac.c.cells?.length">
             {{ ac.c.cells[ac.c.headers?.findIndex((h) => h.includes('可观察结果')) ?? -1] || ac.c.cells[2] }}
@@ -633,8 +959,8 @@ function bind() {
               <b>{{ ac.c.headers?.[i] }}</b> {{ cell }}
             </p>
           </details>
-          <button v-for="w in ac.work" :key="w.id" class="acb-jump" @click="open(w.id)">
-            #{{ w.number }} {{ w.title }} · {{ w.next }}
+          <button v-for="w in ac.work" :key="w.id" :data-return-id="'work:' + w.id" class="acb-jump" @click="open(w.id)">
+            {{w.originLink?.title}} #{{ w.number }} {{ w.title }} · {{ w.next }}
           </button>
           <template v-if="evidence.length">
             <label>受测组合<Input v-model="combination" :placeholder="combinations[0]" /></label>
@@ -674,17 +1000,21 @@ function bind() {
       <BoardIntake
         v-else-if="mode"
         ref="intake"
-        :board="data"
+        :board="contextBoard ?? data"
         :mode="mode"
         :team="team"
         :resume="resume"
         :show-scope="!!reading?.requirement && !task"
+        :outside="task ? [] : outsideIds"
+        @self="beginSelf($event, false, true, true)"
+        @configure-channel="configureChannel"
+        @keep="keepIntake"
         :origin="taskId || (reading ? 'reader:' + reading.clause : single ? 'single:' + single : undefined)"
         :parent="mode === '准备 Bot 草稿' ? undefined : task"
-        :selected="task?.scope?.clauses ?? (single ? [single] : view === 'scope' ? selected : [])"
+        :selected="task?.scope?.clauses ?? (single ? [single] : reading || view === 'scope' ? selected : [])"
         :reader="detailReader"
         :drafts="drafts"
-        :busy="writing || !!uncertain"
+        :busy="writing || dispatching || linking || !!uncertain"
         @open="open"
         @cancel="back"
         @create="(a, k) => action(a, undefined, k)"

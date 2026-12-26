@@ -23,6 +23,8 @@ type Draft = {
     needsAcceptance: boolean
   }
   useDefault: boolean
+  chosenBot?: string
+  completion?: string
   choseProjects: boolean
   key: string
 }
@@ -31,15 +33,27 @@ export type IntakeSession = {
   drafts: Map<string, Draft>
   transfers: Map<string, { origin: string; draft: Draft }>
 }
+export type IntakeView = {
+  brief: boolean
+  direct?: boolean
+  review: boolean
+  expanded: boolean
+  showAll: boolean
+  advanced: boolean
+  editBrief: boolean
+  editNotes: boolean
+  editProjects: boolean
+}
 export type IntakeProps = {
   board: BoardSnapshot
   reader?: Reader
+  outside?: string[]
   selected: string[]
   parent?: Work
   showScope?: boolean
   inline?: boolean
   origin?: string
-  resume?: { brief: boolean; review: boolean; expanded: boolean }
+  resume?: IntakeView
   mode: string
   team: string
   busy: boolean
@@ -106,7 +120,7 @@ export function useIntake(props: IntakeProps) {
       product: !initial.length ? '' : personal ? '逐条核对验收条件，记录进展和待解决的问题。' : presets[purpose.value][1],
       fields: {
         owner: props.board.actor,
-        channel: personal ? '' : (props.parent?.channel ?? (props.team && channels.value.length === 1 ? channels.value[0].id : '')),
+        channel: personal ? '' : (props.parent?.channel ?? (channels.value.length === 1 ? channels.value[0].id : '')),
         projects: props.parent
           ? [...props.parent.projects]
           : home
@@ -173,6 +187,7 @@ export function useIntake(props: IntakeProps) {
     if (id !== previous && previous && id && !brief.value) {
       fields.value.owner = props.board.actor
       draft.value.useDefault = false
+      draft.value.chosenBot = ''
     }
   })
   function toggleProject(id: string, selected: boolean) {

@@ -1,4 +1,4 @@
-import { attemptFinished, attemptHalted, isAdoptionProduct, observationResult } from '../../../protocol/acceptance-board.js'
+import { boardPrompt, candidatePrompt, attemptFinished, attemptHalted, isAdoptionProduct, observationResult } from '../../../protocol/acceptance-board.js'
 import type { Request } from 'express'
 import { sha256 } from '../../../protocol.js'
 import type {
@@ -44,6 +44,7 @@ type Origin = {
   repo: string
 }
 type LocalBoard = BoardState & {
+  reminders?: { team:string; actor:string; task:string; done:boolean; request:string; revision?:number }[]
   plans?: { team: string; state: BoardState }[]
   id: string
   rules: ChannelRule[]
@@ -117,6 +118,7 @@ export function channels(ctx: Context, board: LocalBoard, allowed: Set<string>) 
           project: cap?.projectId ?? '',
           skills: cap?.skills ?? [],
           runtime: cap?.host ?? '',
+          deliveryTag: cap?.deliveryTag,
           available: !blocked,
           blocked,
         },
@@ -244,10 +246,52 @@ function observed(f: SpecEvidence, job: string, t: Work): Proof | undefined {
     result: observationResult(f),
   }
 }
+// Recover a lost acknowledgement only from the original, authenticated channel.
+export function acceptedDispatch(ctx:Context, t:Work, group:string) {
+  const target = t.dispatchTarget
+  if (!target || !t.dispatchRequest || t.stage!=='待开始' || t.attempts.length || t.hidden || t.remoteOrigin) return
+  try {
+    const receipt = ctx.bots.receipt(target.conversation, t.dispatchRequest, false)
+    if (receipt.state!=='accepted' || !receipt.job?.id) return
+    const {attempt,prompt} = original(ctx,target.conversation,String(receipt.job.id),t.channel,'history')
+    if (attempt.bot===t.executor && prompt===boardPrompt(group,t) && attempt.projects.length===1) return attempt
+  } catch { /* Unknown is not a reason to issue another request. */ }
+}
+
+function verifiedResult(ctx:Context, board:LocalBoard, local:BoardContext, t:Work, attempt:Attempt, prompt:string) {
+  const clause = attempt.repairClause
+  const scope = t.scope
+  if (!t.completion || !scope || !clause || attempt.repairRounds===undefined || t.needsAcceptance || t.stage!=='待确认' ||
+      t.attempts.at(-1)?.job!==attempt.job || t.attempts.at(-1)?.status!=='completed' || t.executor!==attempt.bot || attempt.status!=='completed' ||
+      scope.clauses.length!==1 || scope.clauses[0]!==clause || local.reader(scope.spec)?.version!==scope.version ||
+      t.hidden || t.decisions.some(d=>!d.invalid && !d.receivedAt) ||
+      board.tasks.some(w=>w.parent===t.id && w.stage!=='已结束')) return
+  try {
+    const rev = Number(/^【隔离研发 local [\w.:-]+ (\d+) /.exec(prompt)?.[1])
+    if (!Number.isInteger(rev) || rev>=t.revision) return
+    const grant = JSON.parse(prompt.split('\n').at(-1)!)
+    const initial = {...t,revision:rev,attempts:t.attempts.slice(0,-1)}
+    if (candidatePrompt('',initial,clause,grant)!==prompt) return
+    const key = sha256(JSON.stringify([board.id,'',t.id,clause]))
+    const receipt = ctx.botDelegation.boardRuns.verified(attempt.job,key,attempt.projects[0],grant.member,
+      grant.verifier,grant.config,t.completion==='writeback')
+    if (!receipt) return
+    const reason = (t.completion==='writeback' ? '已核验并写回' : '候选核验通过') + ' · ' + receipt.digest
+    applyBoard({...local,verifiedJob:attempt.job},board,{key:sha256('verified:'+attempt.job+':'+receipt.digest),task:t.id,revision:t.revision,
+      action:{kind:'stage',stage:'已结束',result:'成功',reason}})
+    return true
+  } catch { /* Leave the task open for manual verification if provenance cannot be read. */ }
+}
+
 export function refreshLocal(ctx: Context, board: LocalBoard, local: BoardContext) {
   let changed = false
   for (const task of visibleBoard(local, board)) {
     const t = board.tasks.find((t) => t.id === task.id)!
+    const recovered = !task.blocked && acceptedDispatch(ctx,t,'')
+    if (recovered && t.projects.includes(recovered.projects[0])) {
+      applyBoard(local,board,{key:sha256(recovered.job),task:t.id,revision:t.revision,action:{kind:'attempt',attempt:recovered}})
+      changed = true
+    }
     for (const prev of t.attempts) {
       if (prev.status === 'verifiedExit') continue
       let live
@@ -279,6 +323,7 @@ export function refreshLocal(ctx: Context, board: LocalBoard, local: BoardContex
         })
         changed = true
       }
+      if (!task.blocked && verifiedResult(ctx,board,local,t,attempt,prompt)) changed = true
       if (!t.scope || !['completed', 'failed'].includes(attempt.status)) continue
       for (const f of local.reader(t.scope.spec)?.evidence ?? []) {
         const p = observed(f, attempt.job, t)
@@ -342,13 +387,14 @@ export async function personalPlans(ctx: Context, identity: string, group: strin
   const plans = load(ctx, identity).plans?.find((p) => p.team === group)?.state
   if (!plans && !cmd) return
   const available = (t: Work) =>
-    t.owner === snapshot.actor &&
+    !snapshot.tasks.some(w=>w.id===t.id) && t.owner === snapshot.actor &&
     t.projects.every((p) => snapshot.projects.some((r) => r.id === p)) &&
     (!t.scope || snapshot.specs.some((s) => s.id === t.scope!.spec))
   if (cmd) {
     const a = cmd.action
     if (!snapshot.members.some(m => m.id === snapshot.actor && m.roles.includes('manage'))) inaccessible()
     const prior = plans?.tasks.find((t) => t.id === cmd.task)
+    if (a.kind === 'create' && snapshot.tasks.some(t=>t.id===cmd.key)) inaccessible()
     if (a.kind === 'create' ? !a.personal : !prior || !available(prior)) inaccessible()
     const spec = a.kind === 'create' ? a.spec : prior?.scope?.spec
     const version = a.kind === 'create' ? a.version : prior?.scope?.version

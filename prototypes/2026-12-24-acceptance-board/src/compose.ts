@@ -38,6 +38,7 @@ export function freshIntake(selected: string[], draft?: Draft) {
     endpoint: '工程交付',
     branch: '',
     review: false,
+    direct: false,
     primary: '',
     draftSource: draft ? draftText(draft, selected) : '',
   }

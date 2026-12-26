@@ -9,7 +9,7 @@ const emit = defineEmits<{ choose: [mode: string] }>()
     <DropdownMenuTrigger :aria-label="id + ' 快捷操作'"><Ellipsis /></DropdownMenuTrigger>
     <DropdownMenuPortal>
       <DropdownMenuContent class="quick22" :collision-padding="8" align="end">
-        <DropdownMenuItem v-for="(label,key) in {plan:'自己跟进',brief:'准备 Bot 草稿',order:'交办给团队'}" :key="key"
+        <DropdownMenuItem v-for="(label,key) in {start:'我来处理或续办',order:'交给 Bot',plan:'编辑个人计划',brief:'准备 Bot 草稿'}" :key="key"
           @select="emit('choose', key)">{{ label }}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenuPortal>

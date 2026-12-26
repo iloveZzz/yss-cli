@@ -29,6 +29,7 @@ import {
   mapProjects,
   question,
   personalPlans,
+  acceptedDispatch,
 } from './acceptance-board-source.js'
 
 export function registerAcceptanceBoard(app: Express, ctx: Context) {
@@ -61,6 +62,89 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
       return team.boardArchive(id.parse(req.query.team), id.parse(req.query.spec), id.parse(req.query.version))
     }),
   )
+  // Resolve the source before reading a different board. Never send local plans, reminders or titles.
+  app.get('/api/acceptance-board/related',ctx.localRead(async req=>{
+    const identity = authorize(ctx,req)
+    const specId = id.parse(req.query.spec)
+    const selected = req.query.team ? id.parse(req.query.team) : ''
+    const version = id.parse(req.query.version)
+    const tasks: BoardSnapshot['tasks'] = []
+    const result = { tasks, partial:false, identity:sha256(identity+':'+selected) }
+    if (!team.configured()) return result
+    const allowed = await readableProjects(ctx,req)
+    const local = localContext(ctx,allowed)
+    const catalog = ctx.workbench.catalog()
+    const account = (await team.projects()).value
+    if (account.delegatedBy || identity!==authorize(ctx,req)) inaccessible()
+    const current = selected ? (await team.detail(specId)).value : undefined
+    if (current && (current.spec.projectId !== selected || current.reader.specId !== specId ||
+        current.reader.projectId !== selected || current.reader.version !== version)) inaccessible()
+    if (current && current.spec.source.kind !== 'file') return result
+    const target = current?.spec.source.kind === 'file' ? current.spec.source : undefined
+    const source = selected ? undefined : local.reader(specId)
+    if (!selected && (!source?.sourcePath || source.version !== version)) return result
+    const seen = new Set<string>()
+    const collect = (rows: BoardSnapshot['tasks'], origin:string, title:string, spec:string, path:string, displayPath:string) => {
+      for (const w of rows) {
+        const scope = w.scope
+        if (w.hidden || w.unsynced || !scope?.clauses.length || scope.version!==version ||
+            scope.spec!==spec || scope.path!==path) continue
+        const key = 'linked:'+sha256(JSON.stringify([origin,w.id]))
+        if (seen.has(key)) continue
+        seen.add(key)
+        // Details and permissions are always re-read on the owning board.
+        tasks.push({id:key,originLink:{team:origin,task:w.id,title},number:w.number,revision:w.revision,
+          scope:{...scope,spec:specId,path:displayPath},stage:w.stage,next:w.next,title:w.title,result:w.result,
+          projects:w.projects,personal:w.personal,reminderDone:false,shared:w.shared,blocked:w.blocked,
+          channel:'',owner:'',creator:'',executor:'',created:'',responsibility:'',product:'',parent:'',
+          needsAcceptance:w.needsAcceptance,attempts:[],decisions:[],proofs:[],links:[],log:[],canDispatch:false})
+      }
+    }
+    // Resolve only local documents that can actually contribute work.
+    const localTasks = selected ? visibleBoard(local,load(ctx,identity)) : []
+    const specs = new Set(localTasks.filter(w=>w.scope?.version===version).map(w=>w.scope?.spec))
+    let repository = target?.repository
+    let path = target?.path
+    for (const s of catalog.specs) {
+      if (!s.active || !allowed.has(String(s.projectId)) || (selected ? !specs.has(String(s.id)) : s.id!==specId)) continue
+      try {
+        const doc = local.reader(String(s.id))
+        if (!doc?.sourcePath || doc.version!==version) continue
+        const git = await resolveGitRepoIdentity(String(ctx.workbench.project(String(s.projectId)).rootPath))
+        if (!git) { result.partial=true; continue }
+        const relative = git.prefix ? git.prefix+'/'+doc.sourcePath : doc.sourcePath
+        if (!selected) {
+          repository=git.repo
+          path=relative
+        } else if (repository===git.repo && path===relative) {
+          collect(localTasks,'','本机',doc.specId,doc.sourcePath,current?.reader.sourcePath ?? relative)
+        }
+      } catch { result.partial=true }
+    }
+    for (const group of account.items) {
+      if (!repository || !path || group.id===selected || !group.repositories.includes(repository)) continue
+      if (identity!==authorize(ctx,req)) inaccessible()
+      try {
+        // Match locally. Do not send a private file path as a search query.
+        const listing = await team.list('',group.id)
+        const entry = listing.value.items.find(s=>s.projectId===group.id && s.source.kind==='file' &&
+          s.source.repository===repository && s.source.path===path)
+        if (!entry) continue
+        const {spec,reader} = (await team.detail(entry.id)).value
+        if (spec.source.kind!=='file' || spec.source.repository!==repository || spec.source.path!==path ||
+            spec.projectId!==group.id || reader.projectId!==group.id || reader.specId!==spec.id ||
+            reader.version!==version) continue
+        const snapshot = await team.board(group.id)
+        if (identity!==authorize(ctx,req) || snapshot.actor!==account.accountId) inaccessible()
+        if (!snapshot.specs.some(row=>row.id===spec.id)) continue
+        await personalPlans(ctx,identity,group.id,snapshot)
+        collect(snapshot.tasks,group.id,group.title,spec.id,reader.sourcePath ?? path,
+          current?.reader.sourcePath ?? source?.sourcePath ?? path)
+      } catch { result.partial=true }
+    }
+    if (identity!==authorize(ctx,req)) inaccessible()
+    return result
+  }))
   const route = (write: boolean) =>
     ctx.localRead(async (req) => {
       const identity = authorize(ctx, req)
@@ -156,15 +240,53 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
       const personal =
         action?.kind === 'create'
           ? action.personal
-          : board.plans?.some((p) => p.team === selected && p.state.tasks.some((t) => t.id === cmd?.task))
+          : !selected ? board.tasks.some(t=>t.id===cmd?.task && t.personal) : board.plans?.some((p) => p.team === selected && p.state.tasks.some((t) => t.id === cmd?.task))
+      // Private reminders are attached to an authorised task without writing to the team.
+      const privateReminder = action?.kind === 'remind' && !personal
+      function reminders(tasks: BoardSnapshot['tasks'], actor:string) {
+        const latest = load(ctx,identity)
+        const rows = latest.reminders ??= []
+        const index = new Map(rows.filter(r => r.team === selected && r.actor === actor).map(r => [r.task,r]))
+        if (cmd && action?.kind === 'remind' && privateReminder) {
+          const t = tasks.find(w => w.id === cmd.task && !w.hidden && !w.personal && !w.unsynced)
+          if (!t) inaccessible()
+          const previous = index.get(t.id)
+          if (previous?.request !== cmd.key) {
+            if (t.stage === '已结束' || previous?.request !== action.previous || cmd.revision !== t.revision) conflict('工作已变化，请刷新后设置提醒。')
+            const row = { team:selected, actor, task:t.id, done:action.done, request:cmd.key, revision:t.revision }
+            if (previous) Object.assign(previous,row)
+            else rows.push(row)
+            index.set(t.id,row)
+            save(ctx,latest)
+          }
+        }
+        for (const t of tasks) {
+          const r = index.get(t.id)
+          if (r && !t.personal && !t.hidden && !t.unsynced) {
+            t.hasReminder = true
+            t.reminderRequest = r.request
+            t.reminderDone = r.done || t.stage === '已结束' || (r.revision ?? 0) < (t.lastEndedRevision ?? 0)
+          }
+        }
+      }
       if (selected && !personal && action && !scanStructuredSecrets('board-command', JSON.stringify(action)).clean)
         conflict('共享摘要可能包含敏感信息，请删减后重试。')
+      if (action?.kind === 'attachBot') {
+        if (selected || personal) inaccessible()
+        const task = board.tasks.find(t => t.id === cmd?.task)
+        const channel = list.find(c => c.id === action.channel && c.conversation === action.conversation)
+        const member = channel?.members.find(m => m.id === action.executor)
+        if (!task || !ctx.bots.isChannelOwner(action.channel) || !member?.available || member.deliveryTag !== action.tag || !task.projects.includes(member.project) ||
+            (task.responsibility === '独立审查' && !member.skills.includes('code-review')))
+          conflict('频道、助手、工程或委派权限已变化，请重新核对。')
+      }
       if (action?.kind === 'create' && action.initialBot) {
         const c = list.find((c) => c.id === action.channel)
         const m = c?.members.find((m) => m.id === action.initialBot)
         if (
           !m?.available ||
-          c?.defaultBot !== m.id ||
+          !c ||
+          (action.dispatchTarget && (action.dispatchTarget.conversation !== c.conversation || action.dispatchTarget.tag !== m.deliveryTag)) ||
           !m.project ||
           (action.responsibility === '独立审查' && !m.skills.includes('code-review')) ||
           !action.projects.includes(selected ? (await mapProjects(ctx, [m.project], active))[0] : m.project)
@@ -205,7 +327,9 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
             inaccessible()
         }
         if (identity !== authorize(ctx, req)) inaccessible()
-        const snapshot = await team.board(selected, personal ? undefined : cmd)
+        if (cmd && action?.kind==='create' && !personal &&
+            board.plans?.some(p=>p.team===selected && p.state.tasks.some(t=>t.id===cmd.key))) inaccessible()
+        const snapshot = await team.board(selected, personal || privateReminder ? undefined : cmd)
         await personalPlans(ctx, identity, selected, snapshot, personal ? cmd : undefined)
         if (identity !== authorize(ctx, req)) inaccessible()
         if (!personal && cmd && cmd.action.kind === 'ask' && !cmd.action.job) {
@@ -217,6 +341,22 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
         }
         const repos = new Map<string, string>()
         for (const t of snapshot.tasks) {
+          if (t.dispatchRequest && t.creator===snapshot.actor && !t.blocked && !t.remoteOrigin &&
+              !board.origins?.some(o=>o.team===selected && o.task===t.id)) {
+            const received = acceptedDispatch(ctx,t,selected)
+            const channel = list.find(c=>c.id===t.channel && c.sync && c.team===selected)
+            const project = received && received.projects[0]
+            if (received && project && active.has(project) && channel?.projects.includes(project)) {
+              const [repo] = await mapProjects(ctx,[project],active).catch(()=>[''])
+              if (identity!==authorize(ctx,req)) inaccessible()
+              const latest = load(ctx,identity)
+              if (t.projects.includes(repo) && !latest.origins?.some(o=>o.job===received.job)) {
+                ;(latest.origins ??= []).push({team:selected,task:t.id,job:received.job,channel:t.channel,
+                  conversation:received.conversation,project,repo})
+                save(ctx,latest)
+              }
+            }
+          }
           if (t.canDispatch && t.stage === '待开始') {
             const channel = list.find(c => c.id === t.channel && c.sync && c.team === selected)
             const bot = channel?.members.find(m => m.id === t.executor && m.available)
@@ -260,7 +400,8 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
             }
           }
         }
-        return { ...snapshot, identity: sha256(identity + ':' + selected), teams, channels: list, localProjects: projects }
+        reminders(snapshot.tasks,snapshot.actor)
+        return { ...snapshot, ...(privateReminder ? {task:cmd?.task} : {}), identity: sha256(identity + ':' + selected), teams, channels: list, localProjects: projects }
       }
       refreshLocal(ctx, board, local)
       if (action?.kind === 'ask' && action.job) {
@@ -281,9 +422,10 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
         )
           conflict('助手或工程权限已变化。')
       }
-      const task = cmd && applyBoard(local, board, cmd)
-      if (cmd) save(ctx, board)
+      const task = privateReminder ? cmd?.task : cmd && applyBoard(local, board, cmd)
+      if (cmd && !privateReminder) save(ctx, board)
       const tasks = visibleBoard(local, board).filter((t) => !t.scope || !!local.reader(t.scope.spec))
+      reminders(tasks,'local')
       for (const task of tasks) for (const attempt of task.attempts) {
         if (attempt.repairRounds !== undefined && attempt.conversation)
           attempt.candidate = ctx.botDelegation.boardRuns.summary(attempt.job)
@@ -652,6 +794,9 @@ function registerBoardOrigin(ctx: Context) {
       }
       if (
         !task ||
+        (task.completion && !pilot) ||
+        (task.dispatchRequest && (task.dispatchRequest !== req.body.requestId || task.dispatchTarget?.conversation !== conversation ||
+          task.dispatchTarget.tag !== cap.deliveryTag || pilot || repair)) ||
         task.remoteOrigin || task.canDispatch === false || reviewConflict(snapshot?.tasks ?? load(ctx,identity).tasks,task,actor) ||
         task.creator !== (snapshot?.actor ?? 'local') ||
         !channels(ctx, load(ctx, identity), allowed).some((c) => c.id === channel && c.conversation === conversation) ||

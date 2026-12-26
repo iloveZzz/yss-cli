@@ -37,6 +37,7 @@ const review = computed({ get: () => form.value.review, set: (v: boolean) => (fo
 const confirmed = ref(false)
 const sent = ref(false)
 function stage(next: boolean, anchor = '') {
+  if (!next) form.value.direct = false
   review.value = next
   nextTick(() => {
     body.value?.scrollTo(0, 0)
@@ -207,6 +208,7 @@ const related = computed(() =>
     ? []
     : props.tasks.filter(
         (t) =>
+          (!t.bot && spec.value && !scope.value.historical && t.ids.some(id=>ids.value.includes(id))) ||
           t.bot &&
           !t.parent &&
           (props.p.shared ? sharedTask(t) : t.local) &&
@@ -280,7 +282,7 @@ function proceed() {
   <div class="acb-scroll intake compose-body" ref="body" tabindex="-1">
     <div class="acb-line intake-steps" aria-label="交办步骤">
       <span :class="{ accent: !review }">填写任务</span><ChevronRight /><span :class="{ accent: review }"
-        >确认登记</span
+        >确认安排</span
       >
     </div>
     <template v-if="!review">
@@ -379,16 +381,16 @@ function proceed() {
           />
           <b v-else>{{ project }}</b>
           <small v-if="maintenance">pd-spec、scrm-frontend、scrm-backend、scrm-frontend-mobile</small>
-          <div class="pair23">
+          <details v-if="p.shared && p.online && p.member==='engineer'"><summary>更多设置 · 负责人 {{form.lead}}</summary>
             <div>
-              <Label>交付负责人</Label
+              <Label>指定负责人</Label
               ><Choice
                 v-model="form.lead"
                 label="交付负责人"
                 :options="p.shared ? { 林舟: '林舟 · 研发', 顾言: '顾言 · 测试' } : { 林舟: '林舟 · 研发' }"
               />
             </div>
-          </div>
+          </details>
           <details><summary>更多执行设置 · {{ form.duty }} · {{ form.deferBot ? '暂不关联助手' : bot }}</summary>
             <div>
               <Label>交付职责</Label
@@ -398,7 +400,7 @@ function proceed() {
                 :options="{ 联调验证: '联调验证', 工程核对: '工程核对', 材料审查: '材料审查' }"
               />
             </div>
-          <Label>执行助手<small>登记时不启动</small></Label>
+          <Label>执行助手<small>确认后启动 · 仅模拟</small></Label>
           <div class="purpose18">
             <Button variant="ghost" :aria-pressed="!form.deferBot" @click="form.deferBot = false">{{
               spec ? '测试 Bot' : p.defaultOps
@@ -449,7 +451,7 @@ function proceed() {
       </div>
       <div v-else-if="related.length" class="field18">
         <Label
-          >{{ p.shared ? '范围有交集的团队任务' : '范围有交集的本机任务'
+          >{{ '范围有交集的可见工作'
           }}<small>打开核对或独立登记</small></Label
         >
         <Button v-if="related.length > 2" variant="ghost" @click="showAll = !showAll">{{ showAll ? '收起' : '查看全部 · ' + related.length }}</Button>
@@ -543,8 +545,14 @@ function proceed() {
           ><BotRoute v-else :bot="bot" :purpose="purpose" />
         </dd>
         <dt>登记后</dt>
-        <dd>待开始 · 0 次执行 · 不自动启动或签收</dd>
+        <dd>{{p.enabled && !form.deferBot?'启动一次只读执行 · 不代替业务验收':'仅登记 · 暂不启动'}}</dd>
       </dl>
+      <div v-if="related.length" class="field18">
+        <Label>已有相关工作，优先继续原任务</Label>
+        <Button v-for="item in related" :key="item.id" variant="outline" class="match18" @click="emit('open',item.id)">
+          <span>#{{item.id}} {{item.title}}</span><small>{{status(item)}}</small><ChevronRight />
+        </Button>
+      </div>
       <Label v-if="duplicate" class="notice18">
         <Checkbox v-model="independent" /> #{{ duplicate.id }} 同名或已覆盖全部范围，仍要独立登记
       </Label>
@@ -567,12 +575,12 @@ function proceed() {
               : !p.enabled
                 ? '频道派发已关闭，可登记，不能启动 Bot。'
                 : review
-                  ? '登记后待开始 · 0 次执行。启动需在详情另行确认。'
-                  : (p.shared ? '团队共享摘要' : '仅研发端可见') + ' · 登记不会启动 Bot。')
+                  ? '核对执行范围后确认。仅模拟，不访问真实工程。'
+                  : (p.shared ? '团队共享摘要' : '仅研发端可见') + ' · 确认前不会启动。')
       }}
     </div>
     <div class="footactions18">
-      <Button v-if="review" variant="outline" @click="stage(false)"><ArrowLeft />返回修改</Button>
+      <Button v-if="review" variant="outline" @click="stage(false)"><ArrowLeft />{{form.direct?'修改安排':'返回修改'}}</Button>
       <Button v-else variant="ghost" @click="emit('close')">取消</Button><span class="grow" />
       <Button :disabled="locked || (review && !!duplicate && !independent)" @click="proceed"
         >{{
@@ -586,7 +594,7 @@ function proceed() {
                   ? '继续已有任务'
                   : !review
                     ? '核对交办'
-                    : related.length
+                    : p.enabled && !form.deferBot ? '确认并开始执行' : related.length
                       ? '确认独立登记'
                       : p.shared
                         ? '确认登记团队任务'

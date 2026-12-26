@@ -48,8 +48,9 @@ function switchOwner() {
         <b>第 {{ t.work.attempt }} 次执行 · {{ t.owner }}</b>
         <small>更换执行者前须确认原执行已停止。</small>
         <Button :disabled="!p.online" @click="emit('act', 'end', '')">{{
-          human ? '完成人工核对' : '模拟核对成功'
+          human ? '完成人工核对' : t.work.order ? '模拟收到核验通过的回执' : '模拟核对成功'
         }}</Button>
+        <Button v-if="t.work.order && !human" variant="outline" :disabled="!p.online" @click="emit('act', 'end', 'missing')">模拟缺少回执</Button>
         <div class="linebuttons">
           <Button variant="outline" :disabled="!p.online" @click="emit('act', 'fail', '')">模拟失败</Button
           ><Button variant="outline" :disabled="!p.online" @click="emit('act', 'stop', '')"

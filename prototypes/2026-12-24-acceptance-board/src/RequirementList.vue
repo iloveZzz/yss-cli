@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { ChevronDown, ChevronRight, FileText, Check, Minus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { fr, type AC, type Task } from './model'
+import { active, fr, type AC, type Task } from './model'
 import { summary, scopeStates } from './progress'
 import QuickActions from './QuickActions.vue'
 import type { Pilot } from './pilot'
@@ -13,6 +13,7 @@ const props = defineProps<{
   readonly: boolean
   pilot: Pilot
   requirement: string
+  query: string
   state: (a: AC) => string
   linked: (id: string) => Task[]
 }>()
@@ -30,7 +31,7 @@ const groups = computed(() => {
       ? 'removed'
       : props.requirement !== 'all' && a.fr.includes(props.requirement)
         ? props.requirement
-        : related?.primary || a.fr[0]
+        : a.fr.find(k => k.toLowerCase() === props.query.trim().toLowerCase()) || related?.primary || a.fr[0]
     if (!buckets.has(key)) buckets.set(key, [])
     buckets.get(key)!.push(a)
   }
@@ -44,11 +45,12 @@ const groups = computed(() => {
           n: props.linked(a.id).length,
           detail: summary(a, props.linked(a.id), props.pilot),
         }))
+      const full = active.filter(a => a.fr.includes(key))
       return {
-        key,
+        key, total: full.length,
         rows,
         ids: rows.filter(({ a }) => !a.excluded).map(({ a }) => a.id),
-        linked: rows.filter((r) => r.n > 0).length,
+        linked: full.filter(a => props.linked(a.id).length).length,
         active: rows.filter(({ a }) => rank(a) === 0).length,
       }
     })
@@ -67,7 +69,7 @@ function selection(ids: string[]) {
 <template>
   <div class="acb-table">
     <div class="acb-grid acb-ac acb-head">
-      <span>需求 / 验收条件</span><span>工作状态</span><span>团队任务</span><span>进展与验收依据</span>
+      <span>需求 / 验收条件</span><span>工作状态</span><span>关联工作</span><span>进展与验收依据</span>
       <Button
         variant="ghost"
         class="fold-all"
@@ -101,12 +103,10 @@ function selection(ids: string[]) {
             />
             <span>{{ g.key === 'removed' ? '本期移出' : g.key + ' ' + fr[g.key] }}</span></span
           >
-          <small class="acb-scope-count"
-            ><progress :max="g.rows.length" :value="g.linked" aria-hidden="true" />{{ g.linked }}/{{
-              g.rows.length
-            }}
-            已关联</small
-          >
+          <small class="acb-scope-count">
+            <template v-if="g.total"><progress :max="g.total" :value="g.linked" aria-hidden="true" />{{ g.linked }}/{{ g.total }} 已安排</template>
+            <span v-if="g.total !== g.rows.length">当前显示 {{ g.rows.length }} 条</span>
+          </small>
         </Button>
       </div>
       <template v-if="!folded.includes(g.key)">
@@ -138,7 +138,8 @@ function selection(ids: string[]) {
           <span @click="$emit('open', a)"
             ><b class="acb-badge" :data-stage="state(a)">{{ state(a) }}</b></span
           >
-          <span @click="$emit('open', a)">{{ n ? n + ' 项' : '—' }}</span>
+          <span v-if="a.excluded || readonly" @click="$emit('open',a)">{{n?n+' 项':'—'}}</span>
+          <span v-else><Button variant="ghost" class="accent" @click="$emit('quick',a.id,'start')">{{n===1?'查看 #'+linked(a.id)[0].id:n?'查看 '+n+' 项':'我来处理'}}</Button></span>
           <span @click="$emit('open', a)">{{ detail || '—' }}</span>
           <QuickActions v-if="!readonly && !a.excluded" :id="a.id" @choose="$emit('quick', a.id, $event)" />
         </div>

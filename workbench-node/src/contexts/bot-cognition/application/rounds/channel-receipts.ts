@@ -46,7 +46,9 @@ export function checkChannelReceipt({ store, directoryRepo, jobLedger, chatMedia
   if (row?.state === 'closed') return { state: 'notAccepted' }
   if (store.jobByRequest(requestId) || row && row.state !== 'binding' && row.state !== 'restoring')
     return { state: 'pending' }
-  if (!withdraw) return { state: 'pending', canWithdraw: true }
+  // Only the same id can compete for this slot. A miss is not permission to
+  // discard the draft, issue another id or bypass the transaction guard.
+  if (!withdraw) return { state: 'pending', canWithdraw: true, unreserved: !row }
 
   const closed = { ...key, payload: { id: key.id, conversationId, version: 3, state: 'closed' } }
   if (!row) {

@@ -186,6 +186,10 @@ async function switchContext(mode: ContextMode | 'exit' | 'fresh', discard: bool
   await state.open(selectedId)
 }
 const router = useRouter()
+const boardSetupOrigin = window.history.state?.boardChannelSetup ? window.history.state.position - 1 : undefined
+function returnFromSetup() {
+  if (boardSetupOrigin !== undefined) router.go(boardSetupOrigin - window.history.state.position)
+}
 interface ReadingPosition {
   scroll: number
   limit: number
@@ -3878,6 +3882,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
 
   <Teleport v-if="topbarReady && !memoryPage" to="#workbench-topbar-right">
     <div v-if="catalog || creationReceipt" class="bot-topbar-right-wrap" :inert="!!switchingTo">
+      <Button v-if="boardSetupOrigin !== undefined" variant="outline" size="sm" @click="returnFromSetup">返回配置前的工作</Button>
       <BotReadingSettings v-if="view && !isOverview" />
       <ProjectOpenMenu
         v-if="boundBotProject"

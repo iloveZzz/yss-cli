@@ -2,7 +2,7 @@ import { permitted, type BoardContext } from './board-context.js'
 export { permitted, type BoardContext } from './board-context.js'
 import { linkReferencedProducts } from './board-adoption.js'
 export { command } from './board-command.js'
-import { attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, type Signoff, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
+import { awaitingBotStart, attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, type Signoff, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
 import type { BoardCommand, BoardState, Decision, Scope, Work } from '../../../protocol/acceptance-board.js'
 import { bind, conditionsChanged, impact, subset } from './board-scope.js'
 export { impact, removed } from './board-scope.js'
@@ -102,6 +102,10 @@ export function visible(ctx: BoardContext, state: BoardState): Work[] {
       ...status,
       ...(parallel ? {stage:'进行中' as const, next:'下级工作进行中 · 另有待处理事项'} : {}),
       shared: ctx.shared,
+      dispatchTarget: t.creator === ctx.actor ? t.dispatchTarget : undefined,
+      dispatchRequest: t.creator === ctx.actor ? t.dispatchRequest : undefined,
+      manualActor: undefined,
+      canResumeSelf: manage && !status.blocked && canResumeSelf(ctx, t),
       canDispatch: manage && t.stage === '待开始' && t.creator === ctx.actor && !!t.executor && t.executor !== 'human' &&
         !t.hidden && !status.blocked && !active(t) && !t.decisions.some(d => pending(d,ctx.now)) &&
         !reviewConflict(state.tasks,t,t.executor),
@@ -169,6 +173,30 @@ function checkReviewer(state: BoardState, t: Work, executor: string) {
   if (reviewConflict(state.tasks,t,executor)) conflict('同一交付范围的实现者不能独立审查。')
 }
 const active = (t: Work) => t.attempts.some((a) => !attemptFinished(a.status))
+function currentScope(ctx: BoardContext, t: Work) {
+  if (!t.scope) return true
+  try {
+    const s = t.scope
+    return ctx.reader(s.spec)?.version === s.version && bind(ctx, s, '', t.personal && !!t.parent)?.basis === s.basis
+  } catch {
+    return false
+  }
+}
+function canResumeSelf(ctx: BoardContext, t: Work) {
+  // In a shared board the creator may change the owner while a human
+  // is working. Assignment alone does not prove who actually took over.
+  return t.stage === '已结束' && t.owner === ctx.actor && t.executor === 'human' &&
+    (!ctx.shared || t.manualActor === ctx.actor) &&
+    !t.hidden && !t.unsynced && !t.blocked && !t.dispatchRequest && !t.question &&
+    !active(t) && !t.decisions.some(d => pending(d, ctx.now)) && currentScope(ctx, t)
+}
+function reopen(t: Work, actor: string, now: string) {
+  t.lastEndedRevision = t.revision
+  if (t.delivered) t.log.push({ at: now, by: actor, label: '上轮工程交付 · ' + t.delivered })
+  delete t.delivered
+  delete t.result
+  for (const d of t.decisions) if (d.review) d.previousRound = true
+}
 function invalidate(task: Work, reason: string) {
   for (const d of task.decisions) if (!d.receivedAt && !d.invalid) d.invalid = reason
 }
@@ -199,7 +227,7 @@ function confirmed(ctx: BoardContext, tasks: Work[], t: Work) {
   const reviews = new Map<string, NonNullable<Decision['review']>>()
   for (const d of t.decisions) {
     const r = d.review
-    if (!r || d.invalid || !d.receivedAt || r.version !== t.scope?.version || (r.spec && r.spec !== t.scope.spec)) continue
+    if (!r || d.previousRound || d.invalid || !d.receivedAt || r.version !== t.scope?.version || (r.spec && r.spec !== t.scope.spec)) continue
     const key = branchKey(r)
     if (agreed && !agreed.has(key)) continue
     for (const id of r.clauses) latest.set(id, r.combination)
@@ -222,10 +250,11 @@ function fullySigned(t: Work, keys: string[]) {
 function settle(ctx: BoardContext, state: BoardState, t: Work) {
   const keys = confirmed(ctx, state.tasks, t)
   const left = t.signoffs?.filter(i => !keys.includes(branchKey(i)))
-  const done = fullySigned(t, keys) && !active(t) && !t.decisions.some(d => pending(d, ctx.now))
+  const openChild = state.tasks.some(w => w.parent === t.id && w.stage !== '已结束')
+  const done = !openChild && fullySigned(t, keys) && !active(t) && !t.decisions.some(d => pending(d, ctx.now))
   t.stage = done ? '已结束' : '待确认'
   t.result = done ? '成功' : undefined
-  t.next = done ? '约定分支已全部签收' : left?.length === 0 ? '签收已齐，请先处理剩余请求' : left ? '仍需签收或核实 ' + left.length + ' 个分支' : '结案前请补明签收范围'
+  t.next = done ? '约定分支已全部签收' : left?.length === 0 ? (openChild ? '签收已齐，仍有下级工作未结束' : '签收已齐，请先处理剩余请求') : left ? '仍需签收或核实 ' + left.length + ' 个分支' : '结案前请补明签收范围'
 }
 
 function currentProof(ctx: BoardContext, tasks: Work[], task: Work, id: string, clauses?: string[]) {
@@ -303,7 +332,30 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
     const scope = bind(ctx, a, a.title + ' ' + a.product, !!parent)
     if (!scope?.clauses.length && a.needsAcceptance) conflict('工程维护按成果交接，业务签收须指定验收条款。')
     if (a.signoffs && !a.needsAcceptance) inaccessible()
+    if (!!a.dispatchRequest !== !!a.dispatchTarget) inaccessible()
+    if (a.dispatchRequest && (a.dispatchRequest !== cmd.key.replaceAll('-', '') || !a.initialBot || a.personal || a.startSelf)) inaccessible()
+    if (a.completion && (a.startSelf || a.dispatchRequest || a.personal || a.needsAcceptance || a.responsibility !== '实现' ||
+        scope?.clauses.length !== 1 || ctx.shared)) inaccessible()
+    if (a.startSelf) {
+      if (a.owner !== actor || a.parent || a.initialBot || a.needsAcceptance ||
+          !scope?.clauses.length || ctx.reader(scope.spec)?.version !== scope.version) inaccessible()
+    }
+    if ((a.startSelf || a.dispatchRequest) && scope && !a.independent) {
+      const existing = state.tasks.filter(w => permitted(ctx,w,'view') && !w.hidden &&
+        w.scope?.spec === scope.spec && w.scope.version === scope.version && w.scope.path === scope.path &&
+        w.stage !== '已结束' && w.scope.clauses.some(c => scope.clauses.includes(c)))
+      const first = existing[0]
+      if (a.startSelf && existing.length === 1 && first.owner === actor && !impact(ctx,first.scope).blocked &&
+          scope.clauses.every(c => first.scope!.clauses.includes(c))) {
+        state.receipts.push({ key:cmd.key, actor, digest, task:first.id })
+        return first.id
+      }
+      if (existing.some(w => a.startSelf || scope.clauses.every(c => w.scope!.clauses.includes(c))))
+        conflict('已有相关工作，请刷新并核对范围，或选择独立复验。')
+    }
     t = {
+      ...(a.dispatchRequest ? {dispatchRequest:a.dispatchRequest,dispatchTarget:a.dispatchTarget} : {}),
+      ...(a.completion ? {completion:a.completion} : {}),
       signoffs: a.signoffs && validateScope(a.signoffs,scope),
       id: cmd.key,
       number: state.tasks.length + 1,
@@ -330,7 +382,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       links: [],
       log: [],
     }
-    if (!permitted(ctx, t, 'manage') || !permitted(ctx, t, 'manage', a.owner) || state.tasks.some((w) => w.id === cmd.key))
+    if (!permitted(ctx, t, 'manage') || !permitted(ctx, t, 'manage', a.owner) || !permitted(ctx, t, 'view', a.owner) || state.tasks.some((w) => w.id === cmd.key))
       inaccessible()
     checkParent(ctx, state.tasks, t, t.parent)
     label = '登记交付目标'
@@ -341,13 +393,21 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       t.next = '待派发'
       label += ' · 已关联 ' + a.initialBot
     }
+    if (a.startSelf) {
+      t.executor = 'human'
+      t.manualActor = actor
+      t.stage = '进行中'
+      t.next = '核对验收条件并记录结果'
+      t.reminderDone = true
+      label = '本人开始处理'
+    }
     state.tasks.push(t)
   } else {
     if (!t || !permitted(ctx, t, 'view')) inaccessible()
     const manage = permitted(ctx, t, 'manage') && [t.creator, t.owner].includes(actor)
     if (a.kind !== 'answer' && !manage) inaccessible()
     if (t.hidden && a.kind !== 'share') inaccessible()
-    if (t.personal && !['move', 'remind', 'stage'].includes(a.kind)) inaccessible()
+    if (t.personal && !['move', 'remind', 'stage', 'resumeSelf'].includes(a.kind)) inaccessible()
     const blocked = impact(ctx, t.scope).blocked
     if (
       blocked &&
@@ -364,10 +424,11 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       ended &&
       !(a.kind === 'attempt' && attemptHalted(a.attempt.status)) &&
       a.kind !== 'verifyExit' &&
-      !['stage', 'submit', 'share', 'correct', 'evidence', 'adopt', 'remind', 'move'].includes(a.kind)
+      !['stage', 'resumeSelf', 'submit', 'share', 'correct', 'evidence', 'adopt', 'remind', 'move'].includes(a.kind)
     )
       conflict('请先明确续办原目标。')
     for (const d of t.decisions) {
+      if (a.kind === 'owner') continue
       if (!d.reuseAfterExit) continue
       const last = t.attempts.at(-1)
       if (a.kind === 'verifyExit' || (a.kind === 'assign' && a.executor === last?.bot) ||
@@ -375,6 +436,15 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       delete d.reuseAfterExit
     }
     switch (a.kind) {
+      case 'owner': {
+        if (!ctx.shared || t.personal || t.hidden || t.dispatchRequest || t.owner === a.owner || live.length ||
+            active(t) || !permitted(ctx,t,'manage',a.owner) || !permitted(ctx,t,'view',a.owner))
+          conflict('请核对负责人权限、待处理请求及执行状态。')
+        label = '变更负责人 · ' + t.owner + ' → ' + a.owner
+        t.owner = a.owner
+        delete t.manualActor
+        break
+      }
       case 'defineSignoffs': {
         if (!ctx.shared || !t.needsAcceptance || t.signoffs || active(t) || live.length || t.owner !== actor) inaccessible()
         t.signoffs = validateScope(a.signoffs,t.scope)
@@ -389,7 +459,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         label = '调整个人计划上级'
         break
       case 'remind':
-        if (!t.personal) inaccessible()
+        if (!t.personal || ended) inaccessible()
         t.reminderDone = a.done
         label = a.done ? '已处理提醒' : '恢复提醒'
         break
@@ -429,6 +499,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
           invalidate(original,'范围已变化')
           original.scope=value
           original.executor=''
+          delete original.manualActor
           original.next='重新核实执行与授权'
           original.stage='待开始'
           if(original!==t) {
@@ -439,17 +510,45 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         label = '更正范围 · ' + a.reason
         break
       }
+      case 'resumeSelf':
+        if (!canResumeSelf(ctx, t)) conflict('负责人、执行状态或原范围已变化，请重新核对。')
+        reopen(t, actor, now)
+        t.stage = '进行中'
+        t.next = '本人继续处理，核对范围并记录本轮结果'
+        label = '由本人继续处理'
+        break
+      case 'attachBot':
+        if (ctx.shared || t.creator !== actor || t.channel || t.executor || t.parent ||
+            state.tasks.some(w => w.parent === cmd.task) || t.stage !== '待开始' || t.dispatchRequest ||
+            t.attempts.length || live.length || t.unsynced || t.completion || a.executor === 'human' ||
+            !currentScope(ctx, t) || !/^[a-f0-9]{32}$/.test(cmd.key.replaceAll('-', '')))
+          conflict('请核对原任务、上下级范围、待处理请求及执行状态。')
+        checkReviewer(state, t, a.executor)
+        t.channel = a.channel
+        t.executor = a.executor
+        t.next = '待确认只读执行'
+        label = '关联频道与助手 · ' + a.channel + ' · ' + a.executor
+        break
       case 'stage':
+        if (awaitingBotStart(t) && a.result !== '取消' && a.result !== '未达成')
+          conflict('Bot 还未开始执行。请先确认派发，或在配置与派发中选择人工接管。')
+        if (a.result === '成功' && t.completion && (!ctx.verifiedJob || ctx.verifiedJob !== t.attempts.at(-1)?.job))
+          conflict('还未取得本轮约定的核验凭证。')
         if (t.personal && t.stage === '等待中' && a.result === '成功') conflict('请先解除等待，再确认完成。')
         if (active(t) && a.result !== '取消' && (a.stage !== '等待中' || t.attempts.some(r =>
             attemptHalted(r.status) && !attemptFinished(r.status)))) conflict('原执行尚未核清退出。')
         if ((ended && a.stage !== '待开始') || (a.stage === '已结束') !== !!a.result) conflict('请核实结束原因或明确续办。')
-        if (a.result === '成功' && (live.length || (t.needsAcceptance &&
+        if (a.result === '成功' && (live.length || (t.needsAcceptance && state.tasks.some(w => w.parent === cmd.task && w.stage !== '已结束')) || (t.needsAcceptance &&
             (t.stage !== '待确认' || !fullySigned(t, confirmed(ctx, state.tasks, t))))))
           conflict('仍需完成人工验收或处理有效请求。')
         if (live.length && !a.result) conflict('请先处理有效请求。')
         if (a.result) invalidate(t, a.result)
-        if (ended) t.executor = ''
+        if (ended) {
+          reopen(t, actor, now)
+          t.executor = ''
+          delete t.manualActor
+        }
+        if (t.executor === 'human' && a.stage === '进行中') t.manualActor = actor
         t.result = a.result
         if (a.result === '成功' && !t.needsAcceptance) t.delivered = now
         t.stage = a.stage
@@ -473,6 +572,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         checkReviewer(state, t, a.executor)
         if (active(t) || live.length) conflict('原执行退出、结果或请求尚未核清。')
         t.executor = a.executor
+        delete t.manualActor
         t.stage = '待开始'
         t.next = a.executor === 'human' ? '由负责人安排人工处理' : '待派发'
         label = '交接给 ' + a.executor + ' · ' + a.reason
@@ -512,6 +612,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         const complete = a.attempt.status === 'completed'
         t.stage = failed || complete ? '待确认' : a.attempt.status === 'waitingInput' ? '等待中' : '进行中'
         t.next = failed ? '核实执行异常与退出' : complete ? '审阅成果并交接' : t.stage === '等待中' ? '等待原轮次输入' : '执行中'
+        if (complete && t.completion) t.next = t.completion==='writeback' ? '核对候选验证与写回回执' : '核对候选验证凭证'
         if (clause && (complete || failed) && repairCount(t,clause) >= 3)
           t.next = failed ? '返修次数已用尽，请人工核实退出与影响' : '请核实复验结果，仍未通过请转人工'
         break
@@ -586,8 +687,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
           d.receivedAt = now
           t.stage = d.job ? '进行中' : '待确认'
           t.next = d.job ? '已接续原轮次' : '已收到答复，核对下一步'
-          if (!d.job && t.needsAcceptance && fullySigned(t, confirmed(ctx, state.tasks, t)))
-            t.next = '签收已齐，请核对交付并更新状态'
+          if (!d.job && t.needsAcceptance && fullySigned(t, confirmed(ctx, state.tasks, t))) settle(ctx,state,t)
           label = '原端已接收'
           break
         }
@@ -725,6 +825,15 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         label = a.visible ? '恢复共享' : '撤回共享'
         break
     }
+    if (a.kind === 'attachBot') {
+      t.dispatchTarget = { conversation: a.conversation, tag: a.tag }
+      t.dispatchRequest = cmd.key.replaceAll('-', '')
+    } else {
+      delete t.dispatchTarget
+      delete t.dispatchRequest
+    }
+    if (a.kind === 'bind' || ended) delete t.completion
+    if (a.kind === 'stage' && a.stage === '已结束' && t.personal) t.reminderDone = true
     if (a.kind === 'evidence' || a.kind === 'attempt') linkReferencedProducts(ctx, state, t)
     // A referenced finding can arrive after its product. Only reconsider products
     // the reporter may manage, without overwriting any manual correction.
@@ -739,9 +848,22 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         if (target.links.length !== count) target.revision++
       }
     }
-    waiting(t, now)
+    if (a.kind !== 'owner') waiting(t, now)
+  }
+  if (t.parent && t.stage === '已结束') {
+    const parent = state.tasks.find(w=>w.id===t?.parent)
+    if (parent?.needsAcceptance && parent.stage==='待确认' && !parent.hidden && !impact(ctx,parent.scope).blocked &&
+        permitted(ctx,parent,'manage') && !active(parent) && !parent.decisions.some(d=>pending(d,now)) &&
+        !state.tasks.some(w=>w.parent===parent.id && w.stage!=='已结束') &&
+        fullySigned(parent,confirmed(ctx,state.tasks,parent))) {
+      settle(ctx,state,parent)
+      parent.revision++
+      parent.lastEndedRevision = parent.revision
+      parent.log.push({at:now,by:actor,label:'下级任务结束，约定分支已全部签收'})
+    }
   }
   t.revision++
+  if (t.stage === '已结束') t.lastEndedRevision = t.revision
   t.log.push({ at: now, by: actor, label, scope: a.kind === 'bind' || a.kind === 'create' ? t.scope : undefined })
   state.receipts.push({ key: cmd.key, actor, digest, task: t.id })
   return t.id

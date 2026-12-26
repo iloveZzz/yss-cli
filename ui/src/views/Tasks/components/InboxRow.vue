@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { ChevronRight, ClipboardCheck, FileSearch, Inbox, MessageCircleQuestion, SlidersHorizontal, TriangleAlert } from '@lucide/vue'
 import { Checkbox } from '@/components/ui/checkbox'
 import { decisionKey } from '@/features/acceptance-board'
-import type { BoardSnapshot } from '@/services/acceptance-board'
+import { workStatus, type BoardSnapshot } from '@/services/acceptance-board'
 import { executor, type Todo } from '../schemas/board'
 
 const props = defineProps<{ item: Todo; board: BoardSnapshot; canWrite: boolean; busy: boolean }>()
@@ -11,7 +11,11 @@ const emit = defineEmits<{ open: [id: string, target?: string]; remind: [] }>()
 const task = computed(() => props.item.task)
 const action = computed(() => {
   const { done, kind, request } = props.item
-  if (task.value.personal) return { label: '查看计划', icon: Inbox }
+  if (kind === '进行中' && (task.value.personal || task.value.executor === 'human'))
+    return { label: '继续处理', icon: ClipboardCheck }
+  if (task.value.stage === '已结束' && task.value.result !== '成功')
+    return { label: '查看原因', icon: TriangleAlert }
+  if (task.value.personal && task.value.responsibility !== '本人处理') return { label: '查看计划', icon: Inbox }
   if (done) return { label: '查看任务', icon: ClipboardCheck }
   if (request) return request.review
     ? { label: '去验收', icon: ClipboardCheck }
@@ -29,7 +33,7 @@ const action = computed(() => {
 })
 function open() {
   const { request } = props.item
-  emit('open', task.value.id, request ? decisionKey(request) : action.value.target)
+  emit('open', task.value.id, request && task.value.stage !== '已结束' ? decisionKey(request) : action.value.target)
 }
 </script>
 
@@ -37,15 +41,22 @@ function open() {
   <div class="acb-grid acb-todo acb-row">
     <div class="acb-line">
       <span class="todo-icon" :class="{ alert: action.icon === TriangleAlert, personal: task.personal }">
-        <Checkbox v-if="task.personal && canWrite" :model-value="item.done" aria-label="处理或恢复提醒"
+        <Checkbox v-if="item.kind === '个人提醒' && task.stage !== '已结束' && canWrite" :model-value="item.done" aria-label="处理或恢复提醒"
           :aria-description="'#' + task.number + ' ' + task.title" :disabled="busy" @update:model-value="emit('remind')" />
         <component :is="action.icon" v-else />
       </span>
-      <button class="todo-title" @click="open">
-        {{ item.label }}<small>#{{ task.number }} · {{ task.personal ? task.stage : task.title }}</small>
+      <button :data-work="task.id" class="todo-title" @click="open">
+        {{ item.label }}<small>#{{ task.number }} · {{ item.label === task.title ? task.next : task.title }}
+          <template v-if="item.done && (task.hasReminder || task.personal) && task.reminderDone"> · 提醒已处理</template>
+          <template v-if="item.done && task.decisions.some(d => d.answer)"> · 答复与验收 {{ task.decisions.filter(d => d.answer).length }} 条</template>
+        </small>
       </button>
     </div>
-    <span>{{ task.personal ? '' : executor(task, board) }}</span><span>{{ item.kind }}</span>
+    <span>{{ task.personal ? '' : executor(task, board) }}</span>
+    <span :data-stage="workStatus(task)">
+      {{ task.stage === '已结束' ? workStatus(task) : item.kind }}
+      <small v-if="item.kind === '个人提醒' && task.stage !== '已结束'">任务{{ workStatus(task) }}</small>
+    </span>
     <button class="accent todo-action" @click="open">{{ action.label }} <ChevronRight /></button>
   </div>
 </template>

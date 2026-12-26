@@ -57,7 +57,7 @@ const columns = computed(() =>
             >{{ summary(a, linked(a.id), pilot) }}</span
           >
           <span v-if="linked(a.id).length" class="links17"
-            ><FolderTree />{{ linked(a.id).length }} 项团队任务<ChevronRight
+            ><FolderTree />{{ linked(a.id).length }} 项关联工作<ChevronRight
           /></span>
         </Button>
       </div>

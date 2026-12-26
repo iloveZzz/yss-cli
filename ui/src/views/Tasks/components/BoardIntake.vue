@@ -13,7 +13,7 @@ import { choices, person } from '../schemas/board'
 import { useIntake, type IntakeProps } from '../hooks/useIntake'
 
 const props = defineProps<IntakeProps>()
-const emit = defineEmits<{ create: [action: BoardAction, key: string]; open: [id: string]; cancel: []; adjust: [] }>()
+const emit = defineEmits<{ configureChannel: []; keep: []; self: [ids: string[]]; create: [action: BoardAction, key: string]; open: [id: string]; cancel: []; adjust: [] }>()
 const {
   personal,
   brief,
@@ -45,27 +45,46 @@ const {
   conflict,
   issue,
 } = useIntake(props)
-const review = ref(props.resume?.review ?? false)
-const expanded = ref(props.resume?.expanded ?? (!!props.showScope || !!(personal && props.parent && !props.inline) || (!personal && !initial.length)))
-const showAll = ref(false)
-const editBrief = ref(brief.value && (!draft.value.title.trim() || !draft.value.product.trim()))
-const editNotes = ref(personal && !draft.value.product.trim())
-const editProjects = ref(false)
-const advanced = ref(false)
-defineExpose({ brief, review, expanded, transferred, back })
+const direct = ref(props.resume?.direct ?? (!personal && !!initial.length && !brief.value && !props.parent))
+const review = ref(props.resume?.review ?? direct.value)
+const expanded = ref(props.resume?.expanded ?? (!!props.outside?.length || direct.value || !!props.showScope || !!(personal && props.parent && !props.inline) || (!personal && !initial.length)))
+const showAll = ref(props.resume?.showAll ?? false)
+const editBrief = ref(props.resume?.editBrief ?? (brief.value && (!draft.value.title.trim() || !draft.value.product.trim())))
+const editNotes = ref(props.resume?.editNotes ?? (personal && !draft.value.product.trim()))
+const editProjects = ref(props.resume?.editProjects ?? false)
+const advanced = ref(props.resume?.advanced ?? false)
+function rememberView() {
+  return {
+    brief: brief.value, direct:direct.value, review: review.value, expanded: expanded.value, showAll: showAll.value,
+    advanced: advanced.value, editBrief: editBrief.value, editNotes: editNotes.value, editProjects: editProjects.value,
+  }
+}
+defineExpose({ brief, review, direct, transferred, back, rememberView })
 const independent = ref(false)
 const scroll = ref<HTMLElement>()
 const copied = ref('')
 const copyText = ref<HTMLTextAreaElement>()
 const details = ref<HTMLDetailsElement>()
 const channelInfo = computed(() => channels.value.find((c) => c.id === fields.value.channel))
+const chosenBot = computed({
+  get: () => draft.value.chosenBot ?? '',
+  set: (value:string) => { draft.value.chosenBot = value },
+})
+const completion = computed({
+  get: () => draft.value.completion ?? '人工核对',
+  set: (value:string) => { draft.value.completion = value },
+})
+const canVerify = computed(() => !personal && !props.team && fields.value.responsibility==='实现' &&
+  ids.value.length===1 && !!channelInfo.value?.coordinator)
+const completionMode = computed(() => !canVerify.value ? undefined :
+  completion.value==='候选核验通过' ? 'candidate' : completion.value==='已核验并写回' ? 'writeback' : undefined)
 const candidate = computed(() => {
   const c = channelInfo.value
   return (
     !personal &&
     c?.members.find(
       (m) =>
-        m.id === c.defaultBot &&
+        m.id === (chosenBot.value || c.defaultBot || (c.members.filter(x=>x.available).length===1 ? c.members.find(x=>x.available)?.id : '')) &&
         m.available &&
         !reviewConflict(props.board.tasks, {
           id:'', personal, responsibility:fields.value.responsibility, projects:fields.value.projects,
@@ -79,6 +98,10 @@ const candidate = computed(() => {
     )
   )
 })
+const launch = computed(() => !completionMode.value && !!candidate.value && draft.value.useDefault &&
+  !!candidate.value.deliveryTag && !personal && !brief.value)
+const owners = computed(() => props.board.members.filter(m=>m.roles.includes('manage') && m.roles.includes('view')))
+const changeOwner = computed(()=> props.team && !props.board.notice && owners.value.some(m=>m.id!==props.board.actor))
 const projectNames = computed(() => projects.value.filter((p) => fields.value.projects.includes(p.id)).map((p) => p.name))
 const visibility = computed(() => (brief.value ? '仅本页暂存' : props.team && !personal ? '团队共享摘要' : '仅本机可见'))
 const preview = computed(() =>
@@ -100,15 +123,15 @@ const preview = computed(() =>
     '仅限本次引用范围。执行与写入须另行核对授权。',
   ].join('\n'),
 )
-const overlap = computed(() => props.board.tasks.filter(t =>
-  t.personal === personal && t.id !== props.parent?.id && (!props.parent || t.parent === props.parent.id) &&
-  (personal ? t.owner === props.board.actor : t.projects.some(p => fields.value.projects.includes(p))) &&
+const overlap = computed(() => [...props.board.tasks,...(props.board.related ?? [])].filter(t =>
+  !t.hidden && !t.unsynced && (!personal || t.personal) && t.id !== props.parent?.id && (!props.parent || t.parent === props.parent.id) &&
+  (personal ? t.owner === props.board.actor : true) &&
   ((t.scope && t.scope.version === source?.version && t.scope.spec === source?.specId &&
-    ids.value.some(id => t.scope?.clauses.includes(id))) || (!personal && t.title.trim() === draft.value.title.trim()))
+    ids.value.some(id => t.scope?.clauses.includes(id))) || (!personal && t.projects.some(p => fields.value.projects.includes(p)) && t.title.trim() === draft.value.title.trim()))
 ))
 const duplicates = computed(() => overlap.value.filter(t => t.stage !== '已结束' &&
   (t.title.trim() === draft.value.title.trim() || (ids.value.length > 0 && t.scope?.primary === primary.value &&
-    ids.value.every(id => t.scope?.clauses.includes(id)) && fields.value.projects.every(p => t.projects.includes(p))))))
+    ids.value.every(id => t.scope?.clauses.includes(id))))))
 const duplicate = computed(() => duplicates.value[0])
 const related = computed(() => {
   const strong = new Set(duplicates.value)
@@ -117,11 +140,12 @@ const related = computed(() => {
 })
 const projectChoice = computed(() => editProjects.value || !fields.value.projects.length || !!projectError.value ||
   checking.value || projectNames.value.length !== fields.value.projects.length)
-const requiresReview = computed(() => !personal || !!duplicate.value)
-const reviewBasis = computed(() => JSON.stringify([draft.value.title, draft.value.product, ids.value, primary.value, fields.value, props.team, channelInfo.value, candidate.value,
+const hiddenIds = computed(() => ids.value.filter(id => props.outside?.includes(id)))
+const requiresReview = computed(() => !personal || !!duplicate.value || !!hiddenIds.value.length)
+const reviewBasis = computed(() => JSON.stringify([completionMode.value, draft.value.title, draft.value.product, ids.value, primary.value, fields.value, props.team, channelInfo.value, candidate.value,
   props.board.members, projectNames.value, overlap.value.map(t => [t.id,t.revision])]))
 watch(reviewBasis, () => {
-  if (review.value) back()
+  if (review.value && !checking.value && !direct.value) back()
   independent.value = false
 })
 let editTarget = ''
@@ -129,7 +153,7 @@ function modify(field: string) {
   editTarget = field
   if (field === 'product') editNotes.value = true
   if (field === 'projects') editProjects.value = true
-  if (field === 'bot' || field === 'responsibility') advanced.value = true
+  if (['bot','owner','responsibility'].includes(field)) advanced.value = true
   back()
 }
 function focusField(field: string) {
@@ -139,16 +163,17 @@ function focusField(field: string) {
   el?.scrollIntoView({block:'center'})
 }
 const hint = computed(
-  () => issue.value || (canAccept.value && fields.value.needsAcceptance && scopeIssue(draft.value.signoffs,ids.value)) || (!personal && review.value && duplicate.value && !independent.value ? '请查看已有工作，或确认独立登记' : ''),
+  () => issue.value || (completionMode.value && (!candidate.value || !draft.value.useDefault ||
+    candidate.value.id!==channelInfo.value?.coordinator) ? '隔离研发需选择频道协调人作为执行助手' : '') || (canAccept.value && fields.value.needsAcceptance && scopeIssue(draft.value.signoffs,ids.value)) || (!personal && review.value && duplicate.value && !independent.value ? '请查看已有工作，或确认独立登记' : ''),
 )
 const button = computed(() =>
   review.value
     ? personal
-      ? '仍要独立创建'
-      : overlap.value.length ? '确认独立登记' : '确认登记'
+      ? duplicate.value ? '仍要独立创建' : '确认创建个人计划'
+      : launch.value ? '确认并开始执行' : overlap.value.length ? '确认独立登记' : '确认登记'
     : personal
       ? requiresReview.value
-        ? '核对已有计划'
+        ? duplicate.value ? '核对已有计划' : '核对本次范围'
         : props.parent ? '创建子任务' : '创建个人计划'
       : '核对交办',
 )
@@ -181,6 +206,7 @@ function toggle(id: string) {
 }
 function back() {
   if (review.value) {
+    direct.value = false
     review.value = false
     independent.value = false
   } else if (transferred.value) brief.value = true
@@ -211,6 +237,11 @@ function submit() {
       ...fields.value,
       signoffs: canAccept.value && fields.value.needsAcceptance ? draft.value.signoffs : undefined,
       needsAcceptance: canAccept.value && fields.value.needsAcceptance,
+      dispatchTarget: launch.value && candidate.value && channelInfo.value
+        ? {conversation:channelInfo.value.conversation,tag:candidate.value.deliveryTag!} : undefined,
+      dispatchRequest: launch.value ? draft.value.key.replaceAll('-','') : undefined,
+      independent: independent.value || undefined,
+      completion: completionMode.value,
       initialBot: draft.value.useDefault && candidate.value ? candidate.value.id : undefined,
       title: draft.value.title,
       product: draft.value.product,
@@ -249,7 +280,20 @@ function submit() {
     </div>
     <div v-else-if="!personal" class="acb-line intake-steps">
       <span :class="{ accent: !review }">{{ transferred ? '草稿转交办' : '填写任务' }}</span>
-      <ChevronRight /><span :class="{ accent: review }">确认登记</span>
+      <ChevronRight /><span :class="{ accent: review }">确认安排</span>
+    </div>
+    <div v-if="!personal && !brief && !parent && !checking && !candidate && !completionMode" class="acb-box">
+      <b>{{ channels.length ? '尚未选择可用助手' : '当前没有可用频道' }}</b>
+      <small>先存草稿可从相同入口恢复。仅登记会保留任务编号，配置和确认前不会执行。</small>
+      <div class="acb-line">
+        <Button v-if="ids.length" :disabled="busy || !!conflict" @click="emit('self', [...ids])">我来处理</Button>
+        <Button variant="outline" :disabled="busy" @click="emit('keep')">先存草稿</Button>
+        <Button variant="ghost" :disabled="busy" @click="emit('configureChannel')">去配置频道并返回</Button>
+      </div>
+    </div>
+    <div v-if="hiddenIds.length" class="acb-box">
+      <b>筛选外 {{ hiddenIds.length }} 条 · {{ hiddenIds.join('、') }}</b>
+      <Button v-if="hiddenIds.length < ids.length" variant="outline" @click="include(ids.filter(id => !hiddenIds.includes(id)))">只处理当前可见</Button>
     </div>
     <div v-if="personal && parent" class="plan-origin">
       <b>上级计划 #{{ parent.number }} · {{ parent.title }}</b>
@@ -286,7 +330,7 @@ function submit() {
               @update:model-value="toggle(c.id)"
             />
             <span
-              >{{ c.id }}　{{ c.title
+              >{{ hiddenIds.includes(c.id) ? '筛选外 · ' : '' }}{{ c.id }}　{{ c.title
               }}<small>{{ c.frRefs?.join(' · ') }}{{ c.line ? ' · 第 ' + c.line + ' 行' : '' }}</small></span
             >
           </label>
@@ -365,16 +409,6 @@ function submit() {
             ]"
           />
         </label>
-        <div v-if="!personal" data-edit="owner" class="acb-line intake-owner">
-          <label
-            >交付负责人<SingleSelect
-              v-model="fields.owner"
-              aria-label="负责人"
-              :options="
-                board.members.filter((m) => m.roles.includes('manage')).map((m) => ({ value: m.id, label: person(m.id) }))
-              "
-          /></label>
-        </div>
         <div v-if="!projectChoice" class="acb-line" data-edit="projects" tabindex="-1">
           <FolderGit2 /><span>执行工程 · {{ projectNames.join('、') }}</span>
           <button v-if="projects.length > 1" class="accent" @click="editProjects = true">调整工程</button>
@@ -400,12 +434,16 @@ function submit() {
           <ChevronRight :style="{transform: advanced ? 'rotate(90deg)' : ''}" />
         </button>
         <template v-if="!personal && advanced">
+          <label v-if="changeOwner" data-edit="owner">指定负责人
+            <SingleSelect v-model="fields.owner" aria-label="指定负责人" :options="owners.map(m=>({value:m.id,label:person(m.id)}))" />
+          </label>
+          <label v-if="canVerify">自动完成条件<SingleSelect v-model="completion" :options="choices(['人工核对','候选核验通过','已核验并写回'])" /></label>
           <label data-edit="responsibility">交付职责<SingleSelect v-model="fields.responsibility" aria-label="职责"
             :options="choices(['交付', '子任务', '实现', '独立审查', '联调验证', '工程维护'])" /></label>
         <div data-edit="bot" tabindex="-1">
-          <div class="acb-line">执行助手<span class="grow"/><small>登记不启动</small></div>
+          <div class="acb-line">执行助手<span class="grow"/><small>{{ completionMode ? '需另行授权隔离研发' : '本次只读' }}</small></div>
           <div class="intake-purpose">
-            <button v-if="candidate" :aria-pressed="draft.useDefault" @click="draft.useDefault = true">{{ candidate.name }} · {{ candidate.duty }}</button>
+            <button v-for="m in channelInfo?.members.filter(m=>m.available)" :key="m.id" :aria-pressed="!!candidate && candidate.id===m.id && draft.useDefault" @click="chosenBot=m.id;draft.useDefault=true">{{ m.name }} · {{ m.duty }}</button>
             <button :aria-pressed="!candidate || !draft.useDefault" @click="draft.useDefault = false">暂不关联</button>
           </div>
           <small v-if="!candidate || !draft.useDefault">由负责人后续配置或安排人工接管。</small>
@@ -422,6 +460,13 @@ function submit() {
       </template>
     </template>
     <template v-else>
+      <div v-if="completionMode" class="acb-box">
+        <b>先登记，再授权隔离研发</b>
+        <small>请在任务中核对执行者、文件范围和验证器。登记不会授予写入权限。</small>
+      </div>
+      <div v-else-if="!personal && !launch && (candidate || parent)" class="acb-box">
+        <small>仅登记本次安排，不启动 Bot。</small>
+      </div>
       <div v-if="personal && duplicate" class="acb-box">#{{ duplicate.number }} 已同名或覆盖本次范围。独立创建将保留原计划。</div>
       <div class="intake-review">
         <div class="acb-line">{{ personal ? '计划名称' : '交付目标' }}<span class="grow"/><button class="accent" @click="modify('goal')">修改目标</button></div><strong class="preserve">{{ draft.title }}</strong>
@@ -430,12 +475,12 @@ function submit() {
       </div>
       <dl class="intake-info">
         <dt>可见范围</dt>
-        <dd>{{ visibility }}{{ channelInfo ? ' · ' + channelInfo.name : '' }} <button v-if="!personal && !parent && channels.length > (team ? 1 : 0)" class="accent" @click="modify('channel')">修改频道</button></dd>
+        <dd>{{ visibility }}{{ channelInfo ? ' · ' + channelInfo.name : '' }} <button v-if="!personal && !parent && channels.length > (team && channelInfo ? 1 : 0)" class="accent" @click="modify('channel')">修改频道</button></dd>
         <dt>执行工程</dt>
         <dd>{{ projectNames.join('、') }} <button v-if="projects.length > 1" class="accent" @click="modify('projects')">修改工程</button></dd>
         <template v-if="!personal">
           <dt>负责人</dt>
-          <dd>{{ person(fields.owner) }} <button class="accent" @click="modify('owner')">修改负责人</button></dd>
+          <dd>{{ person(fields.owner) }} <button v-if="changeOwner" class="accent" @click="modify('owner')">指定负责人</button></dd>
           <dt>交付职责</dt><dd>{{ fields.responsibility }} <button class="accent" @click="modify('responsibility')">修改职责</button></dd>
           <dt>交付终点</dt>
           <dd>{{ canAccept && fields.needsAcceptance ? '业务签收' : '工程交付' }}
@@ -443,6 +488,7 @@ function submit() {
             <template v-if="canAccept && fields.needsAcceptance">
               <p v-for="(item,i) in draft.signoffs" :key="i">{{ item.branch }} · {{ item.clauses.join('、') }}</p>
             </template></dd>
+          <dt>完成条件</dt><dd>{{fields.needsAcceptance ? '人工业务签收' : canVerify ? completion : '人工核对成果'}}</dd>
           <dt>执行助手</dt>
           <dd>
             {{ candidate && draft.useDefault ? candidate.name + ' · ' + candidate.duty : '暂不关联' }} <button class="accent" @click="modify('bot')">修改助手</button>
@@ -454,8 +500,8 @@ function submit() {
       <div class="acb-line">已有相关{{ personal ? '个人计划' : '任务' }} · {{ overlap.length }}<span class="grow"/><button v-if="overlap.length > 2" class="accent" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? '收起' : '查看全部' }}</button></div>
       <small v-if="!personal && duplicate" role="status">在办任务 #{{ duplicate.number }} {{ duplicate.title.trim() === draft.title.trim() ? '与本次同名' : '已覆盖全部范围' }}{{ duplicates.length > 1 ? '，另有 ' + (duplicates.length - 1) + ' 项可能重复' : '' }}，请核对后再独立登记。</small>
       <small v-else-if="!personal && review">可打开原任务续办。独立登记不继承成果和签收。</small>
-      <Button v-for="t in related" :key="t.id" variant="outline" @click="emit('open', t.id)">
-        <span :title="t.title">#{{ t.number }} {{ t.title }}</span><span class="grow"/><small>{{ t.stage }}</small><ChevronRight/>
+      <Button v-for="t in related" :key="t.id" :data-return-id="'related:' + t.id" variant="outline" @click="emit('open', t.id)">
+        <span :title="t.title">{{t.originLink?.title}} #{{ t.number }} {{ t.title }}</span><span class="grow"/><small>{{ t.stage }}</small><ChevronRight/>
       </Button>
       <label v-if="review && !personal && duplicate" class="acb-line"><Checkbox v-model="independent"/>独立登记，不沿用已有成果和签收</label>
     </div>
@@ -468,11 +514,11 @@ function submit() {
         ? '复制不会发送消息，转交办将使用独立副本。'
         : personal
           ? parent ? '创建后返回上级计划，下级状态单独维护。' : '仅自己可见，创建后可在「我的工作」查看'
-          : visibility + ' · 登记后待开始，0 次执行，不启动 Bot')
+          : visibility + (launch ? ' · 只读执行一次，发送目标、成果要求与规格范围' : completionMode ? ' · 仅登记，需另行授权隔离研发' : ' · 仅登记，不启动 Bot'))
     }}</small>
     <div class="acb-line">
       <Button variant="ghost" :disabled="busy" @click="back">{{
-        review ? '返回修改' : transferred ? '返回草稿' : brief ? '暂存关闭' : '取消'
+        review ? direct ? '修改安排' : '返回修改' : transferred ? '返回草稿' : brief ? '暂存关闭' : '取消'
       }}</Button>
       <span class="grow" />
       <template v-if="brief">

@@ -52,6 +52,7 @@ export function groupKey(t: Task, by: string) {
   if (by === 'state') return phases[phase(t)]
   if (by === 'fr') return t.primary || '工程维护'
   if (t.local) return '本机交办 · 未共享'
+  if (t.kind === '本人处理') return '本人处理'
   if (!sharedTask(t)) return t.bot ? '私人会话' : '个人计划'
   return t.primary ? '移动端 MVP' : '工程维护'
 }
@@ -134,7 +135,7 @@ export function moveWork(t: Task, event: 'start' | 'end' | 'fail' | 'switch' | '
       b.result =
         t.id === 54
           ? '已定位镜像仓库连接超时，未执行发布'
-          : t.work?.result || '已返回核对摘要，待业务方按需查证'
+          : w.order ? '模拟核验通过 · 已核对本轮目标、版本和约定成果' : t.work?.result || '已返回核对摘要，待业务方按需查证'
       if (w.order?.endpoint === '业务确认') {
         t.stage = 2
         b.state = '待人工确认'
@@ -164,7 +165,8 @@ export function requests(tasks: Task[], p: Pilot) {
     rows.push({ task, label, who, done, kind })
   }
   for (const t of tasks) {
-    if (t.todo && !t.bot) push(t, t.todo, '我', !!t.handled, '个人提醒')
+    if (t.todo && !t.bot) push(t, t.todo, '我', !!t.handled || t.stage === 3, '个人提醒')
+    if (!t.bot && t.stage === 3) push(t, t.title, '我', true, '成功')
     if (t.id === 21) {
       push(t, '核实两次执行异常与环境状态', lead(t), p.incident !== 'review', '异常核实')
       if (p.incident === 'ready' || p.incident === 'repair')

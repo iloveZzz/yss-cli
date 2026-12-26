@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { AlertTriangle, CircleCheck, Clock3 } from '@lucide/vue'
-import type { Work } from '@/services/acceptance-board'
+import { workStatus, type Work } from '@/services/acceptance-board'
 const props = defineProps<{ task: Work }>()
 const issue = computed(() => {
   const t = props.task
@@ -18,15 +18,16 @@ const issue = computed(() => {
 </script>
 
 <template>
-  <section class="board-status" :class="{ attention: issue || task.stage === '待确认' || task.stage === '等待中' }" aria-label="当前任务">
+  <section class="board-status" :class="{ attention: issue || task.result === '未达成' || task.stage === '待确认' || task.stage === '等待中' }" aria-label="当前任务">
     <div>
-      <AlertTriangle v-if="issue" :size="16" />
-      <CircleCheck v-else-if="task.result === '成功'" :size="16" />
+      <AlertTriangle v-if="issue || task.result === '未达成'" :size="16" />
+      <CircleCheck v-else-if="task.stage === '已结束' && task.result === '成功'" :size="16" />
       <Clock3 v-else :size="16" />
-      <strong>任务{{ task.stage }}{{ task.result ? ' · ' + task.result : '' }}</strong>
+      <strong>任务{{ task.stage }}{{ task.stage === '已结束' ? ' · ' + workStatus(task) : '' }}</strong>
       <small>负责人 · {{ task.owner === 'local' ? '我' : task.owner }}</small>
     </div>
-    <p>{{ issue || task.next }}</p>
+    <p>{{ task.stage === '已结束' ? task.next : issue || task.next }}</p>
+    <small v-if="task.stage === '已结束' && issue">{{ issue }}</small>
     <small v-if="task.unsynced">尚未同步，恢复连接后核对原请求</small>
     <slot />
   </section>

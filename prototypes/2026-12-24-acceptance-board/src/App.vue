@@ -133,7 +133,7 @@ import type { Actor } from './handoff'
 const tabs = ['团队任务', '需求进展', '我的工作']
 const grouping = ref('goal'),
   focusPhase = ref(-1)
-const scopeActions = ref('open')
+const scopeActions = ref('all')
 const identities: Actor[] = ['engineer', 'product', 'tester']
 
 const statusIcons = [CircleDashed, CircleDot, Clock3, FileCheck2, CircleCheck]
@@ -255,7 +255,7 @@ const query = computed({
 const scroll = ref<HTMLElement>(),
   message = ref(''),
   chosen = ref<string[]>(location.hash === '#guide' ? ['AC-MUI-19', 'AC-MUI-33'] : [])
-const compactGuide = ref(false)
+const compactGuide = ref(true)
 onMounted(() => {
   if (location.hash !== '#guide' || !scroll.value) return
   const group = scroll.value.querySelector('.acb-row.is-selected')?.closest('.acb-scope-tree')
@@ -273,11 +273,13 @@ const frOpts = {
   ...Object.fromEntries(Object.entries(fr).map(([k, v]) => [k, k + '  ' + v])),
 }
 const assignment = ref('全部任务')
-const linkage = ref('全部需求')
+
 const originFilter = ref('team')
 const team = computed(() => tasks.value.filter(sharedTask))
 const own = computed(() => tasks.value.filter((t) => !sharedTask(t)))
-const boardTasks = computed(() => (originFilter.value === 'team' ? team.value : own.value))
+const boardTasks = computed(() => originFilter.value === 'team'
+  ? tasks.value.filter(t => sharedTask(t) || t.kind === '本人处理')
+  : own.value.filter(t => t.kind !== '本人处理'))
 const actions = computed(() =>
   requests(tasks.value, pilot.value).filter((a) => a.who === members[pilot.value.member] || a.who === '我'),
 )
@@ -295,15 +297,72 @@ const matchedActions = computed(() =>
   ),
 )
 const inboxStates = [
+  { key: 'all', label: '按下一步', icon: ListChecks },
   { key: 'open', label: '待我处理', icon: Clock3 },
   { key: 'plans', label: '个人计划', icon: Inbox },
   { key: 'done', label: '已处理', icon: CircleCheck },
 ]
 function inboxRows(key: string) {
-  return matchedActions.value.filter((a) => key === 'all' || (key === 'done') === a.done)
+  const rows = matchedActions.value.filter((a) => key === 'all' || (key === 'done') === a.done)
+  return key === 'done' ? [...new Map(rows.map(a => [a.task.id, a])).values()] : rows
 }
-const personalPlans = computed(() => own.value.filter(t => !t.bot && contains('#' + t.id + ' ' + t.title)))
+const personalPlans = computed(() => own.value.filter(t => !t.bot && t.kind !== '本人处理' && contains('#' + t.id + ' ' + t.title)))
 const filteredActions = computed(() => inboxRows(scopeActions.value))
+const agenda = computed(() => {
+  const open = inboxRows('open')
+  const ids = new Set(open.map(a => a.task.id))
+  const rows = open.filter((a,i) => open.findIndex(x=>x.task.id===a.task.id)===i)
+    .map(a => ({...a, group:0}))
+  if(todoType.value==='all') for(const item of tasks.value){
+    if (ids.has(item.id) || (item.bot && lead(item)!==members[pilot.value.member] &&
+        item.assignedBy!==members[pilot.value.member])) continue
+    if (!contains(['#'+item.id,item.title,item.next,...item.ids].join(' '))) continue
+    const group = phase(item)===4 ? 3 : item.blocked || item.bot && item.owner!=='林舟' ? 2 : 1
+    rows.push({task:item,group,label:progress(item),who:lead(item),done:group===3,kind:group===3 ? (status(item)==='已完成' ? '成功' : status(item)) : phases[phase(item)]})
+  }
+  return rows
+})
+const responsible = ref('')
+function changeLead(item:Task){
+  if(!permitted.value || isProduct.value || !sharedTask(item) || !pilot.value.online ||
+     !pilot.value.shared || !['林舟','顾言'].includes(responsible.value) || item.stage===3) return
+  item.lead = responsible.value
+  responsible.value=''
+  sync()
+  notify('已更新交付负责人，执行人和进度保持不变')
+}
+const assigned = (ids:string[])=>tasks.value.filter(t=>(!t.bot || t.bot.scope==='本版明确') && t.ids.some(id=>ids.includes(id)))
+function startHere(ids:string[],batch=false){
+  if(!ids.length || isProduct.value || ids.some(id=>byId(id).excluded))return
+  const related=assigned(ids)
+  const live=related.filter(t=>t.stage!==3)
+  if ((batch && hiddenCount.value) || origins(ids).length !== 1)
+    return show({page:'reuse',ids:[...ids],batch,primary:''})
+  if(live.length===1 && ids.every(id=>live[0].ids.includes(id)) &&
+    (!live[0].bot || lead(live[0])===members[pilot.value.member])) return go(live[0].id)
+  if(related.length) return show({page:'reuse',ids:[...ids],batch,primary:''})
+  beginHere(ids,batch)
+}
+function visibleOnly(ids: string[]) {
+  return ids.filter(id => visibleAC.value.some(a => a.id === id))
+}
+function beginHere(ids:string[],batch=false,selected='') {
+  if(isProduct.value || !ids.length || ids.some(id=>byId(id).excluded)) return
+  const id=Math.max(...all.value.map(t=>t.id))+1
+  const primary=origins(ids).length===1 ? origins(ids)[0] : selected
+  if (!origins(ids).includes(primary)) return
+  all.value.unshift({id,primary,projects:['pd-spec'],ids:[...ids],title:'复验'+byId(ids[0]).title+(ids.length>1?'等 '+ids.length+' 条':''),
+    owner:'我',assignedBy:members[pilot.value.member],stage:1,when:'刚刚',kind:'本人处理',next:'核对选定条款并记录复验结果'})
+  if(batch)chosen.value=chosen.value.filter(key=>!ids.includes(key))
+  show({page:'task',t:all.value[0]},opened.value && panel.value.page==='reuse')
+  notify('已开始处理 #'+id+' · 仅本机可见')
+}
+function quick(id:string,kind:string){
+ if(kind==='start')return startHere([id])
+ if(kind==='plan')return startPlan([id],undefined,true)
+ if(kind==='brief')return prepare([id])
+ intake([id])
+}
 const selectedAction = (t: Task) => requests([t], pilot.value)
 function resetSource() {
   assignment.value = '全部任务'
@@ -343,7 +402,8 @@ function intake(ids: string[] = [], draft?: Draft) {
     (draft ? '|brief|' + entry.draftSource : '|direct')
   if (orderBook.value[key]?.draftSource !== entry.draftSource || !orderBook.value[key])
     orderBook.value[key] = entry
-  orderBook.value[key].review = false
+  orderBook.value[key].review = ids.length>0 && !draft
+  orderBook.value[key].direct = orderBook.value[key].review
   show({ page: 'intake', ids: ids.slice(), key })
 }
 function clearWriting() {
@@ -362,15 +422,13 @@ function register(t: Task) {
   t.assignedBy = members[pilot.value.member]
   all.value.unshift(t)
   sync()
-  clearPage(0)
-  originFilter.value = t.local ? 'personal' : 'team'
-  mode.value = 0
-  grouping.value = 'goal'
-  switchView(0)
-  go(t.id)
-  stack.value = []
-  marker.value = t.id
-  notify('已登记 #' + t.id + ' · ' + (t.local ? '仅本机可见' : '已同步团队'))
+  const submitted=panel.value.ids
+  if(submitted.length)chosen.value=chosen.value.filter(id=>!submitted.includes(id))
+  const run=!!t.work && t.owner!=='未配置' && pilot.value.online && pilot.value.enabled
+  if(run)moveWork(all.value[0],'start',t.owner)
+  show({page:'task',t:all.value[0]},true)
+  marker.value=t.id
+  notify(run?'已确认并启动 #'+t.id+' · 模拟执行':'已登记 #'+t.id+' · 尚未启动')
 }
 function sign(value: Pilot['sign'], reason: string) {
   const p = pilot.value
@@ -408,6 +466,10 @@ function operate(event: Parameters<typeof moveWork>[1], who: string) {
   if (!item?.work || isProduct.value || (event !== 'switch' && !pilot.value.online)) return
   if (event === 'start' && item.owner === '未配置') return
   if (event === 'start' && item.owner !== '林舟' && !pilot.value.enabled) return
+  if (event === 'end' && who === 'missing' && item.bot && item.work.mode === 'running') {
+    item.bot.result = '尚未收到本次执行的核验回执，等待补齐。任务保持进行中。'
+    return
+  }
   moveWork(item, event, who)
   sync()
 }
@@ -422,7 +484,7 @@ function preview(item: Task) {
   show({ page: 'origin', item })
 }
 const names = computed(() => Object.fromEntries([...new Set(boardTasks.value.map(lead))].map((k) => [k, k])))
-const pending = computed(() => actions.value.filter((a) => !a.done).length)
+const pending = computed(() => new Set(actions.value.filter((a) => !a.done).map(a=>a.task.id)).size)
 const contains = (s: string) => s.toLowerCase().includes(query.value.trim().toLowerCase())
 function matches(a: AC) {
   return requirement.value === 'all' || a.fr.includes(requirement.value)
@@ -431,7 +493,7 @@ function text(a: AC) {
   return [a.id, a.title, ...a.fr, ...a.fr.map((k) => fr[k])].join(' ')
 }
 function linked(id: string) {
-  return team.value.filter((t) => t.ids.includes(id))
+  return assigned([id])
 }
 function references(id: string) {
   return team.value.filter((t) => t.bot?.reference === id || t.bot?.archivedIds?.includes(id))
@@ -474,8 +536,7 @@ function state(a: AC) {
   const cards = linked(a.id)
   return cards.some((t) => t.stage !== 3) ? '有在办' : cards.length ? '工作已结束' : '本版未关联'
 }
-const matchingAC = computed(() => acs.filter((a) => matches(a) && contains(text(a)) &&
-  (linkage.value === '全部需求' || (!a.excluded && (linkage.value === '已关联') === !!linked(a.id).length))))
+const matchingAC = computed(() => acs.filter(a => matches(a) && contains(text(a))))
 const visibleAC = computed(() =>
   reviewSelection.value
     ? chosen.value.map(byId)
@@ -485,8 +546,9 @@ const hiddenCount = computed(
   () => chosen.value.filter((id) => !visibleAC.value.some((a) => a.id === id)).length,
 )
 const teamOverlap = computed(
-  () => team.value.filter((t) => t.ids.some((id) => chosen.value.includes(id))).length,
+  () => assigned(chosen.value).length,
 )
+const currentClauseCount = active.length
 const totals = computed(() =>
   scopeStates.map((label) => matchingAC.value.filter((a) => state(a) === label).length),
 )
@@ -524,7 +586,7 @@ const matchingTasks = computed(() =>
   boardTasks.value.filter(
     (t) =>
       (assignment.value === '全部任务' || (assignment.value === '我负责的'
-        ? lead(t) === members[pilot.value.member] : t.assignedBy === members[pilot.value.member])) &&
+        ? lead(t) === members[pilot.value.member] || lead(t) === '我' : t.assignedBy === members[pilot.value.member])) &&
       (project.value === 'all' ||
         t.projects?.includes(project.value) ||
         (!t.bot && !t.projects && project.value === 'pd-spec') ||
@@ -639,13 +701,13 @@ function clearPage(i = view.value) {
   }
   if (i === 1) {
     requirement.value = 'all'
-    linkage.value = '全部需求'
+
     scope.value = 'all'
     reviewSelection.value = false
     foldedFr.value = []
   }
   if (i === 2) {
-    scopeActions.value = 'open'
+    scopeActions.value = 'all'
     todoType.value = 'all'
   }
 }
@@ -697,6 +759,7 @@ watch(
   { flush: 'post' },
 )
 type Panel =
+  | { page:'reuse'; ids:string[]; batch:boolean; primary:string }
   | { page: 'origin'; item: Task }
   | { page: 'brief'; ids: string[] }
   | { page: 'move'; item: Task }
@@ -743,15 +806,17 @@ function restoreDetail(p: Panel) {
 const reviewingOrder = computed(
   () => panel.value.page === 'intake' && orderBook.value[panel.value.key]?.review,
 )
+const directReview = computed(()=>panel.value.page==='intake' && orderBook.value[panel.value.key]?.direct)
 const backLabel = computed(() => {
-  if (reviewingOrder.value) return '返回填写'
+  if (reviewingOrder.value && !directReview.value) return '返回填写'
   const prev = stack.value.at(-1)
-  if (!prev) return '返回' + ['任务看板', '需求进展', '我的工作'][view.value]
-  if (prev.page === 'task') return '返回' + (prev.t.bot ? '任务' : '计划') + ' #' + prev.t.id
+  if (!prev) return '返回' + tabs[view.value]
+  if (prev.page === 'task') return '返回' + (prev.t.bot || prev.t.kind==='本人处理' ? '任务' : '计划') + ' #' + prev.t.id
   if (prev.page === 'ac') return '返回 ' + prev.a.id
   return (
     '返回' +
     {
+      reuse: '相关工作',
       new: '计划编辑',
       move: '调整上级',
       brief: ' Bot 草稿',
@@ -766,7 +831,7 @@ const backLabel = computed(() => {
   )
 })
 function back() {
-  if (panel.value.page === 'intake' && reviewingOrder.value) {
+  if (panel.value.page === 'intake' && reviewingOrder.value && !directReview.value) {
     orderBook.value[panel.value.key].review = false
     nextTick(() => {
       canvas()?.scrollTo(0, 0)
@@ -788,6 +853,7 @@ function show(p: Panel, back = false) {
     rememberDetail()
     stack.value.push(panel.value)
   }
+  responsible.value=''
   panel.value =
     p.page === 'origin' && (isProduct.value || clearedFor(pilot.value, p.item))
       ? { page: 'task', t: p.item }
@@ -889,7 +955,7 @@ function restore(e: Event) {
   ;(trigger?.isConnected ? trigger : scroll.value)?.focus({ preventScroll: true })
 }
 function handle(item: Task) {
-  if (item.bot) return
+  if (item.bot || item.stage === 3) return
   item.handled = !item.handled
   notify(item.handled ? '已处理本次待办，任务状态保持不变' : '已恢复到我的工作')
 }
@@ -898,6 +964,7 @@ function move(item: Task, n: number) {
   if (item.blocked) return notify('请先核对并解除阻塞')
 
   item.stage = n
+  if (n === 3) item.handled = true
   item.when = '刚刚'
   notify(n === 3 ? '工作已完成，实测与签收记录保持不变' : '任务 #' + item.id + ' 已移至' + stages[n])
 }
@@ -984,6 +1051,7 @@ function saveNote(item: Task) {
     if (item.blocked && target !== '等待中') return notify('请先核对并解除等待')
     item.blocked = target === '等待中' ? note : undefined
     item.stage = target === '已完成' ? 3 : target === '待核对' ? 2 : 1
+    if (item.stage === 3) item.handled = true
     item.when = '刚刚'
   }
   item.next = note
@@ -1004,7 +1072,7 @@ function reset() {
   sync()
   reviewSelection.value = false
   chosen.value = []
-  compactGuide.value = false
+  compactGuide.value = true
   acList.value = true
   mode.value = 0
   marker.value = 0
@@ -1297,7 +1365,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           @click="show({ page: 'channel' })"
           ><SlidersHorizontal /><span>频道设置</span></Button
         >
-        <Button v-if="!isProduct && view === 0" class="primary" @click="intake()"><Plus />交办任务</Button>
+        <Button v-if="!isProduct && view === 0" class="primary" @click="intake()"><Bot />交给 Bot</Button>
       </div>
       <div class="task-tabs">
         <Button
@@ -1312,14 +1380,11 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           }}</span></Button
         >
         <div class="grow" />
-        <span class="sample">{{ isProduct ? '仅共享摘要' : 'P2.2' }}　/　模拟数据</span>
+        <span class="sample">{{ isProduct ? '仅共享摘要' : 'P3 评审' }}　/　模拟数据</span>
       </div>
       <template v-if="permitted">
         <div v-if="view === 0 && originFilter === 'team'" class="acb-states">
-          <Button v-for="name in ['全部任务','我负责的','我交办的']" :key="name" variant="ghost" :aria-pressed="assignment === name" @click="assignment = name">{{ name }}</Button>
-        </div>
-        <div v-if="view === 1 && !reviewSelection" class="acb-states">
-          <Button v-for="name in ['全部需求','未关联','已关联']" :key="name" variant="ghost" :aria-pressed="linkage === name" @click="linkage = name; scope = 'all'">{{ name }}</Button>
+          <Button v-for="name in ['全部任务','我负责的','我发起的']" :key="name" variant="ghost" :aria-pressed="assignment === name" @click="assignment = name">{{ name }}</Button>
         </div>
         <div class="acb-tools"  :class="{ more: filtersOpen }">
           <span v-if="view === 1 && reviewSelection" class="review17">所选验收 · {{ chosen.length }} 条</span>
@@ -1390,7 +1455,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           </template>
           <span class="count17" v-if="view === 2"
             ><CircleUserRound />{{
-              scopeActions === 'plans' ? '仅自己可见' : filtered ? '匹配 ' + filteredActions.length + ' 项' : members[pilot.member] + ' · 我的工作'
+              scopeActions === 'plans' ? '仅自己可见' : filtered ? '匹配 ' + (scopeActions==='all'?agenda:filteredActions).length + ' 项' : members[pilot.member] + ' · 我的工作'
             }}</span
           >
           <div v-else-if="view === 0" class="acb-modes">
@@ -1424,7 +1489,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
             variant="ghost"
             :aria-pressed="scopeActions === v.key"
             @click="scopeActions = v.key; expandedDone = v.key === 'done'"
-            ><component :is="v.icon" />{{ v.label }} <b>{{ v.key === 'plans' ? personalPlans.length : inboxRows(v.key).length }}</b></Button
+            ><component :is="v.icon" />{{ v.label }} <b>{{ v.key==='all' ? agenda.length : v.key === 'plans' ? personalPlans.length : inboxRows(v.key).length }}</b></Button
           >
         </div>
         <div v-if="view === 0" class="acb-states" :class="{ showConnection: filtersOpen || !pilot.online }">
@@ -1468,14 +1533,17 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
               :is="[CircleDot, CircleDashed, CircleCheck, CircleCheck][i]"
             />{{ name }} <b>{{ totals[i] }}</b></Button
           >
-          <small>仅统计可见团队工作 · 本期 {{ active.length }} 条</small>
+          <small>统计本版可见工作 · 本期 {{ currentClauseCount }} 条</small>
         </div>
         <ActionGuide
           v-if="view === 1 && !isProduct && chosen.length"
           v-model="compactGuide"
           :count="chosen.length"
+          :ids="chosen"
           :outside="hiddenCount"
-          :related="teamOverlap"
+           :related="teamOverlap"
+          :ongoing="assigned(chosen).some(t=>t.stage!==3)"
+          @start="startHere(chosen,true)"
           :reviewing="reviewSelection"
           :shared="pilot.shared"
           @review="reviewChosen"
@@ -1530,7 +1598,8 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           :items="personalPlans" :mine="false" @open="go($event.id)" @handle="handle" />
         <InboxList
           v-else-if="view === 2"
-          :items="filteredActions"
+          :items="scopeActions==='all'?agenda:filteredActions"
+          :by-action="scopeActions==='all'"
           :filtered="filtered"
           v-model:expanded="expandedDone"
           @open="go"
@@ -1614,12 +1683,13 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           :state="state"
           :linked="linked"
           @toggle="toggle"
-          @quick="(id, mode) => mode === 'plan' ? startPlan([id], undefined, true) : mode === 'brief' ? prepare([id]) : intake([id])"
+          @quick="quick"
           @open="(a) => show({ page: 'ac', a })"
         />
         <RequirementList
           v-else-if="view === 1"
           v-model:folded="foldedFr"
+          :query="query"
           :items="visibleAC"
           :requirement="requirement"
           :pilot="pilot"
@@ -1628,7 +1698,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           :state="state"
           :linked="linked"
           @toggle="toggle"
-          @quick="(id, mode) => mode === 'plan' ? startPlan([id], undefined, true) : mode === 'brief' ? prepare([id]) : intake([id])"
+          @quick="quick"
           @open="(a) => show({ page: 'ac', a })"
         />
         <TaskRows
@@ -1652,12 +1722,12 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
       @close-auto-focus="restore"
     >
       <div class="drawerhead" data-slot="sheet-header">
-        <Button v-if="stack.length || reviewingOrder" class="back23" variant="ghost" @click="back"
+        <Button v-if="stack.length || reviewingOrder || t || ac" class="back23" variant="ghost" @click="back"
           ><ArrowLeft />{{ backLabel }}</Button
         >
         <SheetTitle>{{
-          panel.page === 'intake'
-            ? '交办任务'
+          panel.page==='reuse'?'相关工作':panel.page === 'intake'
+            ? '交给 Bot'
             : panel.page === 'changes'
               ? '版本对照'
               : panel.page === 'channel'
@@ -1669,7 +1739,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
                     : panel.page === 'brief'
                       ? '准备 Bot 草稿'
                       : t
-                        ? (t.bot ? '任务 #' : '个人计划 #') + t.id
+                        ? (t.bot || t.kind==='本人处理' ? '任务 #' : '个人计划 #') + t.id
                         : ac
                           ? ac.id
                           : panel.page === 'new'
@@ -1699,8 +1769,20 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
         }}</SheetDescription>
       </div>
       <div ref="body" class="drawerbody" tabindex="-1">
+        <section v-if="panel.page==='reuse'" class="d21">
+          <h3>{{ assigned(panel.ids).length ? '优先继续已有工作' : '确认处理范围' }}</h3>
+          <p v-for="id in panel.ids" :key="id">
+            <b>{{ id }}{{ panel.batch && !visibleOnly([id]).length ? ' · 筛选外' : '' }}</b>
+            {{ byId(id).title }} · {{ byId(id).fr.join('、') }}
+          </p>
+          <Button v-if="panel.batch && visibleOnly(panel.ids).length && visibleOnly(panel.ids).length < panel.ids.length"
+            variant="outline" @click="panel.ids=visibleOnly(panel.ids); panel.primary=''">只处理当前可见</Button>
+          <Choice v-if="origins(panel.ids).length > 1" v-model="panel.primary" label="主需求"
+            :options="Object.fromEntries(origins(panel.ids).map(k => [k, k+' '+fr[k]]))" />
+          <TaskLinks v-if="assigned(panel.ids).length" :items="assigned(panel.ids)" @open="go" />
+        </section>
         <Intake
-          v-if="panel.page === 'intake' && orderBook[panel.key]"
+          v-else-if="panel.page === 'intake' && orderBook[panel.key]"
           v-model="orderBook[panel.key]"
           @close="back"
           :p="pilot"
@@ -1876,6 +1958,15 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
             >
             <small v-if="clearedFor(pilot, t)">原会话已清空</small>
           </div>
+          <details class="d21-more" v-if="!isProduct && pilot.shared && pilot.online && sharedTask(t) && t.stage!==3">
+            <summary>更多设置<ChevronRight/></summary>
+            <div class="d21-info">
+              <Label>指定负责人 · 当前 {{lead(t)}}</Label>
+              <Choice label="指定负责人" v-model="responsible" :options="lead(t)==='林舟'?{'顾言':'顾言 · 测试'}:{'林舟':'林舟 · 研发'}"/>
+              <small>只改变责任归属，不启动 Bot 或变更执行人。</small>
+              <Button :disabled="!responsible" variant="outline" @click="changeLead(t)">确认指定</Button>
+            </div>
+          </details>
           <HandoffWork v-if="t.work" :key="t.id" :p="pilot" :t="t" @act="operate" />
           <CaseQuestion
             v-else-if="t.id === 32"
@@ -1957,7 +2048,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
               t.blocked.includes('测试账号') ? '模拟账号到位' : '解除等待'
             }}</Button>
           </div>
-          <div v-if="t.todo && !t.bot" class="callout">
+          <div v-if="t.todo && !t.bot && t.stage !== 3" class="callout">
             <b>{{ t.bot ? '原会话请求' : '个人提醒' }} · {{ t.handled ? '已处理' : '待处理' }}</b>
             <span v-if="t.bot">{{ t.todo }}</span>
             <Label v-else
@@ -1967,7 +2058,8 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
               t.bot ? '由原会话的实际回执更新。' : '勾选只更新个人提醒，任务和验收保持不变。'
             }}</small>
           </div>
-          <details v-if="!t.bot" class="d21-more note23">
+          <Button v-if="!t.bot && !t.todo && t.stage!==3" variant="outline" @click="t.todo='稍后跟进 '+t.title;t.handled=false">提醒我</Button>
+          <details v-if="!t.bot && t.stage !== 3" class="d21-more note23" :open="!!notes23[t.id]">
             <summary>更新状态与下一步<ChevronRight /></summary>
             <Label>目标状态</Label>
             <Choice
@@ -1991,7 +2083,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
             <div class="save23">
               <small>{{
                 notes23[t.id]?.trim() ? '本页暂存 · 返回后可继续编辑' : '填写说明后可更新'
-              }}</small><Button :disabled="!notes23[t.id]?.trim()" @click="saveNote(t)">确认更新</Button>
+              }}</small><Button v-if="notes23[t.id]" variant="ghost" @click="delete notes23[t.id]; delete states23[t.id]">放弃进度草稿</Button><Button :disabled="!notes23[t.id]?.trim()" @click="saveNote(t)">确认更新</Button>
             </div>
           </details>
           <div v-if="!t.bot" class="current23">
@@ -2009,7 +2101,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
             @locate="locate(t)"
           />
           <p v-if="!t.bot && !children.length" class="footnote">
-            需要分开跟进时，可从本计划范围中选择部分验收条件。
+            需要分开跟进时，可选择部分验收条件添加子任务。
           </p>
           <PlanEditor v-if="!t.bot && inlineParent === t.id && planBook[draftKey(t.ids) + '|' + t.id]"
             v-model="planBook[draftKey(t.ids) + '|' + t.id]" inline :ids="t.ids" :tasks="tasks" :parent="t"
@@ -2045,7 +2137,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
               >{{ byId(id).title }}</span
             ><ChevronRight
           /></Button>
-          <div v-if="!t.bot" class="empty23"><FileText />本计划暂无关联证据与调研成果 · 未发起 Bot 执行</div>
+          <div v-if="!t.bot" class="empty23"><FileText />暂无关联证据与调研成果 · 未发起 Bot 执行</div>
           <details v-if="t.ids.length" class="d21-more">
             <summary><BookOpen />规格依据<ChevronRight /></summary>
             <p v-if="!t.ids.some((i) => observations[i])">样例未载入对应材料，实际测试情况未知。</p>
@@ -2148,7 +2240,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
             </div>
           </details>
           <TaskLinks v-if="linked(ac.id).length" :items="linked(ac.id)" @open="go" />
-          <p v-else class="d21-goal">本版暂无明确关联的团队任务。</p>
+          <p v-else class="d21-goal">本版尚未安排工作。</p>
           <section class="d21-scope">
             <div class="d21-section">
               <h3><Layers3 />对应需求</h3>
@@ -2160,23 +2252,6 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
               ><ChevronRight
             /></Button>
           </section>
-          <details v-if="own.some((x) => x.ids.includes(ac!.id))" class="d21-more">
-            <summary>
-              <UserRound />我的计划与单聊 · {{ own.filter((x) => x.ids.includes(ac!.id)).length }} 项<small
-                >仅自己可见</small
-              ><ChevronRight />
-            </summary>
-            <Button
-              v-for="item in own.filter((x) => x.ids.includes(ac!.id))"
-              :key="item.id"
-              variant="ghost"
-              class="d21-link"
-              @click="go(item.id)"
-              ><small>#{{ item.id }}</small
-              ><span>{{ item.title }}</span
-              ><ChevronRight
-            /></Button>
-          </details>
           <details
             v-if="!isProduct && references(ac.id).length"
             class="d21-more"
@@ -2244,7 +2319,7 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           <h3>交办与接手</h3>
           <p>
             工程栏可切换团队任务的执行工程，再点当前工程可返回全部。用 ⌘K 或 Ctrl+K
-            搜索当前身份可见的任务和验收。从「交办任务」试发一条频道消息，查看查阅、复用、登记的区别。#54
+            搜索当前身份可见的任务和验收。从「交给 Bot」试发一条频道消息，查看查阅、复用、登记的区别。#54
             可重试、换 Bot 或由林舟接管。
           </p>
           <h3>团队交付</h3>
@@ -2266,7 +2341,12 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
         </template>
       </div>
       <div class="drawerfoot" v-if="!['new', 'brief', 'intake'].includes(panel.page)">
-        <template v-if="panel.page === 'channel'"><small>模拟频道 · 不更改真实工作台</small></template>
+        <template v-if="panel.page==='reuse'">
+          <Button variant="ghost" @click="back">返回</Button>
+          <Button variant="outline" :disabled="origins(panel.ids).length !== 1 && !panel.primary"
+            @click="beginHere(panel.ids,panel.batch,panel.primary)">{{ assigned(panel.ids).length ? '另建独立复验' : '开始处理' }}</Button>
+        </template>
+        <template v-else-if="panel.page === 'channel'"><small>模拟频道 · 不更改真实工作台</small></template>
         <template v-else-if="originItem"
           ><Button variant="outline" @click="locate(originItem)">定位层级</Button
           ><Button @click="opened = false">关闭预览</Button></template
@@ -2297,14 +2377,15 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
           ></template
         >
         <template v-else-if="t">
+          <Button v-if="t.stage===1 && t.kind==='本人处理' && !t.blocked" variant="outline" @click="t.handled=true;move(t,3)">完成</Button>
           <Button
-            v-if="t.stage > 0"
+            v-else-if="t.stage > 0"
             :disabled="!!t.blocked"
             variant="outline"
             @click="move(t, t.stage === 3 ? 1 : t.stage - 1)"
-            >{{ t.stage === 3 ? '重新打开' : '退回' + stages[t.stage - 1] }}</Button
+            >{{ t.stage === 3 ? t.kind === '本人处理' ? '由我继续' : '重新打开' : '退回' + stages[t.stage - 1] }}</Button
           >
-          <Button v-if="t.stage < 3" :disabled="!!t.blocked" @click="editProgress(t)"
+          <Button v-if="t.stage < 3" :disabled="!!t.blocked" @click="t.stage===0 ? move(t,1) : editProgress(t)"
             >{{ ['开始跟进', '更新进度', '完成任务'][t.stage] }}<ArrowRight
           /></Button>
           <Button v-else variant="outline" @click="opened = false">关闭</Button>
@@ -2323,9 +2404,9 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
             isProduct ? '团队摘要 · 仅供查阅' : '本期已移出，仅供查阅'
           }}</span
           ><template v-else
-            ><Button variant="outline" @click="prepare([ac.id])">准备 Bot 草稿</Button
-            ><Button variant="outline" @click="intake([ac.id])">交办任务</Button
-            ><Button @click="fromAC(ac)"><Plus />建个人计划</Button></template
+            ><Button variant="ghost" @click="prepare([ac.id])">准备草稿</Button
+            ><Button variant="outline" @click="intake([ac.id])">交给 Bot</Button
+            ><Button @click="startHere([ac.id])">{{linked(ac.id).length?'查看已有工作':'我来处理'}}</Button></template
           ></template
         >
         <template v-else-if="panel.page === 'reset'"

@@ -1,5 +1,5 @@
 import { actionable, assigned, executionIssue, hasPendingRequest } from '@/features/acceptance-board'
-import { observationResult } from '@/services/acceptance-board'
+import { observationResult, workStatus } from '@/services/acceptance-board'
 import type { Work, Decision, Stage, BoardSnapshot, Proof } from '@/services/acceptance-board'
 import type { Clause, Evidence, Reader } from '@/services/spec-reader'
 
@@ -9,7 +9,7 @@ export const choices = (items: string[]) => items.map((value) => ({ value, label
 export const names = (items: { id: string; name: string }[]) => items.map((p) => ({ value: p.id, label: p.name }))
 export const person = (id: string) => (id === 'local' ? '我' : id)
 export const executor = (t: Work, b: BoardSnapshot) =>
-  t.personal ? '由我跟进' : t.executor === 'human'
+  t.personal ? t.responsibility === '本人处理' ? '本人处理' : '由我跟进' : t.executor === 'human'
     ? '人工'
     : (b.channels.find((c) => c.id === t.channel)?.members.find((m) => m.id === t.executor)?.name ??
       t.attempts.find((r) => r.bot === t.executor)?.actor ??
@@ -20,30 +20,47 @@ export const removed = (c: Clause) =>
 export function progress(tasks: Work[], reader: Reader) {
   const links = new Map<string, Work[]>()
   for (const t of tasks) {
-    if (!t.shared || t.hidden || t.unsynced || t.personal || t.scope?.spec !== reader.specId || t.scope.version !== reader.version) continue
-    for (const id of t.scope.clauses) links.set(id, [...(links.get(id) ?? []), t])
+    if (t.hidden || t.unsynced || !reader.version || t.scope?.spec !== reader.specId ||
+        t.scope.version !== reader.version || t.scope.path !== (reader.sourcePath ?? reader.title)) continue
+    for (const id of new Set(t.scope.clauses)) links.set(id, [...(links.get(id) ?? []), t])
   }
-  return reader.acs.map((c) => {
-    const work = links.get(c.id) ?? []
+  const issues = new Set(reader.issues?.map(i => i.clauseId))
+  const requirements = new Set(reader.frs.filter(f => !issues.has(f.id)).map(f => f.id))
+  const unique = new Map<string, Clause>()
+  for (const c of reader.acs) {
+    if (unique.has(c.id)) issues.add(c.id)
+    unique.set(c.id, c)
+  }
+  return [...unique.values()].map((c) => {
+    const valid = !!reader.version && !removed(c) && !issues.has(c.id) && !!c.frRefs?.length &&
+      c.frRefs.every(id => requirements.has(id))
+    const work = valid ? links.get(c.id) ?? [] : []
     const status = removed(c)
       ? coverage[3]
-      : !work.length
+      : !valid ? '待核实归属' : !work.length
         ? coverage[1]
         : work.some((t) => t.stage !== '已结束')
           ? coverage[0]
           : coverage[2]
     const fr = work.find((t) => c.frRefs?.includes(t.scope!.primary))?.scope?.primary ?? c.frRefs?.[0] ?? ''
-    return { c, work, status, fr }
+    return { c, work, status, fr, valid }
   })
 }
 export type Todo = { task: Work; kind: string; label: string; done: boolean; request?: Decision }
+function isMyWork(task: Work, board: BoardSnapshot) {
+  return task.owner === board.actor || task.creator === board.actor
+}
 export function inbox(board: BoardSnapshot) {
   const out: Todo[] = []
   for (const t of board.tasks) {
-    if (t.personal) {
-      out.push({ task: t, label: t.title, kind: '个人提醒', done: t.reminderDone })
-      continue
+    if (t.hidden || t.unsynced) continue
+    if (t.personal || t.hasReminder) {
+      out.push({ task: t, label: t.title, kind: '个人提醒', done: t.reminderDone || t.stage === '已结束' })
     }
+    // A result and a reminder are independently searchable, even for a private plan.
+    if (t.stage === '已结束' && isMyWork(t, board))
+      out.push({ task: t, label: t.next, kind: workStatus(t), done: true })
+    if (t.personal) continue
     for (const d of t.decisions)
       if (d.answer ? assigned(d, board) : actionable(t, d, board))
         out.push({ task: t, label: d.question, kind: d.review ? '业务验收' : '答复', done: !!d.answer, request: d })
@@ -80,15 +97,46 @@ export function inbox(board: BoardSnapshot) {
               : '审阅'
       out.push({ task: t, kind, label: t.blocked || t.next, done: false })
     }
-    if (t.stage === '已结束')
-      out.push({ task: t, label: t.next, kind: t.result ?? '执行异常', done: true })
   }
   return out
+}
+// Filter by event first so a specific reply or reminder can still be found.
+export function processed(items: Todo[]) {
+  const rows = new Map<string, Todo>()
+  for (const item of items) {
+    if (!item.done) continue
+    const { task } = item
+    const row = rows.get(task.id)
+    if (!row) rows.set(task.id, { ...item, label: task.title })
+    else if (!item.request) rows.set(task.id, { ...item, label: task.title })
+  }
+  return [...rows.values()]
+}
+export const nextGroups = ['需要我处理','我正在做','我正在等待','已结束']
+export function agenda(board:BoardSnapshot, todos:Todo[]) {
+  const groups: Todo[][] = nextGroups.map(() => [])
+  const seen = new Set<string>()
+  // Keep every request accessible through its task and the pending filter.
+  for (const item of todos.filter(i => !i.done).sort((a,b) =>
+    Number(a.kind === '个人提醒') - Number(b.kind === '个人提醒'))) {
+    if (!seen.has(item.task.id)) groups[0].push(item)
+    seen.add(item.task.id)
+  }
+  for (const task of board.tasks) {
+    if (seen.has(task.id) || task.hidden || task.unsynced || !isMyWork(task, board)) continue
+    const group = task.stage === '已结束' ? 3 :
+      task.blocked || task.stage === '等待中' || task.owner !== board.actor ||
+      (!task.personal && task.executor !== 'human') ? 2 : 1
+    groups[group].push({task, label:task.title, kind:workStatus(task), done:group === 3})
+  }
+  return groups
 }
 export function match(t: Work, q: string, b: BoardSnapshot) {
   if (/^#?\d+$/.test(q)) return t.number === Number(q.replace('#', ''))
   return [
     t.title,
+    t.stage,
+    workStatus(t),
     t.owner,
     t.next,
     t.product,

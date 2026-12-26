@@ -13,7 +13,7 @@ const nested = (t: Task) => !props.childrenOnly && props.items.some((x) => x.id 
 <template>
   <section class="d21-tasks">
     <div class="d21-section">
-      <h3><ListChecks />{{ childrenOnly ? '子任务' : '团队交付' }}</h3>
+      <h3><ListChecks />{{ childrenOnly ? '子任务' : '关联工作' }}</h3>
       <span v-if="childrenOnly">{{ done }} / {{ direct.length }} 完成</span>
       <span v-else>{{ items.length - direct.length }} 项目标 · {{ direct.length }} 项子任务</span>
       <Button

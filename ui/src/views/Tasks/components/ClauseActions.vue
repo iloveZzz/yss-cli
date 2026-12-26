@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Ellipsis, FileText, NotebookPen, UserRoundPlus } from '@lucide/vue'
+import { Ellipsis, FileText, NotebookPen, Bot } from '@lucide/vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-defineProps<{ label: string; full?: boolean }>()
+defineProps<{ label: string; full?: boolean; extra?: boolean }>()
 const emit = defineEmits<{ choose: [mode: string] }>()
 const actions = [
-  { mode: '建个人计划', label: '自己跟进', icon: NotebookPen },
+  { mode: '我来处理', label: '我来处理', icon: NotebookPen },
+  { mode: '交办任务', label: '交给 Bot', icon: Bot },
+  { mode: '建个人计划', label: '建个人计划', icon: NotebookPen },
   { mode: '准备 Bot 草稿', label: '准备 Bot 草稿', icon: FileText },
-  { mode: '交办任务', label: '交办给团队', icon: UserRoundPlus },
 ]
 const trigger = ref<InstanceType<typeof DropdownMenuTrigger>>()
 function choose(mode: string) {
@@ -20,10 +21,10 @@ function choose(mode: string) {
 <template>
   <DropdownMenu :modal="false">
     <DropdownMenuTrigger ref="trigger" class="clause-actions" :aria-label="label + ' 快捷操作'">
-      <Ellipsis :size="16" /><span v-if="full">快捷操作</span>
+      <Ellipsis :size="16" /><span v-if="full">快捷操作</span><span v-if="extra">更多</span>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
-      <DropdownMenuItem v-for="action in actions" :key="action.mode" @select="choose(action.mode)">
+      <DropdownMenuItem v-for="action in extra ? actions.slice(2) : actions" :key="action.mode" @select="choose(action.mode)">
         <component :is="action.icon" />{{ action.label }}
       </DropdownMenuItem>
     </DropdownMenuContent>

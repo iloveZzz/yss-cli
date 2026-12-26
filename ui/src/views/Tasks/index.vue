@@ -23,18 +23,20 @@ function selectView(value: string | number) {
 </script>
 
 <template>
-  <section v-if="!expired" class="task-page">
+  <Tabs v-if="!expired" as="section" class="task-page" :model-value="view" activation-mode="manual" @update:model-value="selectView">
     <AcceptanceBoard active :view="view" v-slot="{ totals, placeholder }">
-      <Tabs class="task-nav" :model-value="view" activation-mode="manual" @update:model-value="selectView">
+      <div class="task-nav">
         <TabsList class="task-tabs" aria-label="任务视图" moving-indicator>
           <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
             <component :is="tab.icon" />{{ tab.label }}
-            <span class="total">{{ totals?.[tab.value] ?? placeholder }}</span>
+            <span class="total" :title="tab.value === 'inbox' ? '有待办的工作数，同一任务只计一次' : undefined">
+              <template v-if="tab.value === 'inbox'">待处理 </template>{{ totals?.[tab.value] ?? placeholder }}
+            </span>
           </TabsTrigger>
         </TabsList>
-      </Tabs>
+      </div>
     </AcceptanceBoard>
-  </section>
+  </Tabs>
 </template>
 
 <style scoped>

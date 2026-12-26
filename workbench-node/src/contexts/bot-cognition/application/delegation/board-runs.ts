@@ -116,6 +116,20 @@ export class BoardRuns {
     return task
   }
 
+  // Only the verifier ledger can attest a candidate. A conversation reply is never evidence.
+  verified(job:string, key:string, project:string, member:string, verifier:string, config:string, writeback:boolean) {
+    const run = this.ledger.allTasks().find(t=>t.parentJobId===job && t.boardRun)
+    if (!run?.boardRun || run.status!=='completed' || run.boardRun.key!==key || run.targetProjectId!==project ||
+        run.calleeAssistantId!==member || run.boardRun.verifier!==verifier || run.boardRun.config!==config) return
+    const current = this.state.ports?.verifiers?.listProjectVerifiers(project).items.find(v=>v.id===verifier)
+    if (!current?.enabled || current.configDigest!==config) return
+    const summary = this.summary(job)
+    const last = summary?.checks.at(-1)
+    if (summary?.id!==run.id || !summary.passed || last?.status!=='passed' || !last.digest || !last.evidence ||
+        (writeback && (!summary.written || !summary.writtenAt))) return
+    return { digest:last.digest, evidence:last.evidence }
+  }
+
   summary(job: string): CandidateSummary | undefined {
     const tasks = this.ledger.allTasks()
     const task = tasks.find(t => t.parentJobId === job && t.boardRun)
