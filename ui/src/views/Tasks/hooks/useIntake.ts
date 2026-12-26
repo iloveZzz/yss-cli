@@ -183,8 +183,8 @@ export function useIntake(props: IntakeProps) {
     },
     { immediate: true },
   )
-  watch(channel, (id, previous) => {
-    if (id !== previous && previous && id && !brief.value) {
+  watch([draft, () => fields.value.channel], ([current, id], [before, previous]) => {
+    if (current === before && id !== previous && previous && !brief.value) {
       fields.value.owner = props.board.actor
       draft.value.useDefault = false
       draft.value.chosenBot = ''

@@ -58,54 +58,92 @@ fn recheck_after_lock(root: &Root, before: &RecoverySnapshot) -> Result<Transact
     Ok(current)
 }
 
+fn preview(root: &Root, status: &TransactionStatus) -> Result<TransactionReport> {
+    let id = status.pending.first().cloned();
+    let operations = if let Some(id) = &id {
+        let loaded = journal::load(root, id, true)?;
+        preflight(root, &loaded)?;
+        loaded.plan.as_ref().map_or(0, |p| p.records.len())
+    } else {
+        0
+    };
+    Ok(TransactionReport {
+        status: if id.is_some() {
+            "would-rollback"
+        } else {
+            "unchanged"
+        }
+        .into(),
+        id,
+        operations,
+        cleanup: "unchanged".into(),
+        dry_run: true,
+    })
+}
+
 pub fn recover(path: &Path, dry_run: bool, cancel: &Cancellation) -> Result<TransactionReport> {
+    recover_inner(path, dry_run, cancel, None)
+}
+
+type Review<'a> = dyn Fn(&TransactionReport) -> Result<()> + 'a;
+
+pub(crate) fn recover_reviewed(
+    path: &Path,
+    cancel: &Cancellation,
+    verify: &Review<'_>,
+) -> Result<TransactionReport> {
+    recover_inner(path, false, cancel, Some(verify))
+}
+
+fn recover_inner(
+    path: &Path,
+    dry_run: bool,
+    cancel: &Cancellation,
+    verify: Option<&Review<'_>>,
+) -> Result<TransactionReport> {
     cancel.check()?;
     let root = Root::open(path)?;
     let (status, before) = inspect_recovery(&root)?;
-    if status.pending.is_empty() {
-        if !dry_run && status.transactions.len() > status.retained_history.len() {
-            let lock = fs::lock_root(path)?;
-            let current = recheck_after_lock(&lock.root, &before)?;
-            let mut complete = true;
-            for summary in current.transactions {
-                if current.retained_history.contains(&summary.id) {
-                    continue;
-                }
-                let mut loaded = journal::load(&lock.root, &summary.id, false)?;
-                complete &= journal::cleanup(&lock.root, &mut loaded)?;
-            }
-            return Ok(TransactionReport {
-                id: None,
-                status: "unchanged".into(),
-                operations: 0,
-                cleanup: if complete { "complete" } else { "pending" }.into(),
-                dry_run,
-            });
-        }
-        return Ok(TransactionReport {
-            id: None,
-            status: "unchanged".into(),
-            operations: 0,
-            cleanup: "unchanged".into(),
-            dry_run,
-        });
-    }
-    let id = &status.pending[0];
-    let loaded = journal::load(&root, id, true)?;
-    preflight(&root, &loaded)?;
+    let mut report = preview(&root, &status)?;
     if dry_run {
-        return Ok(TransactionReport {
-            id: Some(id.clone()),
-            status: "would-rollback".into(),
-            operations: loaded.plan.as_ref().map_or(0, |p| p.records.len()),
-            cleanup: "unchanged".into(),
-            dry_run,
-        });
+        return Ok(report);
     }
-    let lock = fs::lock_root(path)?;
-    recheck_after_lock(&lock.root, &before)?;
-    rollback(&lock.root, id, cancel)
+    if status.transactions.len() == status.retained_history.len() {
+        if let Some(verify) = verify {
+            verify(&report)?;
+        }
+        report.dry_run = false;
+        return Ok(report);
+    }
+    let lock = if verify.is_some() {
+        fs::lock_existing(root)?
+    } else {
+        fs::lock_checked(root, None)?
+    };
+    let current = recheck_after_lock(&lock.root, &before)?;
+    if let Some(verify) = verify {
+        // Verify the full worker fingerprint under the lock. Never repeat
+        // transaction selection between the reviewed report and the write.
+        verify(&report)?;
+        lock.root.revalidate()?;
+    }
+    cancel.check()?;
+    if let Some(id) = &report.id {
+        return rollback(&lock.root, id, cancel);
+    }
+    let mut complete = true;
+    for summary in current.transactions {
+        if current.retained_history.contains(&summary.id) {
+            continue;
+        }
+        let mut loaded = journal::load(&lock.root, &summary.id, false)?;
+        complete &= journal::cleanup(&lock.root, &mut loaded)?;
+    }
+    report.cleanup = if complete { "complete" } else { "pending" }.into();
+    report.dry_run = false;
+    Ok(report)
 }
+
 fn before_matches(expected: &FileSnapshot, current: &FileSnapshot) -> bool {
     match (expected, current) {
         (FileSnapshot::Missing, FileSnapshot::Missing) => true,

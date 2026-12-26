@@ -16,7 +16,8 @@ export class WorktreeValidation {
 
   async verifyHome(input: { action:'list'|'run'|'stop'; conversationId:string; projectId:string; homeId:string
     verifierId?:string; checkout?:string; configDigest?:string }, recheck: () => Promise<string>,
-    combination?: { upstream?: import('../../../execution-sandbox/index.js').VerificationInputs; signal: AbortSignal }) {
+    combination?: { upstream?: import('../../../execution-sandbox/index.js').VerificationInputs; signal: AbortSignal
+      notStarted: () => void; confirm: (id: string) => void }) {
     const project = input.projectId
     const key = digest(['home',input.conversationId,input.homeId,project])
     if (input.action === 'stop') {
@@ -24,7 +25,10 @@ export class WorktreeValidation {
       return { stopping:this.homeRuns.has(key) }
     }
     const service = this.state.ports?.verifiers
-    if (!service || this.state.closed || this.state.ports?.isStalled()) return git.refuse('验证服务暂不可用。')
+    if (!service || this.state.closed || this.state.ports?.isStalled()) {
+      combination?.notStarted()
+      return git.refuse('验证服务暂不可用。')
+    }
     const resolve = async () => {
       const path = await recheck()
       const checkout = await this.state.admin.checkout(project)
@@ -38,12 +42,17 @@ export class WorktreeValidation {
       return { checkout:checkout.identity, head:checkout.head, running:this.homeRuns.has(key),
         items:items.map(({id,name,configDigest}) => ({id,name,configDigest})) }
     }
-    if (this.homeRuns.has(key)) return git.refuse('原工程正在验证。')
+    if (this.homeRuns.has(key)) {
+      combination?.notStarted()
+      return git.refuse('原工程正在验证。')
+    }
     const controller = new AbortController()
     const signal = combination ? AbortSignal.any([controller.signal, combination.signal]) : controller.signal
     this.homeRuns.set(key, controller)
     let trial: Trial | undefined
     let checking = false
+    let started = false
+    let confirmed = false
     try {
       const {checkout,items} = await resolve()
       signal.throwIfAborted()
@@ -73,23 +82,36 @@ export class WorktreeValidation {
         void approve().catch(() => controller.abort()).finally(() => { checking = false })
       }, 1500).unref()
       try {
+        started = true
         const receipt = await service.runVerifier({ store:this.state.store,projectId:project,
           mainCheckoutRoot:checkout.path, commonGitDir:baseline.commonDir, signal, verifier,
           upstream: combination?.upstream,
-          candidate:{worktree:binding.root, prefix:binding.prefix, baseHead:binding.base} })
+          candidate:{worktree:binding.root, prefix:binding.prefix, baseHead:binding.base} },
+          combination ? () => { started = false } : undefined)
+        if (!started) return git.refuse('联合验证器未启动，请检查受控验证命令和隔离环境。')
         if (service.hasActiveWorktreeLease(binding.root)) return git.refuse('验证进程退出待核对，已保留临时目录。')
-        if (!signal.aborted) await approve()
+        if (!signal.aborted) {
+          await approve()
+          if (combination && receipt.id) {
+            combination.confirm(receipt.id)
+            confirmed = true
+          }
+        }
         return { id:receipt.id, head:binding.base, status:signal.aborted ? 'stopped' : receipt.status }
       } finally { clearInterval(timer) }
     } catch (error) {
+      if (!started && !signal.aborted) combination?.notStarted()
       if (trial && service.hasActiveWorktreeLease(trial.binding.root)) return git.refuse('验证进程退出待核对，已保留临时目录。')
       if (signal.aborted) return { status:'stopped' as const }
       throw error
     } finally {
       try {
         if (trial && !this.state.closed) {
-          this.save({...trial,busy:false})
-          await this.release(trial.id).catch(()=>{})
+          if (combination && started && !confirmed) this.retainInterrupted(trial)
+          else {
+            this.save({...trial,busy:false})
+            await this.release(trial.id).catch(()=>{})
+          }
         }
       } finally { this.homeRuns.delete(key) }
     }

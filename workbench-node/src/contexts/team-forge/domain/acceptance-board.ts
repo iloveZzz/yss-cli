@@ -1,4 +1,4 @@
-import { active, delivering, pending, permitted, type BoardContext } from './board-context.js'
+import { active, canFinishManually, delivering, deliveryProjection, pending, permitted, type BoardContext } from './board-context.js'
 import { confirmed, currentProof, fullySigned, settle, validateScope } from './board-signoff.js'
 export { pending, permitted, type BoardContext } from './board-context.js'
 import { linkReferencedProducts } from './board-adoption.js'
@@ -115,7 +115,7 @@ export function visible(ctx: BoardContext, state: BoardState): Work[] {
       unavailableReview: manage ? t.decisions.find((d) => d.review && pending(d, ctx.now) && !reviewed(d.review))?.id : undefined,
       links,
       proofs,
-      log: manage ? t.log : [],
+      ...deliveryProjection(ctx, t, manage),
       attempts: t.attempts.map((a) =>
         ctx.shared && t.creator !== ctx.actor ? { ...a, conversation: '', skills: [], delegation: undefined } : a,
       ),
@@ -456,7 +456,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         label = '关联频道与助手 · ' + a.channel + ' · ' + a.executor
         break
       case 'stage':
-        if (a.result === '成功' && t.delivery?.length)
+        if (a.result === '成功' && !canFinishManually(ctx, t))
           conflict('仍有未通过的验收条款，请先完成复验。')
         if (awaitingBotStart(t) && a.result !== '取消' && a.result !== '未达成')
           conflict('Bot 还未开始执行。请先确认派发，或在配置与派发中选择人工接管。')

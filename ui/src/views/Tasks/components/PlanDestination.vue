@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Check, CornerDownRight, FolderTree, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -37,6 +37,7 @@ const candidates = computed(() =>
     const scope = props.task.scope
     let reason = ''
     if (t.id === props.task.id) reason = '当前计划'
+    else if (t.id === props.task.parent) reason = '当前上级'
     else if (children.value.includes(t.id)) reason = '下级不能成为上级'
     else if (unavailable || t.blocked) reason = '原路径或范围不可用'
     else if (t.scope?.spec !== scope?.spec || t.scope?.version !== scope?.version) reason = '来源或版本不同'
@@ -78,6 +79,16 @@ function choose(id: string) {
   destination.value = id
   changed.value = false
 }
+const options = ref<HTMLElement>()
+const targetHidden = computed(() => query.value.trim() && destination.value && destination.value !== props.task.parent &&
+  !matches.value.some((r) => r.t.id === destination.value))
+async function revealTarget() {
+  query.value = ''
+  await nextTick()
+  const target = options.value?.querySelector<HTMLInputElement>('input:checked:not(:disabled)')
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'nearest' })
+}
 const valid = computed(
   () =>
     !props.busy &&
@@ -102,19 +113,20 @@ function submit() {
     <div class="acb-search">
       <Search /><Input v-model="query" type="search" aria-label="搜索上级" placeholder="搜索计划编号、标题或主需求" />
     </div>
-    <fieldset>
-      <legend>选择新上级 · 仅列出可见的个人计划</legend>
-      <label class="acb-line" :class="{ picked: !destination }">
-        <input type="radio" name="destination" value="" :checked="!destination" @change="choose('')" />
+    <fieldset :disabled="busy">
+      <legend>选择新上级</legend>
+      <label class="acb-line" :class="{ picked: task.parent && !destination }">
+        <input type="radio" name="destination" value="" :checked="!destination" :disabled="!task.parent" @change="choose('')" />
         <FolderTree /><span
-          >移至顶层<small>{{ root }}</small></span
+          >{{ task.parent ? '移至顶层' : '已在顶层' }}<small>{{ root }}</small></span
         ><Check v-if="!destination" />
       </label>
-      <div class="plan-options">
-        <p>可选计划 · {{ available.length }}</p>
+      <div ref="options" class="plan-options">
+        <small v-if="available.length">可选计划 · {{ available.length }}</small>
+        <small v-else-if="!query.trim()">暂无其他可选上级</small>
         <template v-for="(group, index) in [available, unavailable]" :key="index">
           <button v-if="index && group.length" class="accent" :aria-expanded="expanded" @click="expanded = !expanded">
-            不可选计划 · {{ group.length }} {{ expanded ? '收起' : '展开' }}
+            {{ expanded ? '收起' : '查看' }}不可选计划 · {{ group.length }}
           </button>
         <label v-for="row in (index && !expanded ? [] : group)"  :key="row.t.id" class="acb-line" :class="{ picked: destination === row.t.id }">
           <input
@@ -126,36 +138,50 @@ function submit() {
             @change="choose(row.t.id)"
           />
           <CornerDownRight v-if="row.nested" />
-          <span
-            >{{ row.label
-            }}<small
-              >{{ row.prefix }} · {{ row.t.scope?.clauses.join('、') }}（{{
-                row.t.scope?.clauses.length || 0
-              }}
-              条验收）</small
-            ></span
-          >
+          <span>{{ row.label }}
+            <small v-if="row.prefix || row.t.scope?.clauses.length" :title="row.t.scope?.clauses.join('、')">
+              {{ row.prefix }}<template v-if="row.t.scope?.clauses.length">{{ row.prefix ? ' · ' : '' }}{{ row.t.scope.clauses.length }} 条验收</template>
+            </small>
+          </span>
           <small v-if="row.reason">{{ row.reason }}</small><Check v-else-if="destination === row.t.id" />
         </label>
         </template>
-        <p v-if="!matches.length">没有匹配的计划。<button class="accent" @click="query = ''">清空搜索</button></p>
+        <p v-if="!matches.length && query.trim()">没有匹配的计划。<button class="accent" @click="query = ''">清空搜索</button></p>
       </div>
     </fieldset>
-    <div class="acb-box" aria-live="polite">
-      <b>{{ destination === task.parent ? '位置未变化' : '移动后' }} · {{ children.length }} 项下级随行</b>
-      <p>{{ path(destination) }} › #{{ task.number }} {{ task.title }}</p>
-      <small>负责人、状态、提醒和验收关联保持不变。</small>
+    <div v-if="changed || destination !== task.parent" class="acb-box" aria-live="polite">
       <button v-if="changed" class="accent" @click="choose(task.parent)">计划已变化，重新选择</button>
+      <template v-else>
+        <b>移至 {{ path(destination) }}</b>
+        <button v-if="targetHidden" class="accent" @click="revealTarget">清空搜索，定位所选计划</button>
+        <details v-if="locate(destination)?.t.scope?.clauses.length">
+          <summary>新上级的验收范围</summary>
+          {{ locate(destination)?.t.scope?.clauses.join('、') }}
+        </details>
+      </template>
     </div>
   </div>
   <footer>
     <div class="acb-line">
+      <small v-if="valid" class="move-preview" :title="path(destination)">
+        {{ destination ? '移至 #' + locate(destination)?.t.number : '移至顶层' }}
+        {{ children.length ? ' · 含 ' + children.length + ' 项下级' : '' }}
+      </small>
+      <small v-else-if="!changed && !busy && destination === task.parent">{{ !task.parent && !available.length && !query.trim() ? '暂无可移动的位置' : '请选择新位置' }}</small>
       <span class="grow" /><Button variant="outline" :disabled="busy" @click="emit('cancel')">取消</Button>
       <Button :disabled="!valid" @click="submit">确认移动</Button>
     </div>
   </footer>
 </template>
 <style scoped>
+.move-preview {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-picker fieldset {
+  min-width: 0;
+}
 .plan-picker h3 {
   font-size: 17px;
 }
@@ -172,6 +198,9 @@ function submit() {
 .plan-picker label span {
   flex: 1;
   min-width: 0;
+}
+.plan-picker label span small {
+  display: block;
 }
 .plan-picker label > small {
   max-width: 30%;

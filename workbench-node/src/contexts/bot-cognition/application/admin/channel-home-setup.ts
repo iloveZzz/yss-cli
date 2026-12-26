@@ -47,6 +47,7 @@ type Setup = HomeProgress & {
   createdAt:string; mapFile:string; createMap:boolean; mapRows:string[]
   members:{name:string;role:Role;id:string}[]; newTopic:boolean; readOnly:boolean
   transferDigest?:string; hasMatters:boolean
+  recoveryPending?:boolean
   recovery?:{role:Role; previewId?:string; transactionId?:string; operations?:number; jobId?:string}
   resultConversationId?:string; error?:string; status:string
 }
@@ -56,12 +57,12 @@ function response(task: Setup) {
     inChannelProject:task.entries.some(e=>e.channelParent && e.mode==='new'),
     input:task.input, newTopic:task.newTopic, readOnly:task.readOnly,
     transfersMatter:!!task.transferDigest,hasMatters:task.hasMatters,
-    recovery:task.recovery,
+    recoveryPending:task.recoveryPending,
     members:task.members.map(({name,role})=>({name,role})),
     entries:task.entries.map(row=>({
       commitSha:row.commitSha,validation:row.validation,uncommitted:row.uncommitted,
       initial:row.initial,current:row.current,additions:row.additions,stage:projectStage(row),rootPath:row.rootPath,role:row.role,operation:row.operation,count:row.count,
-      skillCount:row.skillCount,jobId:row.jobId,projectId:row.projectId,done:row.done,
+      skillCount:row.skillCount,jobId:row.skillJobId ?? row.jobId,projectId:row.projectId,done:row.done,
       originalHead:row.originalHead,originalCount:row.originalCount,
     })),
     localState:task.localState,mapFile:task.mapFile,createMap:task.createMap,mapRows:task.mapRows,directories:task.directories,homeId:task.homeId,
@@ -269,6 +270,7 @@ export class ChannelHomeSetup {
         .sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0]
       if(last?.status==='completed') return null
       if (last) for(const row of last.entries) await this.projects.authorize(row.rootPath,access,row.projectId)
+      if (last) this.projects.holdUnverified(last)
       return last ? response(last) : null
     }
     const task=this.ctx.directoryRepo.findForWrite(recordKind,command.id) as Setup | null
@@ -277,15 +279,10 @@ export class ChannelHomeSetup {
     this.running.add(task.input.channelId)
     try {
       for (const e of task.entries) await this.projects.authorize(e.rootPath,access,e.projectId)
-      if(task.revision!==command.revision || task.status==='completed') return response(task)
-      if(command.action==='previewRecovery' || ['recoveryPreview','recovering'].includes(task.status))
-        {
-          const target=task.entries.find(row=>row.role===task.recovery?.role)
-          if (target) await this.projects.verifyChannelParent(target,access)
-          await this.projects.recover(task,command.action==='previewRecovery',services,signal)
-          this.ctx.directoryRepo.save(recordKind,task.id,task)
-          return response(task)
-        }
+      const currentRevision = task.revision === command.revision && task.status !== 'completed'
+      const save = () => this.ctx.directoryRepo.save(recordKind,task.id,task)
+      if (this.projects.holdUnverified(task,currentRevision ? save : undefined) || !currentRevision) return response(task)
+      if (command.action === 'previewRecovery') rejectHome('请在「工程维护」中单独预览并确认当前事务。')
       if(task.status==='blocked' && !task.homeId) return response(task)
       if (this.channel(task.input,true).digest!==task.channelDigest) rejectHome('频道或话题已变化，请重新预览。')
       if (task.newTopic && this.transfer(task.input.conversationId)?.digest!==task.transferDigest)

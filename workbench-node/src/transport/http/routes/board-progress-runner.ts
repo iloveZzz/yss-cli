@@ -1,10 +1,11 @@
+import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
 import { develop, independentReview, receiptOf } from './board-progress-bots.js'
-import { inputs, requestFor, trusted, verify } from './board-progress-verification.js'
+import { inputs, requestFor, trusted, unresolvedCheck, verify } from './board-progress-verification.js'
 import { hash, type Execution, type Session, type State } from './board-progress-model.js'
 import { now } from './acceptance-board-source.js'
 
-export function attest(session: Session, run: State, digest: string, candidate = false) {
+export function attest(session: Session, run: State, digest: string, candidate: boolean, view: SpecReader) {
   const proof = run.evidence.findLast((p) => p.stage === '独立验收')
   const joint = run.evidence.findLast(
     (p) => p.stage === (candidate ? '候选联调' : run.step === 'actual' ? '写回复验' : '现状核验')
@@ -19,7 +20,7 @@ export function attest(session: Session, run: State, digest: string, candidate =
     joint.result !== 'passed' ||
     proof?.combination !== digest ||
     proof.result !== 'passed' ||
-    !trusted(session.ctx, session.binding, run, joint.receipt, digest).passed
+    !trusted(session.ctx, session.binding, run, joint.receipt, digest, view).passed
   )
     conflict('本次受测版本缺少独立验收记录，请重新核实。')
   const answer = receiptOf(session, job)
@@ -29,12 +30,13 @@ export function attest(session: Session, run: State, digest: string, candidate =
 
 async function write(e: Execution) {
   const { run, binding, ctx } = e
+  if (!binding.targets.length) conflict('本次仅允许验收，未授权写回。')
   const service = ctx.botDelegation.boardRuns
   if (!run.validated || !Object.keys(run.candidates).length) conflict('缺少通过联调的候选。')
   const approved = run.validated
   const check = async () => {
     await e.check()
-    attest(e, run, approved, true)
+    attest(e, run, approved, true, e.reader())
   }
   // Reconcile a lost acknowledgement against the durable per-tree receipt first.
   // writeVerified checks the original operation before considering an unwritten target.
@@ -71,12 +73,12 @@ async function write(e: Execution) {
     e.save()
   }
   run.step = 'actual'
-  delete run.pendingCheck
   e.save()
 }
 
 async function developAffected(e: Execution) {
   const { run, binding } = e
+  if (!binding.targets.length) conflict('本次仅允许验收，未授权修改工程。')
   const work = binding.targets.filter((t) => run.failures?.includes(t.project) && !run.candidates[t.project])
   if (!run.baseline || !run.failures?.length) conflict('缺少可定位的失败证据，未安排开发。')
   if ((await inputs(e)).digest !== run.baseline) conflict('研发前目标工程已变化，原反例需要复验。')
@@ -92,7 +94,6 @@ async function developAffected(e: Execution) {
   for (const j of jobs) if (j.status === 'rejected') throw j.reason
   if (run.failures.some((p) => !run.candidates[p])) conflict('有工程尚未交回可验证的候选。')
   run.step = 'candidate'
-  delete run.pendingCheck
   e.save()
 }
 
@@ -101,6 +102,7 @@ export async function advance(e: Execution): Promise<'passed' | 'failed'> {
   for (;;) {
     await e.check()
     const step = run.step
+    if (run.pendingCheck && (step === 'write' || step === 'develop')) conflict(unresolvedCheck)
     run.phase =
       step === 'current'
         ? 'checking'
@@ -138,7 +140,7 @@ export async function advance(e: Execution): Promise<'passed' | 'failed'> {
           combination: result.combination,
           detail: '已核对 ' + run.clause + ' · ' + result.checks.length + ' 项实测场景',
         })
-      attest(e, run, result.combination, step === 'candidate')
+      attest(e, run, result.combination, step === 'candidate', e.reader())
       delete run.pendingCheck
       run.validated = result.combination
       if (step !== 'candidate') return 'passed'
@@ -146,12 +148,18 @@ export async function advance(e: Execution): Promise<'passed' | 'failed'> {
       e.save()
       continue
     }
+    if (!e.binding.targets.length) {
+      run.reason = run.evidence.findLast((row) => row.receipt === result.receipt)?.repairs?.length
+        ? '实测已复现问题，已找到可能涉及的文件。确认修复范围后才能修改并复验。'
+        : '实测已复现问题，尚未定位到可修改的文件。请核对反例，修正后可继续复验。'
+      return 'failed'
+    }
     if (step === 'candidate') conflict('候选联调失败，未写回。请核对失败场景和各仓候选。')
     if (run.round >= 3) {
       run.reason = '写回后已返修 3 轮，仍未通过。已保留改动，请查看失败场景并处理后复验。'
       return 'failed'
     }
-    if (!result.affected.length) conflict('实测失败但无法定位到获授权的文件。请核对验证器的 failureFile 和允许范围。')
+    if (!result.affected.length) conflict('未能将全部反例定位到授权范围内的文件。本次未安排修改，请核对实测依据和修复范围。')
     // A repair round covers the entire failed combination. Debit once before spawning children.
     if (step === 'actual' || run.evidence.some((p) => p.stage === '自动写回')) run.round++
     run.cycle++

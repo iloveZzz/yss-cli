@@ -9,9 +9,55 @@
   color: var(--acb-ink);
   font-size: 13px;
 }
-.acb-heading h2 {
-  font-size: 24px;
-  font-weight: 650;
+/* The spec list is portalled outside the task page. */
+.single-select-content.task-spec-options {
+  width:max-content;
+  min-width:min(max(260px,var(--reka-select-trigger-width)),calc(100vw - 16px));
+  max-width:min(440px,calc(100vw - 16px),var(--reka-select-content-available-width,100vw));
+  border-radius:10px;
+}
+.single-select-content.task-spec-options [data-slot='select-item'] {
+  min-height:36px;
+  padding-block:7px;
+  border-radius:6px;
+}
+.single-select-content.task-spec-options [data-slot='select-item'][data-state='checked'] {
+  color:var(--yss-color-primary-control-active);
+  background:var(--yss-colors-primary-bg);
+  font-weight:600;
+}
+.single-select-content.task-spec-options [data-slot='select-item'][data-highlighted] {
+  background:color-mix(in srgb,var(--yss-color-primary-control-active) 10%,var(--brand-color-bg-elevated));
+}
+.single-select-content.task-spec-options [data-slot='select-item'][data-state='checked'] svg { color:currentColor; }
+@media (width < 720px), (pointer:coarse) {
+  .single-select-content.task-spec-options [data-slot='select-item'] { min-height:44px; }
+}
+.acb-navigation {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  container:task-navigation / inline-size;
+  column-gap:8px;
+  border-bottom:1px solid var(--acb-line);
+}
+.acb-menu { display:none; }
+@container task-navigation (width < 560px) {
+  .acb-navigation .acb-menu { display:grid; place-items:center; flex:0 0 38px; height:44px; }
+  .acb-menu svg { width:18px; }
+  .acb-navigation .acb-heading:not(:has([data-slot=select-trigger])),
+  .acb-navigation .acb-heading [data-slot=button] { display:none; }
+  .acb-navigation .acb-heading { width:100%; }
+}
+.acb-navigation .acb-heading { justify-content:flex-end; gap:5px; margin-inline-start:auto; }
+.acb-heading [data-slot=button] { font-size:13px; padding-inline:9px; }
+.acb-heading small { max-width:15em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (width < 920px) {
+  .acb-navigation .acb-heading > button[aria-label="频道设置"] span { display:none; }
+  .acb-navigation .acb-heading > button[aria-label] { min-width:40px; }
+}
+@media (width < 680px) {
+  .acb-navigation .acb-heading { padding-bottom:4px; }
 }
 .acb-panel {
   display: flex;
@@ -392,13 +438,21 @@
   margin-top: 8px;
   padding: 12px;
 }
+/* A single status lane should still use the available width for cards. */
+.kanban section:only-child {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));
+  column-gap:8px;
+}
+.kanban section:only-child > .acb-group { grid-column:1/-1; }
 .kanban .acb-row > svg,
 .kanban .acb-title > :first-child {
   display: none;
 }
-.kanban .acb-title {
-  flex-wrap: wrap;
-}
+.kanban .acb-title { flex-wrap:nowrap; align-items:baseline; }
+.kanban .acb-title button { min-width:0; }
+.kanban .acb-title button small:last-child:not(:first-child) { display:block; }
+.kanban .acb-title > small { flex-shrink:0; }
 .acb-selected {
   position: sticky;
   bottom: max(12px, env(safe-area-inset-bottom));
@@ -666,7 +720,7 @@
   .acb-states button {
     padding-inline: 7px;
   }
-  .acb-row > :nth-child(2) {
+  .acb-table:not(.kanban) .acb-row > :nth-child(2) {
     flex: 1 0 45%;
   }
   .acb-title {
@@ -681,9 +735,6 @@
   .acb-heading > small,
   .acb-heading > svg {
     display: none;
-  }
-  .acb-heading h2 {
-    font-size: 20px;
   }
   .acb-heading,
   .acb-tools {

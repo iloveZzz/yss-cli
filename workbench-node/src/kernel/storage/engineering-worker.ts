@@ -4,8 +4,9 @@ import { dirname, isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { toolPath } from '../runtime/process-exec.js'
 import { terminalJobStatus } from './history.js'
+import { engineeringNeedsReview } from './engineering-outcome.js'
 import { inside, missing } from '../app-paths.js'
-import { digest, identifier, opaqueId, WorkbenchError } from '../../protocol.js'
+import { digest, identifier, opaqueId, sha256, WorkbenchError } from '../../protocol.js'
 import { newId, type ModelRow, type WorkbenchStore } from '../../store.js'
 import type { UnifiedQueueService } from '../../contexts/delivery-autonomy/index.js'
 
@@ -25,6 +26,18 @@ const previewRecord = z.object({
 }).passthrough()
 type Preview = z.infer<typeof previewRecord>
 const executionResult = z.object({ recoveryRequired: z.boolean(), report: z.record(z.string(), z.unknown()) })
+const recoveryPlan = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('would-rollback'), id: opaqueId, operations: z.int().nonnegative(), dryRun: z.literal(true) }),
+  z.object({ status: z.literal('unchanged'), id: z.null(), operations: z.literal(0), dryRun: z.literal(true) }),
+])
+
+function confirmedRecovery(preview: Preview, result: ModelRow) {
+  const plan = recoveryPlan.parse(preview.report)
+  if (result.dryRun !== false || plan.id !== result.id || plan.operations !== result.operations) return false
+  return plan.status === 'would-rollback'
+    ? result.status === 'rolled-back' && result.cleanup === 'complete'
+    : result.status === 'unchanged' && (result.cleanup === 'unchanged' || result.cleanup === 'complete')
+}
 
 const envelopeFields = { format: z.literal('yss.output'), formatVersion: z.literal(1), command: z.literal(workerCommand) }
 const envelope = z.discriminatedUnion('status', [
@@ -148,6 +161,12 @@ export interface CliBundleSkillPayload {
 }
 
 export class EngineeringService {
+  // Only independent maintenance can issue a new recovery preview. A saved
+  // legacy preview (including a Home setup preview) is never an authorization.
+  private readonly recoverySession = newId()
+  private recoveryConfirmation(preview: Preview) {
+    return sha256(JSON.stringify([this.recoverySession, preview]))
+  }
   private readonly running = new Map<string, { controller: AbortController, done: Promise<void> }>()
   private readonly accepting = new Map<string, { previewId: string, result: Promise<ModelRow> }>()
   private readonly bundleSkillCache = new Map<string, CliBundleSkillPayload>()
@@ -262,7 +281,11 @@ export class EngineeringService {
     const preview = previewRecord.parse(result)
     signal.throwIfAborted()
     assertActive()
-    this.store.saveExtension(previewKind, preview.id, preview)
+    if (preview.request.operation === 'recover') {
+      if ((request as ModelRow)?.operation !== 'recover' || !recoveryPlan.safeParse(preview.report).success)
+        throw new WorkbenchError('CONFLICT', '无法核对恢复预览，请检查本机 CLI 和工程事务。', 409)
+      this.store.saveExtension(previewKind, preview.id, { ...preview, recoveryConfirmation: this.recoveryConfirmation(preview) })
+    } else this.store.saveExtension(previewKind, preview.id, preview)
     return preview
   }
 
@@ -270,20 +293,21 @@ export class EngineeringService {
     return runWorker(executable(), input, AbortSignal.any([signal, AbortSignal.timeout(60_000)]))
   }
 
-  start(body: unknown, signal: AbortSignal, assertActive: () => void) {
+  start(body: unknown, signal: AbortSignal, assertActive: () => void, source: 'maintenance' | 'preparation' = 'maintenance') {
     const { previewId, requestId } = executeRequest.parse(body)
     const pending = this.accepting.get(requestId)
     if (pending) {
       if (pending.previewId !== previewId) throw new WorkbenchError('CONFLICT', '执行请求 ID 已用于其他预览。', 409)
       return pending.result
     }
-    const result = this.admit(previewId, requestId, signal, assertActive)
+    const result = this.admit(previewId, requestId, signal, assertActive, source)
       .finally(() => this.accepting.delete(requestId))
     this.accepting.set(requestId, { previewId, result })
     return result
   }
 
-  private async admit(previewId: string, requestId: string, signal: AbortSignal, assertActive: () => void) {
+  private async admit(previewId: string, requestId: string, signal: AbortSignal, assertActive: () => void,
+    source: 'maintenance' | 'preparation') {
     const previous = this.store.jobByRequest(requestId)
     if (previous?.kind === 'engineering' && (previous.engineeringPreviewId === previewId ||
         (previous.engineeringPreviewId === undefined && String(previous.title).endsWith(` · ${previewId}`)))) {
@@ -292,8 +316,14 @@ export class EngineeringService {
     this.assertUnusedRequest(requestId)
     const saved = this.store.extensionById(previewKind, previewId)
     if (!saved) throw new WorkbenchError('NOT_FOUND', '工程预览不存在，请重新预览。', 404)
-    const preview = previewRecord.parse(saved)
+    const { recoveryConfirmation, ...record } = saved
+    const preview = previewRecord.parse(record)
     const { operation } = preview.request
+    if (preview.id !== previewId || (operation === 'recover' &&
+        (source !== 'maintenance' || recoveryConfirmation !== this.recoveryConfirmation(preview) ||
+          !recoveryPlan.safeParse(preview.report).success))) {
+      throw new WorkbenchError('CONFLICT', '预览已失效，请在「工程维护」中重新预览并确认当前事务。', 409)
+    }
     // Use the actual checked-out directory for in-place scaffold jobs.
     const root = preview.request.intoEmpty===true && operation.startsWith('scaffold') && typeof preview.report.root==='string'
       ? preview.report.root : preview.request.root
@@ -304,7 +334,12 @@ export class EngineeringService {
       assertActive()
       if (this.closing) throw new WorkbenchError('UNAVAILABLE', '工作台正在停止。', 503)
       this.assertUnusedRequest(requestId)
-      if (release && this.store.extensionRows('job').some(job => !terminalJobStatus(String(job.status)) &&
+      const jobs = release ? this.store.extensionRows('job') : []
+      if (jobs.some(job => job.kind === 'engineering' && job.engineeringPreviewId === previewId &&
+          (operation === 'recover' || engineeringNeedsReview(job)))) {
+        throw new WorkbenchError('CONFLICT', '该预览已受理，请核对原作业。新的操作需要重新预览。', 409)
+      }
+      if (jobs.some(job => !terminalJobStatus(String(job.status)) &&
           Array.isArray(job.roots) && job.roots.some(path => typeof path === 'string' && isAbsolute(path) &&
             (inside(path, root) || inside(root, path))))) {
         throw new WorkbenchError('LOCKED', '该工程存在活动作业，请结算后重试。', 409)
@@ -354,17 +389,26 @@ export class EngineeringService {
     try {
       const result = executionResult.parse(await runWorker(binary, {
         action: 'execute', dataDir: this.store.directory, preview,
+        ...(preview.request.operation === 'recover' ? { requireBoundRecovery: true } : {}),
       }, signal))
-      outcome = { status: result.recoveryRequired ? 'recoveryRequired' : 'completed', result: result.report, error: null }
+      const mismatch = preview.request.operation === 'recover' && !confirmedRecovery(preview, result.report)
+      const review = result.recoveryRequired || mismatch || engineeringNeedsReview({ result: result.report })
+      outcome = {
+        status: review ? 'recoveryRequired' : 'completed', result: result.report,
+        error: mismatch ? { code: 'RECOVERY_REQUIRED', message: '事务恢复结果或清理状态未能核实，请检查原作业和工程目录。' } : null,
+      }
     } catch (error) {
       const cause = error instanceof WorkbenchError ? error
         : new WorkbenchError('ENGINEERING_RESULT_UNKNOWN', '工程操作中断，请核对目标目录后再继续。')
       let status = 'failed'
       if (cause.code === 'CANCELLED') status = 'canceled'
-      if (cause.code === 'RECOVERY_REQUIRED' || (cause.code === 'ENGINEERING_RESULT_UNKNOWN' && mutatesProject(preview))) {
+      if (cause.code === 'RECOVERY_REQUIRED' || (mutatesProject(preview) && engineeringNeedsReview({ error: cause }))) {
         status = 'recoveryRequired'
       }
-      outcome = { status, result: null, error: { code: cause.code, message: cause.message, context: cause.context } }
+      const message = preview.request.operation === 'recover' && cause.code === 'INVALID_INPUT'
+        ? cause.message + '。请核对本机 YSS CLI 是否支持指定事务恢复，升级后重新预览。'
+        : cause.message
+      outcome = { status, result: null, error: { code: cause.code, message, context: cause.context } }
     }
     this.saveJob({ ...job, ...outcome, updatedAt: new Date().toISOString() }, 'finished', outcome)
   }

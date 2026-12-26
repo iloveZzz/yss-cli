@@ -8,6 +8,8 @@ export type ProgressConfig = {
 }
 export type ProgressOption = {
   related?: boolean
+  testable?: boolean
+  unbound?: string[]
   readOnly?: boolean
   project: string
   name: string
@@ -16,12 +18,14 @@ export type ProgressOption = {
     id: string
     name: string
     coordinator: string
+    ready?: boolean
     members: { id: string; name: string; writable: boolean }[]
   }[]
 }
 export type ProgressScope = { kind: 'all' | 'requirement' | 'selected'; requirement?: string; clauses?: string[] }
 export type ProgressPhase =
   | 'queued'
+  | 'waiting'
   | 'checking'
   | 'developing'
   | 'validating'
@@ -47,9 +51,14 @@ export type ProgressEvidence = {
   at: string
   detail: string
   combination: string
+  repairs?: { project: string; files: string[] }[]
   receipt?: string
 }
 export type ProgressRun = {
+  batch?: string
+  issued?: string
+  token?: string
+  config?: ProgressConfig
   id: string
   clause: string
   task: string
@@ -61,7 +70,29 @@ export type ProgressRun = {
   jobs: ProgressJob[]
   evidence: ProgressEvidence[]
 }
+export type Preparation = {
+  verificationOnly?: string[]
+  revision: string
+  clauses: string[]
+  updated: string
+}
+export type Inspection = {
+  clause: string
+  action: 'create' | 'resume' | 'done' | 'blocked'
+  task?: string
+  reason?: string
+  run?: string
+  observations: number
+}
 export type ProgressView = {
+  /** Freshness of the saved verification-only setup. Never grants permission. */
+  verificationKey?: string
+  otherPreparations?: { spec: string; version: string; count: number }[]
+  preparation?: Preparation
+  inspection?: Inspection[]
+  recommended?: ProgressConfig
+  authorizedClauses?: string[]
+  accepted?: string[]
   runs: ProgressRun[]
   options: ProgressOption[]
   config?: ProgressConfig
@@ -69,10 +100,14 @@ export type ProgressView = {
   notice?: string
 }
 export type ProgressRequest = {
+  verificationKey?: string
   identity: string
   spec: string
   version: string
-  action: 'start' | 'pause' | 'resume' | 'stop' | 'configure'
+  revision?: string
+  verificationOnly?: boolean
+  tokens?: Record<string, string>
+  action: 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
   scope?: ProgressScope
   config?: ProgressConfig
   runs?: string[]

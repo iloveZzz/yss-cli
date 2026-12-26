@@ -1,5 +1,17 @@
 import type { Request } from 'express'
-import { WorkbenchError } from '../../../protocol.js'
+import { sha256, WorkbenchError } from '../../../protocol.js'
+import type { BotsRoutesContext, SessionView } from '../context.js'
+
+// Scope local copies to an authorized workbench and actor without exposing
+// credentials, account identifiers, filesystem paths or the database ID.
+export function draftCacheScope(ctx: BotsRoutesContext, session?: SessionView) {
+  const database = ctx.getSession()?.databaseId
+  if (!database || !session || session.readOnly || session.kind === 'mobile') return undefined
+  let actor: string
+  try { actor = ctx.teamBridge.team.memoryIdentity() }
+  catch { return undefined } // Unreadable team settings must not select the local account's cache.
+  return sha256(JSON.stringify([database, actor, session.kind, session.specId, session.jobId]))
+}
 
 /** A project filter or delegated role narrows the session; neither can grant private channel access. */
 export function restrictedBotView(request: Request): boolean {

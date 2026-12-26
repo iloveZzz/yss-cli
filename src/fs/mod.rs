@@ -407,6 +407,16 @@ impl Root {
             .entry_metadata(path)?
             .filter(|metadata| metadata.is_file() && !platform::dangerous(metadata)))
     }
+    // Reading an exclusively locked file through a second handle fails on Windows.
+    pub(crate) fn control_lock_identity(&self) -> Result<Option<FileIdentity>> {
+        let lock = RelPath::new(".yss/lock")?;
+        if self.regular_file_metadata(&lock)?.is_none() {
+            return Ok(None);
+        }
+        let parent = self.parent(&lock)?.ok_or_else(|| drift().at(&lock))?;
+        Ok(Some(platform::identity_at(&parent.dir, &parent.name)?))
+    }
+
     pub fn inspect(&self, path: &RelPath) -> Result<FileSnapshot> {
         let Some(parent) = self.parent(path)? else {
             return Ok(FileSnapshot::Missing);
@@ -881,21 +891,36 @@ pub(crate) fn lock_checked(
             true
         }
         FileSnapshot::Directory { .. } if scaffold.is_none() => {
-            validate_control(&root)?;
-            if root.dir.symlink_metadata(".git").is_ok()
-                && root
-                    .regular_file_metadata(&RelPath::new(".yss/scaffold.json")?)?
-                    .is_some()
-                && root.inspect(&RelPath::new(".yss/project.json")?)? == FileSnapshot::Missing
-            {
-                // Fall back to the standard Git boundary for any nonempty repository.
-                root.empty_git = empty::EmptyGit::pin(&root).ok();
-            }
+            validate_lock_root(&mut root)?;
             false
         }
         _ => return Err(unsafe_path("YSS 控制目录不安全")),
     };
     acquire_lock(root, &lock, !created, None)
+}
+
+fn validate_lock_root(root: &mut Root) -> Result<()> {
+    validate_control(root)?;
+    if root.dir.symlink_metadata(".git").is_ok()
+        && root
+            .regular_file_metadata(&RelPath::new(".yss/scaffold.json")?)?
+            .is_some()
+        && root.inspect(&RelPath::new(".yss/project.json")?)? == FileSnapshot::Missing
+    {
+        // Fall back to the standard Git boundary for any nonempty repository.
+        root.empty_git = empty::EmptyGit::pin(root).ok();
+    }
+    Ok(())
+}
+
+// A reviewed operation must not create a control directory or lock at a
+// replacement path. Acquire the already inspected lock through the pinned root.
+pub(crate) fn lock_existing(mut root: Root) -> Result<RootLock> {
+    validate_lock_root(&mut root)?;
+    let lock = RelPath::new(".yss/lock")?;
+    let expected = root.read_checked(&lock, 64)?.snapshot;
+    let identity = expected.identity().ok_or_else(|| drift().at(&lock))?;
+    acquire_lock(root, &lock, true, Some(identity))
 }
 
 fn acquire_lock(

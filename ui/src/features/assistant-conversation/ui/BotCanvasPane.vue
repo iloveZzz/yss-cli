@@ -44,6 +44,7 @@ const props = defineProps<{
   activeVersion: number | null
   unreadLogicalIds?: ReadonlySet<string>
   canFillDraft: boolean
+  fillNotice?: string
   readOnlyReason?: string | null
   fullscreen: boolean
   drawerMode?: boolean
@@ -70,7 +71,6 @@ const versionMenuOpen = ref(false)
 const diffBaseMenuOpen = ref(false)
 const diffBaseVersion = ref<number | null>(null)
 const copiedState = shallowRef<'idle' | 'source' | 'error'>('idle')
-const fillNotice = shallowRef('')
 const runtimeErrors = ref<FoldedRuntimeError[]>([])
 const runtimeBlockedCount = ref(0)
 const runtimeBlockedReasons = ref<string[]>([])
@@ -81,7 +81,6 @@ const mountNonce = shallowRef(createSandboxNonce())
 const bridgeToken = shallowRef(createSandboxNonce())
 const discussLimiter = createHostDiscussRateLimiter()
 let copyTimer: ReturnType<typeof setTimeout> | undefined
-let fillTimer: ReturnType<typeof setTimeout> | undefined
 let mountTimestamp = Date.now()
 
 const readySnapshots = computed(() =>
@@ -203,7 +202,6 @@ watch(
   () => {
     previewMounted.value = viewTab.value === 'preview'
     copiedState.value = 'idle'
-    fillNotice.value = ''
     mountNonce.value = createSandboxNonce()
     bridgeToken.value = createSandboxNonce()
     mountTimestamp = Date.now()
@@ -295,13 +293,6 @@ function discuss({ label, text }: { label: string; text: string }) {
   if (viewTab.value !== 'preview' || !canFillCurrentSnapshot.value || !activeSnapshot.value) return
   if (!discussLimiter.allow()) return
   emit('fill-draft', { kind: 'discuss', snapshot: activeSnapshot.value, label, text })
-  showFillNotice('已将画布讨论摘录填入草稿（需手动发送）')
-}
-
-function showFillNotice(msg: string) {
-  fillNotice.value = msg
-  clearTimeout(fillTimer)
-  fillTimer = setTimeout(() => { fillNotice.value = '' }, 2600)
 }
 
 async function copyText(text: string, kind: 'source' | 'error') {
@@ -328,7 +319,6 @@ function triggerFillErrorFix() {
     label: '画布运行异常修复',
     text: summary,
   })
-  showFillNotice('已将修复说明填入草稿（需手动发送）')
 }
 
 function selectLogical(logicalId: string) {
@@ -371,7 +361,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('message', handleSandboxMessage)
   clearTimeout(copyTimer)
-  clearTimeout(fillTimer)
 })
 
 defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
@@ -588,8 +577,7 @@ defineExpose({ hasOpenMenu, closeOpenMenu, focusHeader })
       </div>
     </div>
 
-    <div v-if="fillNotice" class="bot-canvas-banner tone-success" role="status">
-      <Check :size="14" aria-hidden="true" />
+    <div v-if="fillNotice" class="bot-canvas-banner" role="status">
       <span>{{ fillNotice }}</span>
     </div>
 

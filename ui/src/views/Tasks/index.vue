@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Bot, Inbox, ListChecks } from '@lucide/vue'
+import { History, Inbox, ListChecks } from '@lucide/vue'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { expired } from '@/services/workbench'
 import AcceptanceBoard from './components/AcceptanceBoard.vue'
@@ -9,9 +9,9 @@ import AcceptanceBoard from './components/AcceptanceBoard.vue'
 const route = useRoute()
 const router = useRouter()
 const tabs = [
-  { value: 'scope', label: '需求与验收', icon: ListChecks },
-  { value: 'team', label: 'Bot 执行', icon: Bot },
-  { value: 'inbox', label: '需要我决定', icon: Inbox },
+  { value: 'scope', label: '需求与验收', compact:'需求', icon: ListChecks },
+  { value: 'team', label: '执行记录', compact:'执行', icon: History },
+  { value: 'inbox', label: '需要我决定', compact:'待决定', icon: Inbox },
 ] as const
 const view = computed(() => tabs.find(t => t.value === route.query.view)?.value ?? (route.query.work ? 'team' : 'scope'))
 
@@ -27,9 +27,9 @@ function selectView(value: string | number) {
     <AcceptanceBoard active :view="view" v-slot="{ totals, placeholder }">
       <div class="task-nav">
         <TabsList class="task-tabs" aria-label="任务视图" moving-indicator>
-          <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
-            <component :is="tab.icon" />{{ tab.label }}
-            <span class="total" :title="tab.value === 'inbox' ? '本版待决事项和其他规格可见任务异常，不含个人提醒' : tab.value === 'scope' ? '本版有效验收条款数' : '跨规格交付任务数，含本人处理'">
+          <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value" :aria-label="tab.label + (tab.value==='team' ? '' : ' ' + (totals?.[tab.value] ?? placeholder))">
+            <component :is="tab.icon" /><span class="normal">{{ tab.label }}</span><span class="compact">{{tab.compact}}</span>
+            <span v-if="tab.value !== 'team'" class="total" :title="tab.value === 'inbox' ? '待我决定的事项，不含个人提醒与人工跟进' : '当前规格的需求数'">
               {{ totals?.[tab.value] ?? placeholder }}
             </span>
           </TabsTrigger>
@@ -41,8 +41,8 @@ function selectView(value: string | number) {
 
 <style scoped>
 .task-page { display:flex; flex:1; flex-direction:column; min-width:0; min-height:min-content; gap:12px; }
-.task-nav { container-type:inline-size; }
-.task-tabs[data-slot] { max-width:100%; overflow:auto; scrollbar-width:none; padding:0; border-radius:0; height:auto; width:100%; gap:20px; justify-content:flex-start; background:none; border-bottom:1px solid var(--yss-colors-border); }
+.task-nav { container-type:inline-size; flex:1 1 395px; min-width:0; }
+.task-tabs[data-slot] { max-width:100%; overflow:auto; scrollbar-width:none; padding:0; border-radius:0; height:auto; width:100%; gap:20px; justify-content:flex-start; background:none; border:0; }
 .task-tabs :deep([data-slot=tabs-trigger]) { flex:none; background:none; box-shadow:none; border:0; border-radius:0; min-height:40px; padding-inline:3px; font-size:14px; }
 .total { font-variant-numeric:tabular-nums; padding:1px 5px; border-radius:5px; font-size:11px; color:var(--yss-color-primary-control-active); background:var(--yss-colors-primary-bg); }
 @media (width < 720px), (pointer: coarse) {
@@ -50,15 +50,30 @@ function selectView(value: string | number) {
 }
 @media (width < 720px) {
   .task-tabs[data-slot] { gap:8px; }
+  .task-page { gap:7px; }
 }
-@container (width < 380px) {
+@container task-navigation (width < 560px) {
+  .task-nav { flex:1 1 0%; }
+}
+@container (width < 420px) {
   .task-tabs[data-slot] { gap:4px; }
   .task-tabs :deep([data-slot=tabs-trigger]) { gap:3px; font-size:13px; }
 }
 @container (width < 334px) {
   .task-tabs :deep(svg) { display:none; }
 }
+.compact { display:none; }
 @container (width < 284px) {
-  .task-tabs :deep([data-slot=tabs-trigger]) { flex:1; flex-direction:column; gap:1px; min-height:50px; }
+  .normal { display:none; }
+  .compact { display:inline; }
+  .task-tabs[data-slot] { gap:1px; }
+  .total { padding-inline:3px; }
+  .task-tabs :deep([data-slot=tabs-trigger]) { flex:1 1 auto; padding-inline:0; font-size:12px; gap:2px; min-height:44px; }
+}
+@container (width < 162px) {
+  .task-tabs :deep([data-slot=tabs-trigger]:first-of-type .total) { display:none; }
+}
+@container (width < 117px) {
+  .total { display:none; }
 }
 </style>

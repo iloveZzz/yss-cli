@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, ref } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -12,31 +13,45 @@ function toggle(row: Signoff, id: string, checked: boolean) {
 function outside(row: Signoff) {
   return row.clauses.filter((id) => !props.clauses.includes(id))
 }
+const scope = ref<HTMLElement>()
+async function focusBranch(index: number) {
+  await nextTick()
+  const branches = scope.value?.querySelectorAll<HTMLInputElement>('.signoff-item input[data-branch]')
+  const target = branches?.[index] ?? branches?.[index - 1] ?? scope.value?.querySelector<HTMLButtonElement>('[data-add]')
+  target?.focus()
+}
+function remove(index: number) {
+  rows.value = rows.value.filter((_, i) => i !== index)
+  void focusBranch(index)
+}
 function add() {
+  const next = rows.value.length
   rows.value = [...rows.value, { branch: '', clauses: props.clauses.length === 1 ? [...props.clauses] : [] }]
+  void focusBranch(next)
 }
 </script>
 <template>
-  <div class="acb-box">
-    <b>必须签收的分支 · {{ rows.length }}</b>
-    <small>填写实测场景名称，只勾选该场景须签收的验收条件。</small>
+  <div ref="scope" class="acb-box">
+    <b>签收场景 · {{ rows.length }}</b>
     <fieldset v-for="(row, index) in rows" :key="index" class="signoff-item">
-      <legend>场景 {{ index + 1 }}</legend>
+      <legend>场景 {{ index + 1 }} · 已选 {{ row.clauses.length }} 条</legend>
       <div class="acb-line">
-        <Input v-model="row.branch" :aria-label="'签收场景 ' + (index + 1)" placeholder="例如，拒绝转交" />
-        <Button variant="ghost" :aria-label="'移除场景 ' + (index + 1)" @click="rows.splice(index, 1)">移除</Button>
+        <Input v-model="row.branch" data-branch :aria-label="'签收场景 ' + (index + 1)" placeholder="实测场景名称，如拒绝转交" />
+        <Button variant="ghost" :aria-label="'移除场景 ' + (index + 1)" @click="remove(index)">移除</Button>
       </div>
-      <div class="acb-line">
+      <div class="acb-line signoff-clauses">
+        <button v-if="clauses.length > 1" class="accent" type="button" @click="row.clauses = clauses.every(id => row.clauses.includes(id))
+          ? outside(row) : [...outside(row), ...clauses]">{{ clauses.every(id => row.clauses.includes(id)) ? '取消全选' : '全选本次条款' }}</button>
         <label v-for="id in clauses" :key="id" class="acb-line">
           <Checkbox :model-value="row.clauses.includes(id)" @update:model-value="toggle(row, id, $event === true)" />{{ id }}
         </label>
       </div>
       <div v-if="outside(row).length" class="acb-line" role="alert">
-        <span>{{ outside(row).join('、') }} 已不在本次范围，请恢复原选或调整签收条件。</span>
+        <span>{{ outside(row).join('、') }} 已移出本次范围。</span>
         <Button variant="outline" @click="row.clauses = row.clauses.filter((id) => clauses.includes(id))">移除范围外条件</Button>
       </div>
     </fieldset>
-    <Button variant="outline" :disabled="rows.length >= 200" @click="add">添加签收场景</Button>
+    <Button data-add variant="outline" :disabled="rows.length >= 200" @click="add">添加签收场景</Button>
   </div>
 </template>
 <style scoped>
@@ -48,6 +63,15 @@ function add() {
 .signoff-item .acb-line {
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+.signoff-clauses {
+  max-height: 12rem;
+  overflow: auto;
+  padding: 0.25rem;
+}
+.signoff-clauses label {
+  cursor: pointer;
+  min-height: 1.75rem;
 }
 .signoff-item input {
   min-width: 8rem;

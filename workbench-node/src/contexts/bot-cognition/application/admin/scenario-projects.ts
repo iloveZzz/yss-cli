@@ -79,7 +79,7 @@ type Task = Omit<ProjectPreparation, 'entries' | 'recovery'> & {
 }
 function response(task: Task): ProjectPreparation {
   const showFiles = task.status === 'preview' || task.status === 'confirmSkills'
-  const { id, revision, status, input, proposal, createdAt, homeId, mapFile, createMap, directories, error, recovery } =
+  const { id, revision, status, input, proposal, createdAt, homeId, mapFile, createMap, directories, error } =
     task
   return {
     id,
@@ -94,11 +94,7 @@ function response(task: Task): ProjectPreparation {
     createMap,
     directories,
     error,
-    recovery: recovery && {
-      role: recovery.role,
-      transactionId: recovery.transactionId,
-      operations: recovery.operations,
-    },
+    recoveryPending: task.recoveryPending,
     entries: task.entries.map((row) => ({
       stage: projectStage(row),
       validation: row.validation,
@@ -222,9 +218,11 @@ export class ScenarioProjects {
         const newer = records[0]
         if (!newer || newer === task) return null
         for (const row of newer.entries) await this.projects.authorize(row.rootPath, access, row.projectId)
+        this.projects.holdUnverified(newer)
         return response(newer)
       }
       for (const row of task.entries) await this.projects.authorize(row.rootPath, access, row.projectId)
+      this.projects.holdUnverified(task)
       return response(task)
     }
     const command = action === 'proposal' ? proposal.parse(raw) : advance.parse(raw)
@@ -237,8 +235,11 @@ export class ScenarioProjects {
     }
     try {
       for (const row of task.entries) await this.projects.authorize(row.rootPath, access, row.projectId)
-      if (task.revision !== command.revision || task.status === 'completed') return response(task)
       guard()
+      const currentRevision = task.revision === command.revision && task.status !== 'completed'
+      if (this.projects.holdUnverified(task, currentRevision ? () => this.save(task) : undefined) || !currentRevision)
+        return response(task)
+      if (action === 'preview-recovery') rejectHome('请在「工程维护」中单独预览并确认当前事务。')
       if(command.choices) {
         if(task.status!=='preview') rejectHome('仅预览时可更改提交和验证范围。')
         const {commits,verify}=command.choices
@@ -255,11 +256,6 @@ export class ScenarioProjects {
         if (task.status !== 'preview') rejectHome('已开始执行的工程准备不能改为提案。')
         task.proposal = command.config
         task.revision++
-        this.save(task)
-        return response(task)
-      }
-      if (action === 'preview-recovery' || task.recovery) {
-        await this.projects.recover(task, action === 'preview-recovery', services, signal)
         this.save(task)
         return response(task)
       }
@@ -396,6 +392,7 @@ export class ScenarioProjects {
     selection?: { scenarioId: string; input: ModelRow },
   ) {
     const task = this.load(id, session)
+    if (this.projects.holdUnverified(task)) rejectHome(task.error!)
     if (task.status !== 'completed') rejectHome('请先完成所选工程的准备。')
     if (selection) {
       const { input, scenarioId } = selection

@@ -609,6 +609,7 @@ export interface BotCanvasSnapshot {
   liveInFlight?: boolean
 }
 export interface BotConversationView {
+  draftCacheScope?: string
   historyRevision?: string
   retainedTraces?: { id: string; at: string; cleared: boolean }[]
   channelAnswers?: import('@yss/protocol/contracts/bot-channel-info').ChannelAnswer[]

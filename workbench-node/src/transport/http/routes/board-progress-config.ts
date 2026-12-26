@@ -1,13 +1,15 @@
+import { posix } from 'node:path'
 import { z } from 'zod'
 import { digest, identifier, WorkbenchError } from '../../../protocol.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import type { ProgressConfig, ProgressOption, ProgressRequest } from '../../../protocol/board-progress.js'
 import { conflict, id, inaccessible } from '../../../contexts/team-forge/index.js'
 import { delegationTree as git } from '../../../contexts/execution-sandbox/index.js'
+import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
 import { channels, load } from './acceptance-board-source.js'
 import { hash, type Binding, type Seat, type Services, type Session } from './board-progress-model.js'
 
-const file = z
+export const progressFile = z
   .string()
   .max(256)
   .regex(/^[\p{L}\d_][\p{L}\d_.\/-]*$/u)
@@ -19,7 +21,7 @@ const target = z
     member: identifier,
     verifier: identifier,
     files: z
-      .array(file)
+      .array(progressFile)
       .min(1)
       .max(20)
       .refine((rows) => new Set(rows).size === rows.length),
@@ -27,9 +29,10 @@ const target = z
   .catchall(z.never())
 const configSchema = z
   .object({
+    // No targets means independent verification of the pinned commit. It
+    // grants no development, channel write, or file write capability.
     targets: z
       .array(target)
-      .min(1)
       .max(12)
       .refine((rows) => new Set(rows.map((t) => t.project)).size === rows.length),
     reviewer: identifier,
@@ -44,7 +47,11 @@ export function progressRequest(body: unknown): ProgressRequest {
       identity: digest,
       spec: id,
       version: digest,
-      action: z.enum(['start', 'pause', 'resume', 'stop', 'configure']),
+      action: z.enum(['prepare', 'withdraw', 'start', 'pause', 'resume', 'stop', 'configure']),
+      revision: digest.optional(),
+      verificationOnly: z.boolean().optional(),
+      verificationKey: digest.optional(),
+      tokens: z.record(digest, digest).optional(),
       scope: z
         .object({
           kind: z.enum(['all', 'requirement', 'selected']),
@@ -59,14 +66,55 @@ export function progressRequest(body: unknown): ProgressRequest {
     body,
     '本机推进'
   )
+  const scoped = ['prepare', 'withdraw', 'start'].includes(value.action)
+  const runCommand = ['resume', 'pause', 'stop'].includes(value.action)
   if (
-    (value.action === 'start') !== !!value.scope ||
-    ['resume', 'pause', 'stop'].includes(value.action) !== !!value.runs ||
+    scoped !== !!value.scope ||
+    runCommand !== !!value.runs ||
+    runCommand !== !!value.tokens ||
+    (value.runs && (new Set(value.runs).size !== value.runs.length ||
+      Object.keys(value.tokens!).length !== value.runs.length ||
+      value.runs.some((run) => !value.tokens![run]))) ||
+    (value.revision && !scoped) ||
+    (value.verificationOnly !== undefined && !['prepare', 'start'].includes(value.action)) ||
+    (value.verificationOnly && value.action === 'start' && value.config?.targets.length !== 0) ||
+    (value.verificationKey && (value.action !== 'start' || !value.verificationOnly ||
+      value.scope?.kind !== 'selected' || !!value.revision)) ||
+    (value.action === 'withdraw' && !value.revision) ||
     (value.action === 'configure' && !value.config) ||
-    (['pause', 'stop'].includes(value.action) && value.config)
+    (['prepare', 'withdraw', 'pause', 'stop'].includes(value.action) && value.config)
   )
     conflict('请核对操作与目标范围。')
   return value
+}
+
+// A verifier argument may be an absolute path, --flag=./path, file: URL,
+// or a quoted import in inline code. Compare complete normalized path segments,
+// including aliases on case-insensitive checkouts. No argument is executed here.
+export function referencesVerifier(command: string[], files: string[]) {
+  const names = files.map((f) => f.normalize('NFC').toLowerCase())
+  for (const arg of command) {
+    let decoded = arg
+    try { decoded = decodeURIComponent(arg) } catch { /* a literal percent is legal */ }
+    const fragments = decoded.normalize('NFC').toLowerCase().replaceAll('\\', '/').match(/[\p{L}\p{M}\d_./-]+/gu) ?? []
+    for (const fragment of fragments) {
+      const path = posix.normalize(fragment).replace(/\/$/, '')
+      if (names.some((f) => path === f || path.endsWith('/' + f) || /^-[a-z]/.test(path) && path.slice(2) === f))
+        return true
+    }
+  }
+  return false
+}
+
+function canDevelop(ctx: Services, project: string, channel: string, coordinator: string) {
+  try {
+    return !!ctx.botsAdmin
+      .configuration(coordinator, { channelId: channel, projectId: project, composer: '1' })
+      .composerSkills?.some((s) => s.name === 'yss-spec-autopilot')
+  } catch {
+    // An unavailable development role never prevents read-only inspection or testing.
+    return false
+  }
 }
 
 // Source membership is a suggestion only. A stale or ambiguous Home cannot
@@ -82,9 +130,22 @@ export async function options(
     : []
   const home = homes.length === 1 ? homes[0] : undefined
   const list = channels(ctx, load(ctx, identity), allowed).filter((c) => !c.sync && ctx.bots.isChannelOwner(c.id))
-  return ctx.workbench
-    .catalog()
-    .projects.filter((p) => p.active && allowed.has(String(p.id)))
+  const catalog = ctx.workbench.catalog().projects
+  const visible = catalog.filter((p) => p.active && allowed.has(String(p.id)))
+  const ids = new Set(visible.map((p) => String(p.id)))
+  const label = (value: unknown) => String(value).normalize('NFC').toLowerCase()
+  const hidden = new Set(catalog.filter((p) => !ids.has(String(p.id))).flatMap((p) => [label(p.id), label(p.name)]))
+  // Suggest only public map labels, never a checkout, remote or skipped binding.
+  // Suppress hints for a partially visible Home rather than reveal its makeup.
+  const unbound = home && !home.sourceError && !home.requiresReview &&
+    home.projectIds.every((id) => ids.has(id)) &&
+    home.bindings.every((b) => b.available && !b.identityMismatch && (!b.projectId || ids.has(b.projectId)))
+    ? home.rows.filter((r) => !r.readOnly && !hidden.has(label(r.id)) &&
+        !home.bindings.some((b) => b.entryId === r.id) &&
+        /^[\p{L}\p{N}_][\p{L}\p{N}_-]{0,63}$/u.test(r.id) && scanStructuredSecrets('工程标识', r.id).clean)
+        .slice(0, 12).map((r) => r.id)
+    : []
+  return visible
     .map((p) => {
       const project = String(p.id)
       let readOnly = false
@@ -114,9 +175,16 @@ export async function options(
         name: String(p.name),
         verifiers,
         related,
+        unbound: project === source && unbound.length ? unbound : undefined,
+        testable: (project === source || !!(home?.projectIds.includes(project) &&
+          home.bindings.some((b) => b.projectId === project && b.available && !b.identityMismatch))) &&
+          verifiers.some((v) => v.reportsAcceptance),
         readOnly,
         channels: list.flatMap((c) => {
           const channel = ctx.botMatters.context(c.conversation, true)
+          const ready = c.members.some((m) => m.project === project && m.id === c.coordinator &&
+            m.deliveryTag && (m.available || m.blocked === '正在执行其他工作'))
+          const development = !readOnly && ready && !!c.coordinator && canDevelop(ctx, project, c.id, c.coordinator)
           const members = c.members
             .filter((m) => m.project === project && m.deliveryTag && (m.available || m.blocked === '正在执行其他工作'))
             .map((m) => {
@@ -127,16 +195,53 @@ export async function options(
                 writable: !!(
                   seat?.tools.canRequestWrite &&
                   seat.permission === 'requestEdit' &&
-                  c.coordinator &&
-                  c.coordinator !== m.id &&
-                  c.members.some((a) => a.id === c.coordinator && a.project === project)
+                  development &&
+                  c.coordinator !== m.id
                 ),
               }
             })
-          return members.length ? [{ id: c.id, name: c.name, coordinator: c.coordinator ?? '', members }] : []
+          return members.length ? [{ id: c.id, name: c.name, coordinator: c.coordinator ?? '', ready, members }] : []
         }),
       }
     })
+}
+
+/** Recommend exactly one verified read-only setup. The caller still needs an
+ * explicit scope and consent. Never choose the first checkout, member or script. */
+export async function recommend(ctx: Services, identity: string, allowed: Set<string>, list: ProgressOption[]) {
+  if (!list.some((project) => project.testable)) return
+  const testers = new Set(ctx.bots.catalog().catalog.assistants.flatMap((a) =>
+    !a.archived && (a.settings as { profile?: string } | undefined)?.profile === 'test' ? [String(a.id)] : []
+  ))
+  let match: ProgressConfig | undefined
+  for (const project of list) {
+    if (!project.testable || !allowed.has(project.project)) continue
+    const checks = project.verifiers.filter((v) => v.reportsAcceptance)
+    for (const channel of project.channels) {
+      if (!channel.ready) continue
+      const members = channel.members.filter((m) => m.id !== channel.coordinator)
+      if (!members.length) continue
+      const dedicated = members.filter((m) => testers.has(m.id))
+      const candidates = dedicated.length ? dedicated : members
+      if (match || candidates.length !== 1 || checks.length !== 1) return
+      match = {
+        targets: [],
+        reviewer: candidates[0].id,
+        reviewChannel: channel.id,
+        jointProject: project.project,
+        jointVerifier: checks[0].id,
+      }
+    }
+  }
+  if (!match) return
+  try {
+    await ctx.botsAdmin.checkout(match.jointProject)
+    assignments(ctx, identity, allowed, match)
+    return match
+  } catch {
+    // Offer manual selection when the verified identity or capabilities changed.
+    return
+  }
 }
 
 export function assignments(ctx: Services, identity: string, allowed: Set<string>, config: ProgressConfig) {
@@ -157,19 +262,27 @@ export function assignments(ctx: Services, identity: string, allowed: Set<string
   const verifier = (pid: string, vid: string, joint = false) => {
     const v = ctx.verifiers.listProjectVerifiers(pid).items.find((v) => v.id === vid && v.enabled && !v.localBrowser)
     if (!v || (joint && !v.reportsAcceptance)) conflict('请启用对应工程检查和能报告逐条结果的联合验证器。')
-    const files = config.targets.find((t) => t.project === pid)?.files
-    if (files && v.command.some((a) => files.includes(a.replace(/^\.\//, ''))))
+    const files = config.targets.flatMap((t) => t.project === pid ? t.files :
+      joint ? t.files.map((path) => t.project + '/' + path) : [])
+    if (files.length && referencesVerifier(v.command, files))
       conflict('请从允许修改的文件中排除验证脚本。')
     return v.configDigest
   }
   const review = seat(config.jointProject, config.reviewChannel, config.reviewer)
   const joint = verifier(config.jointProject, config.jointVerifier, true)
+  if (!config.targets.length) {
+    const host = seat(config.jointProject, config.reviewChannel)
+    if (host.bot === review.bot) conflict('请指定一位与协调人不同的独立验收 Bot。')
+    return { review, joint, targets: [], host }
+  }
   const targets = config.targets.map((t) => {
     const project = ctx.workbench.catalog().projects.find((p) => p.active && String(p.id) === t.project)
     if (!project || !allowed.has(t.project)) inaccessible()
     ctx.specGovernance.assertProjectPreparation(String(project.rootPath), t.project)
     const host = seat(t.project, t.channel)
     const { tag } = seat(t.project, t.channel, t.member, true)
+    if (!canDevelop(ctx, t.project, t.channel, host.bot))
+      conflict('请为协调成员启用 yss-spec-autopilot，或先仅验收已有实现。')
     if ([host.bot, t.member].includes(review.bot)) conflict('独立验收 Bot 不能同时承担协调或实现。')
     return { ...t, host, tag, config: verifier(t.project, t.verifier) }
   })
@@ -194,5 +307,9 @@ export async function bind(session: Omit<Session, 'binding'>): Promise<Binding> 
   }
   if (ctx.teamBridge.team.memoryIdentity() !== identity) inaccessible()
   if (hash(seats) !== hash(assignments(ctx, identity, allowed, config))) conflict('核对期间频道或权限已变化。')
-  return { ...seats, checkouts }
+  const binding: Binding = { ...seats, checkouts }
+  // The checkout hash already binds each worktree. Keep the runtime lock keys
+  // outside the serialized signature so old write receipts remain resumable.
+  Object.defineProperty(binding, 'worktrees', { value: [...roots] })
+  return binding
 }

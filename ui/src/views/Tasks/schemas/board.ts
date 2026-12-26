@@ -9,7 +9,7 @@ export const choices = (items: string[]) => items.map((value) => ({ value, label
 export const names = (items: { id: string; name: string }[]) => items.map((p) => ({ value: p.id, label: p.name }))
 export const person = (id: string) => (id === 'local' ? '我' : id)
 export const executor = (t: Work, b: BoardSnapshot) =>
-  t.delivery?.length ? ('Bot · ' + (b.channels.find(c => c.id===t.channel)?.members.find(m => m.id===t.executor)?.name || '协作执行'))
+  t.delivery?.some(d => d.partial) ? '人工 · Bot 分项接手' : t.delivery?.length ? ('Bot · ' + (b.channels.find(c => c.id===t.channel)?.members.find(m => m.id===t.executor)?.name || '协作执行'))
     : t.personal ? t.responsibility === '本人处理' ? '本人处理' : '由我跟进' : t.executor === 'human'
     ? '人工'
     : (b.channels.find((c) => c.id === t.channel)?.members.find((m) => m.id === t.executor)?.name ??
@@ -145,6 +145,8 @@ export function match(t: Work, q: string, b: BoardSnapshot) {
     t.responsibility,
     executor(t, b),
     ...t.projects,
+    ...t.projects.map(id=>b.projects.find(p=>p.id===id)?.name ?? ''),
+    b.specs.find(spec=>spec.id===t.scope?.spec)?.title ?? '',
     ...(t.scope?.requirements ?? []),
     ...(t.scope?.clauses ?? []),
     ...t.attempts.flatMap((a) => [a.actor, a.job, ...a.skills]),

@@ -13,6 +13,7 @@ import { useWorkbench } from '@/hooks/useWorkbench'
 import { chooseDesktopProjectDirectory } from '@/services/desktop-window'
 import { ApiError, dshWorkbenchView, errorFeedback, type ErrorFeedback, type ProjectRecord } from '@/services/workbench'
 const props = defineProps<{
+  afterRegistration?: (projectId:string) => void
   project?: ProjectRecord
   revision: number | undefined
   refreshAfter?: (minimumRevision?: number) => Promise<unknown>
@@ -120,7 +121,10 @@ async function save() {
     )
     if (disposed || !open.value || openedProject !== props.project?.id) return
     open.value = false
-    if (!props.project && result.projectId) await router.push(`/projects/${result.projectId}`)
+    if (!props.project && result.projectId) {
+      if (props.afterRegistration) props.afterRegistration(result.projectId)
+      else await router.push(`/projects/${result.projectId}`)
+    }
   } catch (e) {
     if (disposed || !open.value || openedProject !== props.project?.id) return
     const feedback = errorFeedback(e)

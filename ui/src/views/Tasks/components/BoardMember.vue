@@ -15,6 +15,7 @@ const catalog = shallowRef<BotCatalog>()
 const working = ref(false)
 const note = ref('')
 const id = ref('')
+const adding = ref(false)
 const name = ref('')
 const project = ref('')
 const duty = props.task.responsibility
@@ -27,11 +28,12 @@ const projects = computed(
       (props.team ? props.board.channels.find((c) => c.id === props.task.channel)?.projects : props.task.projects)?.includes(p.id),
     ) ?? [],
 )
+const projectReady = computed(() => projects.value.some((p) => p.id === project.value))
 const existing = computed(() => assistants.value.filter((a) => !channel.value?.settings.memberIds.includes(a.id)))
 async function load() {
   catalog.value = await getBotCatalog()
   if (!channel.value) throw Error('频道不可用')
-  if (projects.value.length === 1) project.value = projects.value[0].id
+  if (!projectReady.value) project.value = projects.value.length === 1 ? projects.value[0].id : ''
 }
 async function operate(step: () => Promise<void>) {
   if (working.value) return
@@ -73,7 +75,7 @@ async function verify() {
   const owner = catalog.value!.conversations.find((c) => c.id === result.selectedId)?.ownerId
   if (!owner || !assistants.value.some((a) => a.id === owner)) throw Error('已创建，暂时无法核对助手身份。')
   id.value = owner
-  note.value = '已创建 ' + selected.value?.settings.name + ' · ' + owner + '，请核对频道与工程。'
+  note.value = '已创建 ' + selected.value?.settings.name
   if (channel.value!.settings.memberIds.includes(owner)) {
     clearReceipt()
     emit('changed', owner)
@@ -109,7 +111,7 @@ async function create() {
 }
 async function join() {
   const participant = selected.value
-  if (!participant || !project.value) return
+  if (!participant || !channel.value || !projectReady.value) return
   await current()
   const c = channel.value!
   if (!c.settings.memberIds.includes(participant.id)) {
@@ -125,39 +127,45 @@ async function join() {
   if (!channel.value!.settings.memberIds.includes(participant.id)) throw Error('加入频道结果待核实')
   clearReceipt()
   emit('changed', participant.id)
-  note.value = '已加入频道。请核对能力，再确认关联本任务。'
+  note.value = '已加入频道，尚未关联本任务。'
 }
 </script>
 <template>
   <details @toggle="!catalog && ($event.target as HTMLDetailsElement).open && operate(pending ? verify : load)">
-    <summary>复用其他助手或按职责新建</summary>
+    <summary>{{ pending ? '核对助手创建结果' : '添加频道助手' }}</summary>
     <fieldset :disabled="working" class="acb-box">
-      <p v-if="note" role="status">{{ note }}</p>
+      <small v-if="working || note" role="status">{{ working ? '正在核对助手和频道…' : note }}</small>
       <Button v-if="pending" variant="outline" @click="operate(verify)">核对创建回执</Button>
       <template v-if="catalog && channel">
         <template v-if="!pending">
+          <div v-if="existing.length" class="intake-purpose" role="group" aria-label="添加助手方式">
+            <button :aria-pressed="!adding" @click="adding = false">选择已有助手</button>
+            <button :aria-pressed="adding" @click="adding = true; id = ''">新建助手</button>
+          </div>
           <SingleSelect
+            v-if="!adding && existing.length"
             v-model="id"
+            placeholder="选择已有助手"
             aria-label="其他可复用助手"
             :options="[
-              { value: '', label: '按职责新建' },
               ...existing.map((a) => ({
                 value: a.id,
                 label: a.settings.name + ' · ' + a.settings.title + ' · ' + a.settings.runtime.host,
               })),
             ]"
           />
-          <template v-if="!id">
-            <Input v-model="name" placeholder="新助手名称" />
-            <small>DSH · {{ duty }} · 仅创建助手，不添加频道或授予权限。技能和模型可在 Bot 中配置。</small>
+          <template v-if="adding || !existing.length">
+            <Input v-model="name" aria-label="新助手名称" placeholder="新助手名称" />
+            <small>DSH · {{ duty }} · 不自动加入频道或授权</small>
             <Button variant="outline" :disabled="!name.trim()" @click="operate(create)">确认新建助手</Button>
           </template>
         </template>
         <template v-if="selected && !channel.settings.memberIds.includes(id)">
-          <b>{{ selected.settings.name }} · {{ id }}</b>
-          <SingleSelect v-model="project" aria-label="成员工程" :options="projects.map((p) => ({ value: p.id, label: p.name }))" />
-          <small>加入「{{ channel.settings.name }}」后，该成员可按频道权限参与所选工程，职责为{{ duty }}。</small>
-          <Button variant="outline" :disabled="!project" @click="operate(join)">确认加入频道</Button>
+          <b :title="id">{{ selected.settings.name }} · {{ duty }}</b>
+          <small v-if="!projects.length" role="status">当前频道没有匹配的参与工程</small>
+          <SingleSelect v-else v-model="project" aria-label="成员工程" placeholder="选择参与工程" :options="projects.map((p) => ({ value: p.id, label: p.name }))" />
+          <small>加入「{{ channel.settings.name }}」后可按频道权限参与所选工程。</small>
+          <Button variant="outline" :disabled="!projectReady" @click="operate(join)">确认加入频道</Button>
         </template>
       </template>
       <Button variant="ghost" @click="operate(load)">重新读取成员</Button>

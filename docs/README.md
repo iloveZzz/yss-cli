@@ -6,6 +6,12 @@
 
 [最近两个版本的发布说明与安装包](releases/README.md)。
 
+## 架构设计与执行方案
+
+[领域架构与审查结论](plans/2026-12-26-yss-cli-domain-design/README.md) 说明 Rust 工程安装与恢复、工作台轮次与验收、Vue 组件与草稿隔离的设计。[执行方案](plans/2026-12-26-yss-cli-domain-design/execution.md) 列出各项工作的前置关系、修改位置、验证场景和回退办法。设计已审查修订，尚未实施。
+
+## 历史资料
+
 以下目录保存历史资料，内部命令、证据合同、批准要求与脚本路径不适用于当前 CLI：
 
 - [历史研究](research/README.md)

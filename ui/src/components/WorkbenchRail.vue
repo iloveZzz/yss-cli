@@ -37,7 +37,6 @@ const navigation = [
   { path: '/wiki', label: '知识库', icon: 'wiki' },
   { path: '/tasks', label: '任务', icon: 'tasks' },
   { path: '/bots', label: 'Bot 工作区', icon: 'bot' },
-  { path: '/memory-context', label: '记忆与上下文', icon: 'memory' },
 ] as const
 const collapseLabel = computed(() => props.collapsed ? '展开侧栏' : '收起侧栏')
 const activeIndex = computed(() => navigation.findIndex(item => indicateCurrent(item.path)))
@@ -90,6 +89,13 @@ function formatBadge(count: number): string {
   return count > 99 ? '99+' : String(count)
 }
 
+function railTarget(path: string) {
+  if ((path === '/memory-context' && route.path === '/bots') || (path === '/bots' && route.path === '/memory-context')) {
+    return { path, query: { conversation: route.query.origin || route.query.conversation } }
+  }
+  return path
+}
+
 function indicateCurrent(path: string) {
   if (route.path === path) return 'page'
   if (route.meta.projectDetail) return path === '/workbench' ? 'location' : undefined
@@ -133,8 +139,7 @@ function restoreMenuFocus(event: Event) {
       <ControlTooltip v-for="item in navigation" :key="item.path" :label="badgeLabel(item.path, item.label)" side="right" :disabled="!collapsed">
         <Button variant="ghost" as-child>
           <RouterLink
-            :to="(item.icon === 'memory' && route.path === '/bots') || (item.icon === 'bot' && route.path === '/memory-context')
-              ? { path: item.path, query: { conversation: route.query.origin || route.query.conversation } } : item.path"
+            :to="railTarget(item.path)"
             class="rail-link"
             :aria-label="badgeLabel(item.path, item.label)"
             :aria-current="indicateCurrent(item.path)"
@@ -169,6 +174,14 @@ function restoreMenuFocus(event: Event) {
             <WorkbenchRailIcon name="terminal" />
             <span class="rail-label-wide">终端</span>
           </a>
+        </Button>
+      </ControlTooltip>
+      <ControlTooltip label="记忆与上下文" side="right" :disabled="!collapsed">
+        <Button variant="ghost" as-child>
+          <RouterLink :to="railTarget('/memory-context')" class="rail-link" aria-label="记忆与上下文" :aria-current="indicateCurrent('/memory-context')">
+            <WorkbenchRailIcon name="memory" />
+            <span class="rail-label-wide">记忆与上下文</span>
+          </RouterLink>
         </Button>
       </ControlTooltip>
       <ControlTooltip label="仓库" side="right" :disabled="!collapsed">

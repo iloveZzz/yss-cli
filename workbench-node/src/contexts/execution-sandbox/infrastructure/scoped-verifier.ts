@@ -686,7 +686,7 @@ async function runnerDigest(executable: string) {
  * Execute one locked Scoped Verifier command inside an isolated macOS Seatbelt sandbox,
  * detect & automatically roll back any business source side effects, and persist an immutable native credential.
  */
-export async function runScopedVerifier(options: RunVerifierOptions): Promise<StoredVerifierCredential> {
+export async function runScopedVerifier(options: RunVerifierOptions, beforeSpawn?: () => void): Promise<StoredVerifierCredential> {
   const capability = await probeScopedVerifierCapability({ force: true })
   if (!capability.ready) {
     throw new WorkbenchError(
@@ -832,6 +832,7 @@ export async function runScopedVerifier(options: RunVerifierOptions): Promise<St
       GIT_TERMINAL_PROMPT: '0',
     }
 
+    beforeSpawn?.()
     const child = spawn(DSH_SANDBOX_EXEC_PATH, [...defines, '-p', policy, ...argv], {
       cwd: candidateProjectReal,
       env: cleanEnv,
@@ -1000,7 +1001,16 @@ export class ScopedVerifierService {
 
   /** Probe current host Scoped Verifier isolation capability (Fail-Closed). */
   capability(force = false): Promise<VerifierCapabilityResult> { return probeScopedVerifierCapability({ force }) }
-  runVerifier(options: RunVerifierOptions): Promise<StoredVerifierCredential> { return runScopedVerifier(options) }
+  runVerifier(options: RunVerifierOptions, notStarted?: () => void): Promise<StoredVerifierCredential> {
+    if (!notStarted) return runScopedVerifier(options)
+    // Only the runner can distinguish a local preflight failure from an
+    // exception after spawn. A rejected promise alone says nothing about exit.
+    let attempted = false
+    return runScopedVerifier(options, () => {
+      options.signal?.throwIfAborted()
+      attempted = true
+    }).finally(() => { if (!attempted) notStarted() })
+  }
   validateFilterTarget(v: StoredVerifierSpec, dir: string, target?: string | null): string[] { return validateVerifierFilterTarget(v, dir, target) }
 
   /** List pre-registered verifiers for a registered project. */
@@ -1093,18 +1103,6 @@ export class ScopedVerifierService {
     }
     this.store.saveExtension(PROJECT_VERIFIERS_KIND, pid, next as ModelRow)
     return next
-  }
-
-  /** Startup lookup only. A native subcheck cannot stand in for the application
-   * credential. Never select the newest of ambiguous or repeated executions. */
-  findCombinationCredential(upstreamDigest:string, configDigest:string, projectId:string, startedAt:string, application?:string) {
-    const matches = this.store.extensionRows(VERIFIER_CREDENTIAL_KIND).filter(row => {
-      const credential = row as StoredVerifierCredential
-      return credential.upstreamDigest === upstreamDigest && credential.verifierConfigDigest === configDigest &&
-        credential.projectId === projectId && credential.application?.digest === application &&
-        !credential.mandateId && !credential.deliveryId && Date.parse(credential.startedAt) >= Date.parse(startedAt)
-    })
-    return matches.length === 1 ? String(matches[0].id) : undefined
   }
 
   /** Read an immutable verifier credential record and its full raw log blob. */

@@ -9,11 +9,14 @@ import { mkdirSync } from 'node:fs'
 import { z } from 'zod'
 import { inside } from '../../../../kernel/paths.js'
 import { terminalJobStatus } from '../../../../kernel/storage/history.js'
+import { engineeringNeedsReview } from '../../../../kernel/storage/engineering-outcome.js'
 import { digest, sha256 } from '../../../../protocol.js'
-import type {
-  PreparationEntry,
-  PreparationInput,
-  PreparationTarget,
+import type { ModelRow } from '../../../../store.js'
+import {
+  projectRecoveryNotice,
+  type PreparationEntry,
+  type PreparationInput,
+  type PreparationTarget,
 } from '../../../../protocol/contracts/bot-project-preparation.js'
 import {
   trackedProjectPath, checkoutIdentity, verifyScaffold,
@@ -319,6 +322,77 @@ export class ProjectOperations {
       rejectHome('预览后目录内容或 Git 身份发生变化，请重新检查。')
   }
 
+  // The original worker did not attest which transaction it created. Neither
+  // the current journal nor a saved rollback preview proves that association.
+  private unverified(task: Progress) {
+    if (task.recoveryPending || task.recovery || ['recoveryPreview', 'recovering'].includes(task.status)) return true
+    for (const row of task.entries) {
+      const generated = row.operation !== 'git' && row.operation !== 'reuse'
+      if (generated && (!row.previewId || (row.done && !row.jobCompleted))) return true
+      // Older retries could discard skillJobId after an unrelated rollback.
+      // Look up only this entry's previous attempts, including the original one.
+      const attempts = row.retry ?? 0
+      if (!Number.isSafeInteger(attempts) || attempts < 0) return true
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const prior = this.ctx.store.jobByRequest(this.requestId(task, row, true, attempt)) ??
+          this.ctx.store.jobByRequest(this.requestId(task, row, false, attempt))
+        if (prior?.kind !== 'engineering' || engineeringNeedsReview(prior) ||
+            (prior.status !== 'failed' && prior.status !== 'canceled')) return true
+      }
+      for (const skills of [false, true]) {
+        const id = skills ? row.skillJobId : row.jobId
+        const preview = skills ? row.skillPreviewId : row.previewId
+        const completed = skills ? row.skillsDone : row.jobCompleted
+        if (completed && !id) return true
+        if (!id && !preview && !(skills && row.installSkills && row.jobCompleted)) continue
+        // A crash can leave the admission in the ledger before its id was saved.
+        const job = id ? this.ctx.jobLedger.findJob(id) : this.ctx.store.jobByRequest(this.requestId(task, row, skills))
+        if (!job && !id) continue
+        if (!job || !this.matchesJob(task, row, skills, job) || (completed && job.status !== 'completed')) return true
+      }
+    }
+    return false
+  }
+
+  private matchesJob(task: Progress, row: ProjectEntry, skills: boolean, job: ModelRow) {
+    const id = skills ? row.skillJobId : row.jobId
+    const preview = skills ? row.skillPreviewId : row.previewId
+    if (!preview || job.kind !== 'engineering' || (id && job.id !== id) ||
+        job.engineeringPreviewId !== preview || engineeringNeedsReview(job)) return false
+    if (job.requestId !== this.requestId(task, row, skills)) {
+      // A subsequent retry of skills increments the shared attempt number.
+      const prefix = task.id + '.' + row.role
+      const prior = job.requestId === prefix ? 0 : Number(String(job.requestId).slice(prefix.length + 1))
+      if (skills || !row.jobCompleted || !Number.isSafeInteger(prior) || prior < 0 || prior >= (row.retry ?? 0) ||
+          job.requestId !== prefix + (prior ? '.' + prior : '')) return false
+    }
+    if (job.status !== 'completed') return ['running', 'stopping', 'failed', 'canceled'].includes(String(job.status))
+    const result = job.result as ModelRow | null
+    if (job.error || result?.root !== row.rootPath || result.dryRun !== false) return false
+    const tx = result.transaction as ModelRow | null
+    if (tx != null && (tx.status !== 'committed' || tx.cleanup !== 'complete' || tx.dryRun !== false)) return false
+    return !skills && row.operation.startsWith('scaffold')
+      ? result.status === 'generated'
+      : result.status === 'applied' || result.status === 'unchanged'
+  }
+
+  private hold(task: Progress, save?: () => void) {
+    const changed = task.status !== 'blocked' || !task.recoveryPending
+    task.recoveryPending = true
+    task.status = 'blocked'
+    task.error = projectRecoveryNotice
+    if (changed && save) {
+      task.revision++
+      save()
+    }
+  }
+
+  holdUnverified(task: Progress, save?: () => void) {
+    if (!this.unverified(task)) return false
+    this.hold(task, save)
+    return true
+  }
+
   // A failed worker request is final. A retry needs a fresh CLI preview and
   // its own request ID, while preserving all successful projects and stages.
   async retry(
@@ -328,9 +402,10 @@ export class ProjectOperations {
     access: Access,
     signal: AbortSignal,
   ) {
+    if (this.holdUnverified(task)) return true
     const id = row.skillJobId ?? row.jobId
     const job = id ? this.ctx.jobLedger.findJob(id) : undefined
-    if (!job || !terminalJobStatus(String(job.status)) || job.status === 'completed') return false
+    if (!job || (job.status !== 'failed' && job.status !== 'canceled')) return false
     if (directoryPin(row.rootPath) !== row.pin || directoryPin(dirname(row.rootPath)) !== row.parent)
       rejectHome('原目录已变化，请重新选择。')
     if (row.skillJobId) {
@@ -359,8 +434,8 @@ export class ProjectOperations {
     return !!job && !terminalJobStatus(String(job.status))
   }
 
-  private requestId(task: Progress, row: ProjectEntry, skills: boolean) {
-    return task.id + '.' + row.role + (skills ? '.skills' : '') + (row.retry ? '.' + row.retry : '')
+  private requestId(task: Progress, row: ProjectEntry, skills: boolean, attempt = row.retry) {
+    return task.id + '.' + row.role + (skills ? '.skills' : '') + (attempt ? '.' + attempt : '')
   }
 
   private async execute(task: Progress, row: ProjectEntry, services: Services, signal: AbortSignal, skills: boolean) {
@@ -371,35 +446,19 @@ export class ProjectOperations {
         { previewId, requestId: this.requestId(task, row, skills) },
         signal,
         services.active,
+        'preparation',
       )
       row[field] = String(job.id)
     }
     const job = this.ctx.jobLedger.findJob(row[field]!)
-    if (!job || job.engineeringPreviewId !== previewId) rejectHome('找不到对应的工程操作，请重新核对。')
+    if (!job || !this.matchesJob(task, row, skills, job)) {
+      this.hold(task)
+      return false
+    }
     if (!terminalJobStatus(String(job.status))) return false
     if (job.status !== 'completed') {
       task.status = 'blocked'
       task.error = String((job.error as { message?: string } | null)?.message ?? '工程操作中断，请核对原目录。')
-      if (job.status === 'recoveryRequired') {
-        const state = await installationState(row.rootPath, services.engineering, signal)
-        if (state === 'recovery') task.recovery = { role: row.role }
-        else if (state !== 'invalid' && row.mode === 'new' && row.expectedFiles) {
-          // A restart can interrupt settlement after the CLI has published its
-          // final receipt. Only accept a byte-for-byte match to the preview.
-          const result = receipts(row.rootPath)
-          if (result.pin && (!skills || (result.project && row.skillFiles))) {
-            generatedSnapshot({
-              ...row,
-              receipt: result.pin,
-              pin: directoryPin(row.rootPath),
-              expectedFiles: skills ? { ...row.expectedFiles, ...row.skillFiles } : row.expectedFiles,
-            })
-            task.status = 'running'
-            delete task.error
-            return true
-          }
-        }
-      }
       return false
     }
     return true
@@ -414,6 +473,7 @@ export class ProjectOperations {
     check: () => void,
     save: () => void,
   ) {
+    if (this.holdUnverified(task)) return
     const root = row.rootPath
     const authorize = async () => {
       const id = await this.authorize(root, access, row.projectId)
@@ -686,74 +746,6 @@ export class ProjectOperations {
     } finally {
       release()
     }
-  }
-  // Recovery is a separate reviewed action. Its request cannot provide a path,
-  // journal or command; the same CLI revalidates its dry-run before rollback.
-  async recover(task: Progress, previewOnly: boolean, services: Services, signal: AbortSignal) {
-    const recovery = task.recovery
-    const row = task.entries.find((e) => e.role === recovery?.role)
-    if (
-      !recovery ||
-      !row ||
-      !(row.skillJobId || row.jobId) ||
-      this.ctx.jobLedger.findJob((row.skillJobId || row.jobId)!)?.status !== 'recoveryRequired' ||
-      directoryPin(row.rootPath) !== row.pin ||
-      directoryPin(dirname(row.rootPath)) !== row.parent ||
-      (row.git && (await inspectProjectGit(row.rootPath, true)).digest !== row.git)
-    )
-      rejectHome('原工程或作业已变化，请在工程维护中核对。')
-    if (previewOnly) {
-      if (task.status !== 'blocked') return
-      const preview = await services.engineering.preview(
-        { operation: 'recover', root: row.rootPath },
-        signal,
-        services.active,
-      )
-      const result = preview.report
-      if (
-        result.status !== 'would-rollback' ||
-        typeof result.id !== 'string' ||
-        !Number.isSafeInteger(result.operations)
-      )
-        rejectHome('没有可回滚的未完成事务，请重新预览工程或在工程维护中检查。')
-      recovery.previewId = preview.id
-      recovery.transactionId = result.id
-      recovery.operations = Number(result.operations)
-      task.status = 'recoveryPreview'
-    } else {
-      if (!recovery.previewId || !['recoveryPreview', 'recovering'].includes(task.status))
-        rejectHome('请先预览事务恢复。')
-      const previous = recovery.jobId
-      if (!recovery.jobId) {
-        const job = await services.engineering.start(
-          { previewId: recovery.previewId, requestId: task.id + '.recover.' + recovery.previewId },
-          signal,
-          services.active,
-        )
-        recovery.jobId = String(job.id)
-      }
-      const job = this.ctx.jobLedger.findJob(recovery.jobId)
-      if (!job || job.engineeringPreviewId !== recovery.previewId) rejectHome('未找到本次恢复操作，请检查工程维护。')
-      if (!terminalJobStatus(String(job.status))) {
-        if (previous) return
-        task.status = 'recovering'
-      } else {
-        task.error =
-          job.status === 'completed'
-            ? '未完成事务已恢复。请重新预览受阻工程，已完成的工程会保留。'
-            : String((job.error as { message?: string } | undefined)?.message ?? '事务仍需核对，请到工程维护查看。')
-        task.status = 'blocked'
-        if (job.status === 'completed' && row.skillJobId) {
-          delete row.skillJobId
-          delete row.skillPreviewId
-          row.retry = (row.retry ?? 0) + 1
-          task.error = '未完成的技能事务已恢复。核对后可继续安装，本次生成的源码将保留。'
-        }
-        delete task.recovery
-      }
-    }
-    task.revision++
-    return
   }
 }
 

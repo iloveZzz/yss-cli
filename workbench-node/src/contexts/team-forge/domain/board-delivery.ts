@@ -96,19 +96,29 @@ function inspect(ctx: BoardContext, state: BoardState, target: DeliveryTarget, s
   if (!current) return { action: 'create' }
   if (!owned(ctx, current)) return blocked('已有任务不在本次接续权限内。')
   const prior = row(current)
+  if (prior?.projects?.some((p) => !ctx.can(ctx.actor, p, 'view')))
+    return blocked('原分项涉及的工程已不可访问。')
   const reason = obstacle(ctx, state, current)
   if (reason) return blocked(reason, current.id, prior?.run)
   if (passed(current)) return { action: 'done', task: current.id, run: prior!.run }
   if (prior?.status === 'running' && start?.run !== prior.run)
     return blocked('Bot 已在推进该条款。', current.id, prior.run)
   if (start) {
-    if (
-      !subset(current.projects, start.projects) ||
-      (current.channel && current.channel !== start.channel) ||
-      (current.executor && current.executor !== 'human' && current.executor !== start.bot) ||
-      reviewConflict(state.tasks, current, start.bot)
-    )
-      return blocked('原任务的工程、频道或执行者与本次分工不同。', current.id, prior?.run)
+    // A delivery-created single-clause task can move from an inspection-only
+    // coordinator to the repair coordinator after its first round has drained.
+    const rebind = prior && prior.status !== 'running' && prior.run === start.run &&
+      current.id === fingerprint(['board-delivery', ctx.actor, start.run]) &&
+      current.executor === prior.bot && current.channel === prior.channel
+    if (!subset(current.projects, start.projects))
+      return blocked('新范围未包含原任务的全部工程。请保留原工程后再调整修复范围。', current.id, prior?.run)
+    if (prior?.status === 'running' && (prior.bot !== start.bot || prior.channel !== start.channel ||
+      (prior.projects && (!subset(prior.projects, start.projects) || !subset(start.projects, prior.projects)))))
+      return blocked('原分工未结束，请先核实原作业后再更换工程、频道或成员。', current.id, prior.run)
+    if (!rebind && ((current.channel && current.channel !== start.channel) ||
+      (current.executor && current.executor !== 'human' && current.executor !== start.bot)))
+      return blocked('原任务已有指定频道或执行者，不能自动换人。请沿用原分工或先在原任务完成交接。', current.id, prior?.run)
+    if (reviewConflict(state.tasks, current, start.bot))
+      return blocked('当前协调人已参与同一交付的独立审查，请更换分工。', current.id, prior?.run)
   }
   return { action: 'resume', task: current.id, run: prior?.run, existing: prior?.status === 'running' }
 }
@@ -125,13 +135,16 @@ export function inspectDelivery(ctx: BoardContext, state: BoardState, target: De
 // History is append-only. The compact per-clause projection only shows the latest run.
 function record(task: Work, entry: BoardDelivery, label: string) {
   task.delivery = [...(task.delivery ?? []).filter((d) => d.clause !== entry.clause), entry]
+  task.revision++
+  task.log.push({ at: entry.at, by: entry.bot, label: entry.clause + ' · ' + label, delivery: entry })
+  // A pre-existing task has no automatic completion agreement. Only this AC's
+  // assignment and evidence change, even if every AC is eventually verified.
+  if (entry.partial) return
   const total = task.scope!.clauses.length
   const passed = task.delivery.filter((d) => d.status === 'passed').length
   const running = task.delivery.some((d) => d.status === 'running')
   const issue = task.delivery.find((d) => d.status !== 'running' && d.status !== 'passed')
   const count = passed + '/' + total + ' 条已通过'
-  task.revision++
-  task.log.push({ at: entry.at, by: entry.bot, label: entry.clause + ' · ' + label, delivery: entry })
   if (passed === total) {
     task.stage = '已结束'
     task.result = '成功'
@@ -223,13 +236,18 @@ export function startDelivery(ctx: BoardContext, state: BoardState, input: Start
   }
   if (!task) return blocked('原任务已变化。')
   const manual = task.executor === 'human'
-  task.channel = channel
-  task.executor = bot
-  task.projects = projects
-  delete task.manualActor
+  const partial = plan.action === 'resume' &&
+    (manual || !task.executor || (task.id !== taskKey && !task.delivery?.some((d) => !d.partial)))
+  if (!partial) {
+    task.channel = channel
+    task.executor = bot
+    task.projects = projects
+    delete task.manualActor
+  }
   record(
     task,
-    { run, bot, channel, clause, version, status: 'running', at: ctx.now, evidence: [] },
+    { run, bot, channel, clause, version, status: 'running', at: ctx.now, evidence: [],
+      ...(partial ? { partial: true, projects } : {}) },
     manual ? 'Bot 接续本人复验' : plan.action === 'create' ? 'Bot 开始推进' : 'Bot 继续推进'
   )
   return { action: plan.action, task: task.id, run }
@@ -244,8 +262,11 @@ export function finishDelivery(ctx: BoardContext, state: BoardState, input: Fini
   if (
     !last ||
     last.run !== run ||
-    last.bot !== task.executor ||
-    last.channel !== task.channel ||
+    (last.partial ? (
+      (!!task.executor && task.executor !== 'human' && (task.executor !== last.bot || task.channel !== last.channel)) ||
+      !last.projects?.length ||
+      last.projects.some((p) => !ctx.can(ctx.actor, p, 'view') || !ctx.can(ctx.actor, p, 'manage'))
+    ) : last.bot !== task.executor || last.channel !== task.channel) ||
     last.version !== task.scope?.version ||
     !task.scope.clauses.includes(clause)
   )
@@ -255,7 +276,8 @@ export function finishDelivery(ctx: BoardContext, state: BoardState, input: Fini
   if (last.status === status && last.reason === reason && fingerprint(last.evidence) === fingerprint(evidence))
     return task
   const expired = last.status === 'passed' && status === 'blocked'
-  if ((!expired && last.status !== 'running') || (task.stage === '已结束' && (!expired || task.result !== '成功')))
+  const withdrawn = status === 'paused' && ['paused', 'failed', 'blocked'].includes(last.status)
+  if ((!expired && !withdrawn && last.status !== 'running') || (task.stage === '已结束' && (!expired || task.result !== '成功')))
     conflict('原推进已暂停或结束，请核对最新结果。')
   if (status === 'passed') {
     if (!evidence.length) conflict('缺少本条款的复验证据。')

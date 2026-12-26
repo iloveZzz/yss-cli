@@ -11,7 +11,7 @@ import { boardTurn, type BoardDispatch, roundEntry } from './bot-round-entry.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
-import { redactGuiApprovalForDsh, redactPaths, requireBotDetail } from './bot-projection.js'
+import { draftCacheScope, redactGuiApprovalForDsh, redactPaths, requireBotDetail } from './bot-projection.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import { z } from 'zod'
 import { digest, identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -394,8 +394,8 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   app.get('/api/bots/:id([0-9a-f]{32})', (request, response, next) => {
     requireBotDetail(request)
     const source = ctx.bots.conversation(request.params.id)
-    const view = ctx.bots.chatView(source)
     const session = ctx.sessionView(request.get('authorization'))
+    const view = { ...ctx.bots.chatView(source), draftCacheScope: draftCacheScope(ctx, session) }
     const isDsh = session?.kind === 'dsh'
     const isReadOnlyDsh = isDsh && session.readOnly
     if ((isReadOnlyDsh || session?.kind === 'mobile') && view.conversation.delegationIsolated) {

@@ -51,5 +51,6 @@ export interface Progress {
   status: string
   entries: ProjectEntry[]
   error?: string
+  recoveryPending?: boolean
   recovery?: { role: string; previewId?: string; transactionId?: string; operations?: number; jobId?: string }
 }

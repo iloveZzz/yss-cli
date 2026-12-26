@@ -1,4 +1,4 @@
-import { attemptFinished, type Access, type Decision, type Proof, type Work } from '../../../protocol/acceptance-board.js'
+import { attemptFinished, type Access, type BoardDelivery, type Decision, type Proof, type Work } from '../../../protocol/acceptance-board.js'
 import type { SpecReader } from '../../../protocol/spec-reader.js'
 
 export type BoardContext = {
@@ -25,3 +25,20 @@ export function pending(d: Decision, now: string) {
 
 export const delivering = (t: Work) => t.delivery?.some(d => d.status === 'running')
 export const active = (t: Work) => delivering(t) || t.attempts.some((a) => !attemptFinished(a.status))
+
+// A user's original task can stay visible after a delegated checkout is revoked.
+// Apply the same per-clause permissions to its latest receipt and its history.
+function canReadDelivery(ctx: BoardContext, row: BoardDelivery) {
+  return !row.partial || (!!row.projects?.length && row.projects.every((p) => ctx.can(ctx.actor, p, 'view')))
+}
+
+export function deliveryProjection(ctx: BoardContext, task: Work, manage: boolean) {
+  return {
+    delivery: task.delivery?.filter((d) => canReadDelivery(ctx, d)),
+    log: manage ? task.log.filter((l) => !l.delivery || canReadDelivery(ctx, l.delivery)) : [],
+  }
+}
+
+export function canFinishManually(ctx: BoardContext, task: Work) {
+  return !task.delivery?.some((d) => !d.partial || d.status !== 'passed' || !canReadDelivery(ctx, d))
+}

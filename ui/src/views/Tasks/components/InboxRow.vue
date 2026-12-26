@@ -9,6 +9,13 @@ import { executor, type Todo } from '../schemas/board'
 const props = defineProps<{ item: Todo; board: BoardSnapshot; canWrite: boolean; busy: boolean }>()
 const emit = defineEmits<{ open: [id: string, target?: string]; remind: [] }>()
 const task = computed(() => props.item.task)
+const context = computed(() => {
+  const t = task.value
+  if (props.item.label !== t.title) return t.title
+  if (t.blocked) return t.blocked
+  if (!t.scope) return t.next
+  return [t.scope.primary, t.scope.clauses.length ? t.scope.clauses.length + ' 条验收' : ''].filter(Boolean).join(' · ')
+})
 const action = computed(() => {
   const { done, kind, request } = props.item
   if (kind === '进行中' && (task.value.personal || task.value.executor === 'human'))
@@ -46,7 +53,7 @@ function open() {
         <component :is="action.icon" v-else />
       </span>
       <button :data-work="task.id" class="todo-title" @click="open">
-        {{ item.label }}<small>#{{ task.number }} · {{ item.label === task.title ? task.next : task.title }}
+        {{ item.label }}<small>#{{ task.number }}<template v-if="context"> · {{ context }}</template>
           <template v-if="item.done && (task.hasReminder || task.personal) && task.reminderDone"> · 提醒已处理</template>
           <template v-if="item.done && task.decisions.some(d => d.answer)"> · 答复与验收 {{ task.decisions.filter(d => d.answer).length }} 条</template>
         </small>

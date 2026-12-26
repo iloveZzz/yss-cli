@@ -1,14 +1,14 @@
-import type { ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
+import type { ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
 import type { Work } from '@/services/acceptance-board'
 import { removed, type progress } from './board'
 
 export const outcomes = ['已通过', '未通过', '未验证', '受阻', '待核实归属', '本期移出']
 export const phaseNames: Record<ProgressPhase, string> = {
-  queued: '待派发', checking: '现状核验', developing: '隔离研发', validating: '候选联调',
+  waiting: '等待验收环境', queued: '待派发', checking: '现状核验', developing: '隔离研发', validating: '候选联调',
   writing: '自动写回', retesting: '写回复验', repairing: '返修中', passed: '验收通过',
   blocked: '受阻', failed: '未通过', paused: '已暂停', stopped: '已停止',
 }
-export const isActive = (r: ProgressRun) => !['passed','blocked','failed','paused','stopped'].includes(r.phase)
+export const isActive = (r: ProgressRun) => !['waiting','passed','blocked','failed','paused','stopped'].includes(r.phase)
 export const needsDecision = (r: ProgressRun) => r.phase === 'blocked' || r.phase === 'failed'
 export const canResume = (r: ProgressRun) => r.phase === 'paused' || r.phase === 'stopped' || needsDecision(r)
 // Merge only an identical, known blocker. Failed checks still require individual review.
@@ -28,7 +28,7 @@ export function blockerGroups<T>(rows:T[], key:(row:T)=>string | undefined) {
   return result
 }
 // Run collections always belong to one ledger (Spec + revision).
-export const runGroups = (runs:ProgressRun[]) => blockerGroups(runs, r => r.phase === 'blocked' ? r.reason?.trim() : undefined)
+export const runGroups = (runs:ProgressRun[]) => blockerGroups(runs, r => r.phase === 'blocked' && r.config && r.reason?.trim() ? JSON.stringify([r.reason.trim(), r.config, r.projects]) : undefined)
 export function recordLabel(rows:ReturnType<typeof outcomeRows>) {
   if (!rows.length || rows.some(row => !row.run)) return ''
   if (rows.some(row => row.run && needsDecision(row.run))) return '处理异常'
@@ -65,16 +65,17 @@ export function inScope(row: ClauseRow, scope: ProgressScope) {
 
 export function resultRow(row: ClauseRow, run?: ProgressRun) {
   const {work, c} = row
+  const observed = run?.evidence.findLast(item => !!item.receipt && item.stage !== '自动写回' && item.stage !== '独立验收')
   // A finished assignment, a candidate receipt or a single observation is never full coverage.
   const outcome = !row.valid ? row.status : run?.phase === 'passed' ? '已通过'
-    : run?.phase === 'failed' ? '未通过'
-      : run?.phase === 'blocked' || (!run && work.some(w => w.blocked)) ? '受阻' : '未验证'
+    : run?.phase === 'failed' || observed?.result === 'failed' ? '未通过'
+      : !run && work.some(w => w.blocked) ? '受阻' : '未验证'
   const manual = work.find(w => w.stage !== '已结束' && (w.responsibility === '本人处理' || w.executor === 'human'))
   const history = work.find(w => w.stage !== '已结束') || work[0]
   const step = run ? phaseNames[run.phase] : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
     : manual ? '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
       : history.stage === '待开始' ? '待开始' : history.stage
-  const reason = run?.reason || (!row.valid ? c.summary : history?.blocked || history?.next) || ''
+  const reason = run ? run.reason : (!row.valid ? c.summary : history?.blocked || history?.next) || ''
   return { ...row, run, outcome, step, reason }
 }
 export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = []) {
@@ -84,9 +85,14 @@ export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = []) {
 export function linkedWork(run: ProgressRun, tasks: Work[]) {
   return tasks.find(w => w.id === run.task && !w.hidden && !w.unsynced)
 }
+export type ProgressOperation = Omit<ProgressRequest,'identity'|'version'|'spec'>
 export type ProgressPanel = {
   scope: ProgressScope
-  mode: 'scope' | 'setup' | 'runs' | 'resume'
+  mode: 'scope' | 'setup' | 'runs' | 'resume' | 'prepare' | 'stop'
+  initial?: string[]
+  verificationOnly?: boolean
+  revision?: string
+  tokens?: Record<string,string>
   origin?: {spec:string;version:string}
   draft?: ProgressConfig
   runs?: string[]
@@ -95,7 +101,20 @@ export type ProgressPanel = {
 export const fullScope: ProgressScope = { kind: 'all' }
 export const selectedScope = (ids: string[]): ProgressScope => ({ kind:'selected', clauses:[...new Set(ids)] })
 export const requirementScope = (id: string): ProgressScope => ({ kind:'requirement', requirement:id })
+// A saved receipt can outlive the version the progress endpoint accepts.
+export function currentReceipt(task: Work, version: string, reader?: {specId:string; version?:string}) {
+  return !!task.scope && !task.hidden && !task.unsynced && !task.blocked && !task.comparison &&
+    task.scope.version === version && (reader?.specId !== task.scope.spec || reader.version === version)
+}
+
+// An empty intersection deliberately opens an unchecked preview.
+export function takeover(ids:string[], selected:string[]): ProgressIntent {
+  const unique = [...new Set(ids)]
+  return {action:'inspect', scope:selectedScope(unique), initial:selected.length ? unique.filter(id => selected.includes(id)) : unique}
+}
+
 export type ProgressIntent =
-  | { action: 'inspect' | 'start' | 'configure'; scope: ProgressScope; outside?: string[] }
+  | { action: 'inspect' | 'start' | 'configure' | 'prepare'; scope: ProgressScope; initial?: string[]; outside?: string[]; verificationKey?: string }
+  | { action:'otherPreparation'; spec:string; version:string }
   | { action: 'original'; task: string; run:string; group?:string[] }
   | { action: 'history' | 'pause' | 'stop' | 'resume'; runs: string[] }

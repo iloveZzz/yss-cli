@@ -20,6 +20,8 @@ import { useConversationSwitch } from './useConversationSwitch'
 import { activeOverviewSessions } from '../schemas/overview-filter'
 import { routeDifferences, type ChannelRoutePreview } from '../schemas/channel-route-review'
 import { nameOf } from '../schemas/channel-member'
+import { createDraftSlot, draftInput, draftOrigin, readDraftCopies, removeConversationCopies, sameDraft,
+  type DraftCopy, type DraftInput } from './draftCopies'
 
 interface Editor extends BotDraft {
   detached?: boolean
@@ -29,10 +31,12 @@ interface Editor extends BotDraft {
   reviewedRoute?: ChannelRoutePreview
   selectRecipient: boolean
   reviewDraft: boolean
+  reviewAgainst?: BotDraft
+  slot?: ReturnType<typeof createDraftSlot>
+  copies: DraftCopy[]
+  cacheFailed?: boolean
   changes: number; saved: number; saving?: Promise<boolean>
 }
-type CachedDraft = Pick<Editor, 'prepared' | 'previewOnly' | 'recipientIds' | 'newMatter' | 'replyMatterId' | 'version' | 'text' | 'assistantId' | 'reference' | 'expectedDelivery' | 'composerReferences' | 'images'>
-  & { selectRecipient?: boolean; reviewDraft?: boolean }
 interface Receipt {
   requestId: string; grantId?: string | null; assistantId?: string
   createdAt?: string; projectId?: string; draftMatterId?: string
@@ -324,7 +328,8 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   const inputPending = computed(() => pendingRequests.value.some(item => view.value?.rounds.some(round =>
     item.path === '/api/jobs/' + encodeURIComponent(round.id) + '/input')))
   const canSyncOnSend = computed(() => !channelOwner.value && !view.value?.conversation.delegationIsolated && !dshWorkbenchView.value)
-  const canSend = computed(() => !view.value?.conversation.inheritance?.pending.length &&
+  const submissionBlocked = shallowRef(false)
+  const canSend = computed(() => !submissionBlocked.value && !view.value?.conversation.inheritance?.pending.length &&
     (!view.value?.conversation.inheritance?.needsSync || canSyncOnSend.value) &&
     !inputPending.value && !expired.value && !dshReadOnlyView.value && !channelRoster.stalled && (!channelOwner.value
     || (channelRoster.canCoordinate && !invalidRecipients.value.length && !routeChanged.value)))
@@ -392,7 +397,14 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   let catalogRequest = 0
   let conversationRead = 0
 
-  const localDraftKey = (id: string) => (dshWorkbenchView.value ? 'yss.bot.dsh.draft.' : 'yss.bot.draft.') + id
+  // undefined precedes the first read. null is an explicitly unscoped session.
+  let cacheScope: string | null | undefined
+  function clearEditorSession() {
+    for (const id of Object.keys(editors)) delete editors[id]
+    draftStore.clearAll()
+    cacheScope = undefined
+  }
+  watch([expired, dshReadOnlyView, dshWorkbenchView], clearEditorSession, { flush: 'sync' })
   const receiptKey = (id: string) => receiptPrefix + id
   useEventListener(window, 'storage', (event) => {
     if (event.storageArea !== localStorage || !event.key?.startsWith(receiptPrefix)) return
@@ -401,16 +413,10 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     if (receipt) receipts[id] = receipt
     else delete receipts[id]
   })
-  function cacheDraft(id: string, draft: Editor) {
-    writeLocal(localDraftKey(id), {
-      previewOnly: draft.previewOnly, prepared: draft.prepared,
-      version: draft.version, text: draft.text, assistantId: draft.assistantId, recipientIds: draft.recipientIds,
-      replyMatterId: draft.replyMatterId, newMatter: draft.newMatter,
-      reference: draft.reference, expectedDelivery: draft.expectedDelivery,
-      composerReferences: draft.composerReferences,
-      images: draft.images ?? [],
-      selectRecipient: draft.selectRecipient, reviewDraft: draft.reviewDraft,
-    } satisfies CachedDraft)
+  function cacheDraft(key: string, draft: Editor) {
+    if (editors[key] !== draft || expired.value || dshReadOnlyView.value) return
+    draft.cacheFailed = !draft.slot?.write(draft, draft.changes)
+    draftStore.updateLocal(key, draft.text, draft.version)
   }
 
   function choose(id: string) {
@@ -444,7 +450,14 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   }
 
   function applyView(id: string, data: BotConversationView, freshRead = false) {
-    if (data.conversation.id !== id) return
+    if (data.conversation.id !== id || expired.value) return
+    // Only an authorized conversation read supplies this partition. Command
+    // responses can omit it. Never migrate local text between identities.
+    if (freshRead || data.draftCacheScope) {
+      const next = dshReadOnlyView.value ? null : data.draftCacheScope ?? null
+      if (cacheScope !== undefined && next !== cacheScope) clearEditorSession()
+      cacheScope = next
+    }
     const pending = receipts[id] ?? readReceipt(receiptKey(id))
     if (pending && data.rounds.some(round => round.requestId === pending.requestId)) forgetReceipt(id, pending.requestId)
     if (data.rounds.some(round => round.id === stopRequests[id] && terminalJob(round.status))) finishStop(id)
@@ -471,40 +484,40 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       hydrateDraft(draftKey.value, readDraft(view.value, ''))
   }, { flush: 'sync' })
 
+  function createEditor(key: string, server: BotDraft, copies: DraftCopy[], restore?: DraftInput): Editor {
+    const content = restore ?? server
+    const record: Editor = {
+      ...server, ...draftInput(content), recipientIds: recipients(content),
+      selectRecipient: !!restore?.selectRecipient, reviewDraft: !!restore,
+      reviewAgainst: restore ? server : undefined,
+      changes: restore ? 1 : 0, saved: 0, copies,
+      slot: cacheScope ? createDraftSlot(cacheScope, key) : undefined,
+    }
+    draftStore.clear(key)
+    if (restore) {
+      const entry = draftStore.updateLocal(key, record.text, record.version)
+      entry.conflict = { serverVersion: server.version, serverText: server.text, detectedAt: new Date().toISOString() }
+    } else draftStore.hydrateFromServerIfClean(key, server.text, server.version)
+    return record
+  }
+
   function hydrateDraft(id: string, draft: BotDraft) {
     const record = editors[id]
-    const cached = !record && !dshReadOnlyView.value
-      ? readLocal<CachedDraft>(localDraftKey(id)) : undefined
+    if (record && !record.slot && cacheScope) {
+      record.slot = createDraftSlot(cacheScope, id)
+      record.copies = readDraftCopies(cacheScope, id, draft)
+      if (record.changes !== record.saved) cacheDraft(id, record)
+    }
     if (!record) {
-      const restore = cached && (!!cached.previewOnly !== !!draft.previewOnly || JSON.stringify(cached.prepared) !== JSON.stringify(draft.prepared)
-        || cached.text !== draft.text || cached.assistantId !== draft.assistantId || cached.selectRecipient
-        || JSON.stringify(recipients(cached)) !== JSON.stringify(recipients(draft))
-        || cached.newMatter !== draft.newMatter || cached.replyMatterId !== draft.replyMatterId
-        || JSON.stringify(cached.reference ?? null) !== JSON.stringify(draft.reference ?? null)
-        || JSON.stringify(cached.expectedDelivery ?? []) !== JSON.stringify(draft.expectedDelivery ?? [])
-        || JSON.stringify(cached.composerReferences ?? []) !== JSON.stringify(draft.composerReferences ?? [])
-        || JSON.stringify(cached.images ?? []) !== JSON.stringify(draft.images ?? [])) ? cached : undefined
-      const reviewDraft = !!restore && (restore.reviewDraft === true || restore.version !== draft.version)
-      editors[id] = { intakeId: draft.intakeId, continuation: draft.continuation, version: draft.version, text: restore?.text ?? draft.text,
-        recipientIds: recipients(restore ?? draft), newMatter: (restore ?? draft).newMatter, replyMatterId: (restore ?? draft).replyMatterId,
-        assistantId: restore ? restore.assistantId : draft.assistantId, needsRecipient: draft.needsRecipient,
-        reference: restore ? restore.reference ?? null : draft.reference, expectedDelivery: restore ? restore.expectedDelivery ?? [] : draft.expectedDelivery,
-        composerReferences: (restore ?? draft).composerReferences ?? [],
-        images: (restore ?? draft).images ?? [],
-        previewOnly: (restore ?? draft).previewOnly,
-        prepared: (restore ?? draft).prepared,
-        selectRecipient: !!restore?.selectRecipient, reviewDraft, changes: restore ? 1 : 0, saved: 0 }
-      if (!restore && cached) writeLocal(localDraftKey(id), undefined)
-      if (restore) {
-        const entry = draftStore.updateLocal(id, restore.text, draft.version)
-        if (reviewDraft) {
-          entry.conflict = { serverVersion: draft.version, serverText: draft.text, detectedAt: new Date().toISOString() }
-        }
-      } else {
-        draftStore.hydrateFromServerIfClean(id, draft.text, draft.version)
-      }
+      const copies = cacheScope ? readDraftCopies(cacheScope, id, draft) : []
+      // Leave the server draft intact until the user chooses a local copy.
+      // A live sibling tab may still be editing any of the candidates.
+      editors[id] = createEditor(id, draft, copies)
+    } else if (record.reviewDraft) {
+      if (!record.reviewAgainst || draft.version > record.reviewAgainst.version) record.reviewAgainst = draft
     } else if (!record.saving && record.changes === record.saved && draft.version >= record.version) {
       if (record.text !== draft.text) record.detached = false
+      record.version = draft.version
       record.previewOnly = draft.previewOnly
       record.prepared = draft.prepared
       Object.assign(record, draft, { intakeId: draft.intakeId, continuation: draft.continuation, recipientIds: recipients(draft), newMatter: draft.newMatter, replyMatterId: draft.replyMatterId,
@@ -513,6 +526,40 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     } else if (draft.needsRecipient && !record.selectRecipient) {
       record.needsRecipient = true
     }
+  }
+
+  const currentDraftOrigin = computed(() => {
+    const current = editor.value?.reviewAgainst ?? view.value?.conversation.draft
+    return current && draftOrigin(current)
+  })
+  const reviewOriginChanged = computed(() => !!editor.value?.reviewAgainst &&
+    draftOrigin(editor.value) !== currentDraftOrigin.value)
+
+  function chooseDraftCopy(copy?: DraftCopy) {
+    const id = draftKey.value
+    const record = editor.value
+    const conv = view.value?.conversation
+    if (!record || !conv || conv.id !== id || conv.archived || expired.value || dshReadOnlyView.value ||
+        record.saving || hasReceipt.value || inFlight.has(id) || receiving.value) return
+    if (record.changes !== record.saved) {
+      cacheDraft(id, record)
+      if (record.cacheFailed) return
+    }
+    const server = record.reviewAgainst ?? conv.draft
+    const copies = cacheScope ? readDraftCopies(cacheScope, id, server) : []
+    if (copy && copy.origin !== draftOrigin(server)) {
+      errors[id] = '该副本与当前待办来源不同，仅可查看。请先处理当前待办。'
+      return
+    }
+    if (copy && !copies.some(c => c.key === copy.key && c.origin === copy.origin && c.modified === copy.modified &&
+        c.draft.version === copy.draft.version && sameDraft(c.draft, copy.draft))) {
+      record.copies = copies
+      errors[id] = '该副本已改变，请重新选择。'
+      return
+    }
+    // Taking a copy never claims the source writer's slot, even on tab duplication.
+    editors[id] = createEditor(id, server, copies, copy?.draft)
+    errors[id] = ''
   }
 
   async function open(id: string, signal?: AbortSignal, initial?: BotConversationView) {
@@ -527,9 +574,9 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       if (data.conversation.inheritance?.needsSync && !dshWorkbenchView.value && !dshReadOnlyView.value &&
           data.rounds.every(round => terminalJob(round.status))) {
         try {
-          const synced = await botConversationCommand({ action: 'syncRunSettings', id, version: data.conversation.version })
+          await botConversationCommand({ action: 'syncRunSettings', id, version: data.conversation.version })
           if (!stillCurrent()) return
-          data = data.intakes && !synced.intakes ? await getBotConversation(id, signal) : synced
+          data = await getBotConversation(id, signal)
         } catch (cause) {
           if (!stillCurrent()) return
           data = await getBotConversation(id, signal)
@@ -572,17 +619,20 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   }, { immediate: true })
 
   const receiving = shallowRef(false)
-  async function moveIntake(fields: Record<string, unknown>) {
+  async function moveIntake(fields: Record<string, unknown>, stillCurrent?: () => boolean) {
     const id = selected.value
     const record = editor.value
+    const stale = () => !!fields.fromComposer && (submissionBlocked.value || editor.value !== record ||
+      selected.value !== id || (stillCurrent && !stillCurrent()))
     const separate = fields.operation === 'continue' || fields.operation === 'queue' || fields.operation === 'cancel'
-    if (receiving.value || !record || !channelOwner.value || !channelRoster.canManage ||
+    if (receiving.value || !record || stale() || !channelOwner.value || !channelRoster.canManage ||
         !separate && (hasReceipt.value || record.reviewDraft) || inFlight.has(id) || view.value?.conversation.archived) return
     receiving.value = true
     const changes = record.changes
     errors[id] = ''
     try {
       if (!separate && (!await saveDraft(id) || id !== draftKey.value || changes !== record.changes || record.saved !== changes)) return
+      if (stale()) return
       const version = record.version
       const data = await botConversationCommand({ ...fields, action: 'channelIntake', id, version })
       if (id !== draftKey.value) return
@@ -600,7 +650,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
       record.resolved = false
       record.confirmedTarget = undefined
       record.reviewedRoute = undefined
-      writeLocal(localDraftKey(id), undefined)
+      record.slot?.acknowledge(changes)
       reviewRoute()
       return data
     } catch (cause) {
@@ -622,9 +672,20 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   function changeDraft(text: string, assistantId = editor.value?.assistantId ?? null, selectRecipient = false) {
     const id = selected.value
     const record = editor.value
-    if (!record || view.value?.conversation.archived || dshReadOnlyView.value) return
+    if (!record || view.value?.conversation.archived || dshReadOnlyView.value || expired.value) return
+    editDraft(id, record, text, assistantId, selectRecipient, false)
+  }
+
+  function appendVisualDraft(key: string, record: Editor, text: string) {
+    if (key !== draftKey.value || record !== editor.value || view.value?.conversation.id !== selected.value ||
+        view.value.conversation.archived || dshReadOnlyView.value || expired.value || record.reviewDraft || hasReceipt.value) return false
+    editDraft(key, record, text, record.assistantId, false, true)
+    return true
+  }
+
+  function editDraft(id: string, record: Editor, text: string, assistantId: string | null, selectRecipient: boolean, visual: boolean) {
     // Editing a request can legitimately change the inferred recipient. Keep external changes pending.
-    const updateRoute = record.text !== text && !routeChanged.value
+    const updateRoute = !visual && record.text !== text && !routeChanged.value
     if (record.text !== text) record.confirmedTarget = undefined
     if (record.text !== text) record.detached = false
     if (!text.trim()) { record.previewOnly = false; record.prepared = undefined }
@@ -639,11 +700,10 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     record.changes++
     if (updateRoute) reviewRoute()
     const current = view.value
-    if (current?.conversation.grant && current.conversation.grant.assistantId !== (recipient.value?.id ?? '')) {
+    if (!visual && current?.conversation.grant && current.conversation.grant.assistantId !== (recipient.value?.id ?? '')) {
       view.value = { ...current, conversation: { ...current.conversation, grant: null } }
     }
-    cacheDraft(draftKey.value, record)
-    draftStore.updateLocal(draftKey.value, text, record.version)
+    cacheDraft(id, record)
     void debounceDraft(id, '')
   }
 
@@ -693,12 +753,16 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     while (record.saving) {
       if (!await record.saving) return false
     }
-    if (record.reviewDraft && !reviewed) return false
+    if (record !== editors[key] || (record.reviewDraft && (!reviewed || !record.reviewAgainst))) return false
+    if (record.reviewAgainst && draftOrigin(record.reviewAgainst) !== draftOrigin(record)) {
+      errors[id] = '待办来源已变化，保留当前草稿。请核对工作台版本。'
+      return false
+    }
     if (dshReadOnlyView.value || expired.value || (id === selected.value && view.value?.conversation.archived)) return true
     if (record.changes === record.saved) return true
     if (!fitsDraft(id, record.text)) return false
     const changes = record.changes
-    const version = record.version
+    const version = record.reviewAgainst?.version ?? record.version
     const text = record.text
     const assistantId = record.assistantId
     const channelFields = matterId || (selected.value === id && channelOwner.value) || record.recipientIds.length
@@ -709,12 +773,17 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     const expectedDelivery = deliveryRequirements(record.expectedDelivery)
     const composerReferences = record.composerReferences ?? []
     const images = record.images ?? []
+    const currentEditor = () => editors[key] === record && !expired.value && !dshReadOnlyView.value
     const save = async () => {
+      const saving = draftStore.getOrCreate(key, text, record.version)
+      saving.saving = true
       try {
         const data = await botConversationCommand({ action: 'saveDraft', id, version, text, assistantId, selectRecipient, ...channelFields,
           previewOnly: record.previewOnly || undefined, prepared: record.prepared,
           reference, expectedDelivery, composerReferences, images })
+        if (!currentEditor() || data.conversation.id !== id) return false
         const savedDraft = readDraft(data, matterId)
+        if (savedDraft.version !== version + 1) throw new Error('未收到对应草稿版本，请刷新核对。')
         record.version = savedDraft.version
         record.saved = changes
         if (selected.value === id && view.value) {
@@ -727,7 +796,10 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
           record.selectRecipient = false
           record.reviewDraft = false
           record.needsRecipient = savedDraft.needsRecipient
-          writeLocal(localDraftKey(key), undefined)
+          record.slot?.acknowledge(changes)
+          record.reviewAgainst = undefined
+          record.cacheFailed = false
+          record.copies = record.copies.filter(copy => copy.origin !== draftOrigin(savedDraft) || !sameDraft(copy.draft, savedDraft))
           const entry = draftStore.getOrCreate(key, record.text, record.version)
           entry.text = record.text
           entry.baseVersion = record.version
@@ -736,9 +808,17 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
           entry.conflict = null
           entry.errorMessage = null
           entry.lastSavedAt = new Date().toISOString()
-        } else cacheDraft(key, record)
+        } else {
+          record.reviewDraft = false
+          record.reviewAgainst = undefined
+          saving.baseVersion = record.version
+          saving.stalled = false
+          saving.conflict = null
+          cacheDraft(key, record)
+        }
         return true
       } catch (cause) {
+        if (!currentEditor()) return false
         errors[id] = '草稿待保存。' + errorMessage(cause)
         const entry = draftStore.getOrCreate(key, record.text, record.version)
         entry.dirty = true
@@ -747,22 +827,21 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
           entry.stalled = true
         }
         if (cause instanceof ApiError && cause.status === 409) {
+          record.reviewDraft = true
+          record.reviewAgainst = undefined
+          cacheDraft(key, record)
           const latest = await getBotConversation(id).catch(() => undefined)
-          if (latest) {
-            record.reviewDraft = true
-            entry.conflict = {
-              serverVersion: readDraft(latest, matterId).version,
-              serverText: readDraft(latest, matterId).text,
-              detectedAt: new Date().toISOString(),
-            }
-            applyView(id, latest)
-            // Keep the original revision in storage so a reload still offers the unsaved draft for review.
-            cacheDraft(key, record)
-            record.version = readDraft(latest, matterId).version
+          if (currentEditor() && latest?.conversation.id === id) {
+            applyView(id, latest, true)
+            if (!currentEditor()) return false
+            const server = readDraft(latest, matterId)
+            record.reviewAgainst = server
+            entry.conflict = { serverVersion: server.version, serverText: server.text, detectedAt: new Date().toISOString() }
           }
         }
         return false
       } finally {
+        saving.saving = false
         record.saving = undefined
       }
     }
@@ -770,15 +849,15 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     return record.saving
   }
 
-  function acknowledgeSupplement(key: string, version: number, changes: number, cleared?: number) {
+  function acknowledgeSupplement(key: string, version: number, changes: number, cleared?: number, writer?: string) {
     const record = editors[key]
-    if (!record || record.version !== version || !cleared) return
+    if (!record || record.version !== version || !cleared || !writer || record.slot?.storageKey !== writer) return
     record.version = cleared
     if (record.changes !== changes) {
       cacheDraft(key, record)
       return
     }
-    writeLocal(localDraftKey(key), undefined)
+    record.slot?.acknowledge(changes)
     Object.assign(record, { text: '', assistantId: null, recipientIds: [], needsRecipient: false,
       reference: null, images: [], composerReferences: [], expectedDelivery: [],
       selectRecipient: false, reviewedRoute: undefined, confirmedTarget: undefined })
@@ -879,7 +958,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
     const sourceKey = editorKey(id, job.bot.draftMatterId)
     const record = editors[sourceKey]
     if (record && record.version === job.bot.draftVersion && record.changes === record.saved) {
-      writeLocal(localDraftKey(sourceKey), undefined)
+      record.slot?.acknowledge(record.saved)
       record.text = ''
       record.previewOnly = false
       record.detached = false
@@ -985,6 +1064,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
         errors[id] = '频道或追问对象已变化，请核对后再发送。'
         return
       }
+      if (submissionBlocked.value) return
       await askChannelInfo(id, { requestId: crypto.randomUUID(), prompt: record.text, version: conv.version,
         draftVersion: record.version, channelVersion: version, followId: query.followId })
       await open(id)
@@ -1077,7 +1157,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
         ...(record.images?.length ? { images: record.images } : {}),
       }
       const changes = record.changes
-      const unchanged = () => draftKey.value === key && editor.value === record && record.changes === changes &&
+      const unchanged = () => !submissionBlocked.value && draftKey.value === key && editor.value === record && record.changes === changes &&
         record.version === body.draftVersion && !record.reviewDraft && !hasReceipt.value && !active.value &&
         recipient.value?.id === bot.id && selectedHomeId.value === homeId && !view.value?.contextSession?.invalidatedNeedsFresh
       const checkTarget = (latest: BotConversationView) => {
@@ -1097,7 +1177,9 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
           checkTarget(latest)
           const plan = latest.conversation.inheritance
           if (plan?.needsSync && !plan.pending.length && latest.rounds.every(round => terminalJob(round.status))) {
-            latest = await botConversationCommand({ action: 'syncRunSettings', id, version: latest.conversation.version })
+            await botConversationCommand({ action: 'syncRunSettings', id, version: latest.conversation.version })
+            if (!unchanged()) return
+            latest = await getBotConversation(id)
             if (!unchanged()) return
             checkTarget(latest)
           }
@@ -1111,6 +1193,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
           workspace = await getBotHomeWorkspace(id, homeId)
           if (!unchanged() || !canSend.value) return
         }
+        if (!unchanged() || !canSend.value) return
         pending = {
           requestId, grantId: null, assistantId: bot.id,
           createdAt: new Date().toISOString(), projectId: current.checkout?.projectId,
@@ -1196,26 +1279,23 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   const favorites = useStorage<string[]>('yss.bot.favorites', [])
 
   function discardTemporaryDraft(id: string) {
+    const record = editors[id]
+    if (record) record.slot?.acknowledge(record.changes)
     delete editors[id]
     draftStore.clear(id)
-    writeLocal(localDraftKey(id), undefined)
   }
 
   async function removeDeletedConversations(ids: string[], owners: string[]) {
     const deleted = new Set(ids)
     const removed = new Set(owners)
     const keys = new Set([...Object.keys(editors), ...Object.keys(draftStore.drafts), ...ids])
-    try {
-      const prefix = localDraftKey('')
-      for (const key of Object.keys(localStorage)) {
-        if (key.startsWith(prefix)) keys.add(key.slice(prefix.length))
-      }
-    } catch { /* Browser storage may be unavailable. */ }
+    if (cacheScope) {
+      for (const id of deleted) removeConversationCopies(cacheScope, id)
+    }
     for (const key of keys) {
       if (!deleted.has(key.split(':')[0]!)) continue
       delete editors[key]
       draftStore.clear(key)
-      writeLocal(localDraftKey(key), undefined)
     }
     for (const id of deleted) {
       delete receipts[id]
@@ -1521,7 +1601,7 @@ export function useBots(readingTarget: (id: string) => string | undefined) {
   }
 
   void refreshCatalog()
-  return { discardTemporaryDraft, acknowledgeSupplement, infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
+  return { currentDraftOrigin, reviewOriginChanged, chooseDraftCopy, submissionBlocked, appendVisualDraft, discardTemporaryDraft, acknowledgeSupplement, infoQuery, approveWrites, writeSummary, callableMembers, moveIntake, receiving, channelRoles, memberName, previewRoute, routeQueue, opinionSource, sharedAnswers, toggleOpinion, previewCleanup, executeCleanup, seenReplies, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, selectedRecipients, invalidRecipients, chooseRecipients, hostId,
     routeChanged, routeReview, dispatchRoute, reviewRoute, retryKey, chooseRetryModel, selector, conversationReadError,
     switchingTo: navigation.switchingTo, initialDirect: (id: string) => navigation.initial(id)?.direct,
     inputPending, canSend, catalog, selected, view, editor, hasTask, active, recipient, runtime, hasReceipt, inFlight, operation, errors, catalogError, lastSeen,

@@ -227,7 +227,7 @@ export class ChannelInitialization {
             if (snapshot(path, spec) !== row.before) rejectHome(row.directory + ' 的内容或身份已变化，请重新预览。')
           }
           admit()
-          const started = await services.engineering.start({ previewId: row.previewId, requestId }, signal, admit)
+          const started = await services.engineering.start({ previewId: row.previewId, requestId }, signal, admit, 'preparation')
           row.jobId = String(started.id)
         } else {
           const release = await services.claim(root)

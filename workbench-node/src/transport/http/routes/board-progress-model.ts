@@ -10,6 +10,8 @@ export type Board = ReturnType<typeof load>
 export type Target = ProgressConfig['targets'][number]
 export type Seat = { channel: string; conversation: string; bot: string; tag: string; project: string }
 export type Binding = {
+  host?: Seat
+  worktrees?: string[]
   review: Seat
   joint: string
   checkouts: Record<string, string>
@@ -32,12 +34,13 @@ export type State = Omit<ProgressRun, 'jobs'> & {
   binding: string
   step: Step
   cycle: number
+  waitingFor?: string
   checks?: string[]
   failures?: string[]
   diagnosis?: string
   baseline?: string
   validated?: string
-  pendingCheck?: { combination: string; at: string; receipt?: string }
+  pendingCheck?: { combination: string; at: string; receipt?: string; source?: 'direct' | 'batch' }
   candidates: Record<string, Candidate>
   // Keep the last proven write per repository even when only one side is repaired.
   previous: Record<string, Candidate>
@@ -70,7 +73,8 @@ export function projectRun(run: State): ProgressRun {
     stage,
     status,
   }))
-  return { id, clause, task, phase, reason, round, updated, projects, evidence, jobs }
+  return { id, clause, task, phase, reason, round, updated, projects, evidence, jobs,
+    config: run.config, batch: run.batch, issued: run.issued, token: hash(run) }
 }
 export type Session = {
   // An interactive command can cover multiple clauses. Neither this cache nor

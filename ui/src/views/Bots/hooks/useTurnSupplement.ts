@@ -1,4 +1,5 @@
-import { computed, reactive, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, reactive, shallowRef, watch } from 'vue'
+import { directoryGeneration } from '@/hooks/useWorkbenchReads'
 import { inputPreferences, preferencesReady, sendKey } from '@/services/composer-preferences'
 import { writeRestriction } from '@yss/protocol/contracts/bot-matter-control'
 import { guideRecipient } from '@yss/protocol/bot-guidance'
@@ -9,11 +10,13 @@ import type { useBots } from './useBots'
 interface Submission {
   job: string
   key: string
+  writer?: string
   changes: number
   request: TurnGuide & { composerDraftVersion: number }
 }
 
-export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: () => boolean, refreshQueue: () => void) {
+export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: () => boolean,
+  refreshQueue: () => void, linked: () => boolean) {
   const { active, selected, view, editor, channelOwner, channelRoster } = state
   // The one-shot choice belongs to this conversation and run, even across a tab switch.
   type Mode = 'steer' | 'queue' | 'interrupt'
@@ -82,11 +85,37 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
   const action = computed<TurnGuide['mode']>(() => interrupt.value ? 'interrupt' : queue.value ? 'queue' : 'steer')
   const label = computed(() => control.value ? '立即停写' : interrupt.value ? '中止并发送' :
     queue.value ? (unsupported.value ? '排队待确认' : '排队发送') : '追加给 ' + assistant.value)
+  // /guide resolves a textual @ independently of the ordinary channel route.
+  // Use this same decision for the review, the interrupt dialog and the request.
+  const destination = computed(() => {
+    const job = active.value
+    if (!job) return
+    const id = target.value
+    const ids = multiple.value ? [...editor.value!.recipientIds] : []
+    const caps = channelRoster.capabilities
+    const members = id ? [...new Set([id, ...ids])] : []
+    const scope = members.map(member => {
+      const cap = caps.find(row => row.assistantId === member)
+      return [member, cap?.deliveryTag, cap?.projectId, cap?.permission, cap?.blocked,
+        state.catalog.value?.catalog.assistants.find(a => a.id === member)?.version]
+    })
+    const cap = caps.find(row => row.assistantId === id)
+    const mode = action.value
+    return {
+      job: job.id, mode, target: id, scope, waiting: waiting.value,
+      action: control.value ? '立即停写' : interrupt.value ? '中止并发送' : queue.value ? '排队发送' : '立即追加',
+      recipient: !id ? '接收人待核对' : multiple.value && !ids.includes(id)
+        ? state.memberName(id) + ' 协调 · ' + recipient.value : recipient.value,
+      project: (cap ? cap.projectName || cap.projectId : job.bot.checkout?.name) || '仅本次材料',
+    }
+  })
   const reason = computed(() => {
     const job = active.value
     const draft = editor.value
+    if (state.submissionBlocked.value || state.routeChanged.value) return '发送范围已变化，请先核对。'
+    if (linked() && !control.value) return '请在原消息继续，或解除关联后独立发送。'
     if (!preferencesReady.value) return '请先核对输入与发送设置。'
-    if (!job || !draft || !running.value || blocked() || state.hasReceipt.value || draft.reviewDraft)
+    if (!job || !draft || !running.value || blocked() || state.switchingTo.value || state.hasReceipt.value || draft.reviewDraft)
       return '当前无法发送，请核对原轮状态或处理上方卡片。'
     if (['human_handoff', 'browser_handoff'].includes(String(job.bot.guiApproval?.kind)))
       return '人工接管中，请在原卡处理。草稿已保留。'
@@ -96,7 +125,7 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
     if (draft.prepared || draft.previewOnly || draft.newMatter || draft.replyMatterId ||
         draft.continuation || draft.intakeId || state.sharedAnswers.value.length || state.channelProject.value)
       return '已保留原任务关联和材料，请在原消息继续，或解除关联后独立发送。'
-    if (!target.value || draft.needsRecipient) return '请核对接手成员，当前消息不会广播。'
+    if (!target.value || draft.needsRecipient || state.invalidRecipients.value.length) return '请核对接手成员，当前消息不会广播。'
     if (materials.value && interrupt.value) return '改向仅支持纯文字。请改选排队以保留全部材料。'
     if (draft.text.trim().length > (queue.value ? 32768 : 2000))
       return queue.value ? '待发送消息过长，请缩短后再排队。' : '补充最多 2000 字，请缩短后发送。'
@@ -114,7 +143,13 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
     active.value?.turnInput === 'ready' && !reason.value && !!editor.value?.text.trim() && editor.value.text.trim().length <= 2000)
   const once = shallowRef(false)
   const confirmation = shallowRef<{ prompt: string; text: string; recipient: string; waiting: boolean }>()
-  watch([selected, () => active.value?.id, () => editor.value?.changes, action, waiting, target], () => {
+  let revision = 0
+  onScopeDispose(() => { revision++ })
+  watch([selected, editor, state.draftKey, linked, () => directoryGeneration.value, () => expired.value,
+    () => dshReadOnlyView.value, () => dshWorkbenchView.value, () => state.switchingTo.value,
+    () => editor.value?.changes, () => active.value?.status, () => JSON.stringify(destination.value),
+    () => state.submissionBlocked.value, state.routeChanged], () => {
+    revision++
     once.value = false
     confirmation.value = undefined
   }, { flush: 'sync' })
@@ -193,26 +228,29 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
         if (!job || !draft || reason.value || !state.hasTask.value) return
         const changes = draft.changes
         const key = state.draftKey.value
-        const mode = action.value
-        const assistantId = target.value
+        const plan = destination.value
+        if (!plan?.target) return
+        const { mode, target: assistantId } = plan
+        const before = revision
         const consent = allowOnce.value && once.value
         const status = job.status
         if (!await state.saveDraft(id) || selected.value !== id || active.value?.id !== job.id ||
-          reason.value || editor.value !== draft || changes !== draft.changes || key !== state.draftKey.value ||
-          mode !== action.value || assistantId !== target.value || status !== active.value.status || consent && !allowOnce.value) {
+          expired.value || revision !== before || view.value?.conversation.id !== id || blocksSend.value ||
+          reason.value || editor.value !== draft || changes !== draft.changes || draft.saved !== changes ||
+          key !== state.draftKey.value || status !== active.value.status || consent !== (allowOnce.value && once.value)) {
           notices[id] = '原轮、草稿或接收状态已变化，请核对后再发送。'
           return
         }
         const request = { requestId: crypto.randomUUID(), mode, text: draft.text.trim(),
           assistantId, composerDraftVersion: draft.version, ...(consent && { continueOnce: true as const }),
-          ...(mode === 'interrupt' && waiting.value && { confirmAbortWaiting: true }),
+          ...(mode === 'interrupt' && plan.waiting && { confirmAbortWaiting: true }),
           expectedConversationVersion: view.value?.conversation.version } as const
-        item = { job: job.id, key, changes, request }
+        item = { job: job.id, key, writer: draft.slot?.storageKey, changes, request }
         remember(id, item)
       }
       const result = await guideBotTurn(id, item.job, item.request, lookup)
       remember(id, item, true)
-      state.acknowledgeSupplement(item.key, item.request.composerDraftVersion, item.changes, result.clearedDraftVersion)
+      state.acknowledgeSupplement(item.key, item.request.composerDraftVersion, item.changes, result.clearedDraftVersion, item.writer)
       choose(id, item.job)
       if (item.request.mode === 'interrupt' || result.delivered === 'write_restricted') notices[id] = result.message
       if (selected.value === id) once.value = false
@@ -229,5 +267,5 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
     } finally { sending.delete(id) }
   }
 
-  return { multiple, confirmation, once, allowOnce, queueOnly, control, running, checking, blocksSend, busy, notice, queue, interrupt, setMode, unsupported, label, hint, disabled, send }
+  return { destination, multiple, confirmation, once, allowOnce, queueOnly, control, running, checking, blocksSend, busy, notice, queue, interrupt, setMode, unsupported, label, hint, disabled, send }
 }

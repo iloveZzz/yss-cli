@@ -1,12 +1,20 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
-import { useEventListener, useIntervalFn } from '@vueuse/core'
+import { useEventListener, useTimeoutFn } from '@vueuse/core'
 import type { ProgressRequest, ProgressView } from '@yss/protocol/board-progress'
-import { apiRequest, ApiError, errorMessage } from '@/services/workbench'
+import { apiRequest, ApiError, errorMessage, expired } from '@/services/workbench'
 import { isActive } from '../schemas/delivery'
 
 type Context = Pick<ProgressRequest, 'identity' | 'spec' | 'version'>
 type Operation = Omit<ProgressRequest, keyof Context>
 const path = '/api/acceptance-board/progress'
+const activeDelay = 3500
+const idleDelay = 30000
+const maxRetryDelay = 60000
+
+function transient(error: unknown) {
+  if (!(error instanceof ApiError)) return error instanceof TypeError
+  return !error.status || [408, 429, 500, 502, 503, 504].includes(error.status)
+}
 
 // Every command is user-initiated. Refresh and route restoration only read existing runs.
 export function useBoardProgress(current: () => Context | undefined, refreshBoard: () => Promise<void>) {
@@ -15,13 +23,38 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   const pending = shallowRef(false)
   const problem = shallowRef('')
   const notice = shallowRef('')
-  const key = computed(() => JSON.stringify(current()))
+  const key = computed(() => expired.value ? undefined : JSON.stringify(current()))
   let generation = 0
   let query: AbortController | undefined
+  let previous: string | undefined
+  let retryDelay = 0
+  let wakeAfter = 0
+  const delay = shallowRef(activeDelay)
+  const poll = useTimeoutFn(() => {
+    if (!document.hidden) void read()
+  }, delay, { immediate: false })
 
-  async function read() {
-    const context = current()
-    if (!context || pending.value || reading.value) return
+  // Schedule from completion, never overlap reads or let focus defeat the backoff.
+  function schedule(ms: number) {
+    delay.value = ms
+    wakeAfter = Date.now() + Math.min(ms, retryDelay || activeDelay)
+    poll.start()
+  }
+  function accept(snapshot: ProgressView, submitted = false) {
+    // Keep a small comparison key across a failed read, never stale actionable data.
+    const signature = JSON.stringify([snapshot.preparation?.revision, snapshot.otherPreparations,
+      snapshot.runs.map(r => [r.id, r.phase, r.task, r.reason, r.updated])])
+    const changed = previous !== undefined ? previous !== signature : !!retryDelay
+    previous = signature
+    retryDelay = 0
+    view.value = snapshot
+    problem.value = ''
+    schedule(snapshot.runs.some(r => isActive(r) || r.phase === 'waiting') ? activeDelay : idleDelay)
+    if (submitted || changed) void refreshBoard()
+  }
+  async function load(context: Context) {
+    poll.stop()
+    wakeAfter = 0
     const request = (query = new AbortController())
     reading.value = true
     try {
@@ -29,23 +62,33 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
         spec: context.spec, version: context.version,
       }), { signal: request.signal })
       if (request.signal.aborted) return
-      const changed = view.value && JSON.stringify(view.value.runs.map(r => [r.id,r.phase,r.task])) !==
-        JSON.stringify(snapshot.runs.map(r => [r.id,r.phase,r.task]))
-      view.value = snapshot
-      problem.value = ''
-      if (changed) void refreshBoard()
+      accept(snapshot)
     } catch (error) {
       if (request.signal.aborted) return
       view.value = undefined
       problem.value = errorMessage(error)
+      if (transient(error)) {
+        retryDelay = Math.min(maxRetryDelay, retryDelay ? retryDelay * 2 : activeDelay)
+        schedule(retryDelay)
+      }
     } finally {
-      if (query === request) reading.value = false
+      if (query === request) {
+        query = undefined
+        reading.value = false
+      }
     }
+  }
+  async function read() {
+    const context = current()
+    if (!context || expired.value || pending.value || reading.value) return
+    await load(context)
   }
   async function submit(operation: Operation) {
     const context = current()
-    if (!context || !view.value || pending.value) return false
+    if (!context || expired.value || !view.value || pending.value) return false
     const ticket = generation
+    poll.stop()
+    wakeAfter = 0
     query?.abort()
     reading.value = false
     pending.value = true
@@ -55,17 +98,14 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
         body: { ...context, ...operation }, retryUncertain: false,
       })
       if (generation !== ticket) return false
-      view.value = result
-      problem.value = ''
-      void refreshBoard()
+      accept(result, true)
       return true
     } catch (error) {
       if (generation !== ticket) return false
       const uncertain = !(error instanceof ApiError) || !error.status || error.status === 408 || error.status >= 500 || error.context.uncertain
-      notice.value = errorMessage(error) + (uncertain ? ' · 回执未核实，请在「Bot 执行」核对原记录，避免重复发起。' : '')
-      if (error instanceof ApiError && [401,403,404].includes(error.status)) view.value = undefined
-      pending.value = false
-      await read()
+      notice.value = errorMessage(error) + (uncertain ? ' · 回执未核实，请在「执行记录」核对原记录，避免重复发起。' : '')
+      if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) view.value = undefined
+      else await load(context)
       return false
     } finally {
       if (ticket === generation) pending.value = false
@@ -73,16 +113,21 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   }
   function clear() {
     generation++
+    poll.stop()
+    wakeAfter = retryDelay = 0
+    previous = undefined
     query?.abort()
+    query = undefined
     reading.value = pending.value = false
     view.value = undefined
     problem.value = notice.value = ''
   }
+  function wake() {
+    if (!document.hidden && wakeAfter && Date.now() >= wakeAfter) void read()
+  }
   watch(key, () => { clear(); void read() }, { immediate: true, flush: 'sync' })
-  useIntervalFn(() => {
-    if (!document.hidden && view.value?.runs.some(isActive)) void read()
-  }, 3500)
-  useEventListener(window, 'focus', () => { void read() })
+  useEventListener(window, 'focus', wake)
+  useEventListener(document, 'visibilitychange', wake)
   onScopeDispose(clear)
   return { view, pending, reading, notice, problem, read, submit }
 }

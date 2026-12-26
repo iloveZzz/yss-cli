@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import type { ProjectReadiness } from '@yss/protocol/contracts/bot-project-readiness'
-import type { PreparationInput } from '@yss/protocol/contracts/bot-project-preparation'
+import { projectPreparationView, type PreparationInput } from '@yss/protocol/contracts/bot-project-preparation'
 import { errorMessage } from '@/services/workbench'
 import {
   advanceProjectPreparation, getProjectPreparation, previewProjectPreparation, savePreparationProposal,
@@ -40,13 +40,11 @@ const selected = shallowRef(props.selected)
 const controller = new AbortController()
 const actions = {
   preview: '确认准备工程', running: '继续准备', confirmSkills: '确认安装技能',
-  blocked: '重试当前步骤', recoveryPreview: '确认回滚未完成事务', recovering: '继续核对恢复结果',
+  blocked: '重试当前步骤', recoveryPreview: '待核实', recovering: '待核实',
   completed: '使用已准备的工程',
 }
-const canEdit = computed(() => plan.value?.status === 'preview' ||
-  (plan.value?.status === 'blocked' && !plan.value.recovery))
-const recovering = computed(() => plan.value?.status === 'blocked' && !!plan.value.recovery)
-const processing = computed(() => plan.value?.status === 'running' || plan.value?.status === 'recovering')
+const canEdit = computed(() => plan.value?.status === 'preview' || plan.value?.status === 'blocked')
+const processing = computed(() => plan.value?.status === 'running')
 
 function show(result?: ProjectPreparation) {
   plan.value = result
@@ -64,10 +62,11 @@ async function latest() {
   busy.value = true
   error.value = ''
   try {
-    const result = await getProjectPreparation({
+    const saved = await getProjectPreparation({
       setupSessionId: props.sessionId, scenarioId: props.scenario.id,
     }, controller.signal)
     if (controller.signal.aborted) return
+    const result = saved && projectPreparationView(saved)
     if ((props.proposalId && !plan.value && result?.id !== props.proposalId) ||
         (recheck.value && plan.value && result?.id !== plan.value.id))
       throw new Error('工程提案已变化，请返回场景库重新核对。')
@@ -95,7 +94,7 @@ async function preview(input: PreparationInput) {
   error.value = ''
   try {
     const result = await previewProjectPreparation(input)
-    if (!controller.signal.aborted) show(result)
+    if (!controller.signal.aborted) show(projectPreparationView(result))
   } catch (cause) {
     if (!controller.signal.aborted) error.value = errorMessage(cause)
   } finally { busy.value = false }
@@ -114,9 +113,11 @@ async function saveProposal() {
   busy.value = true
   error.value = ''
   try {
-    const result = await savePreparationProposal(plan.value, edit.value?.proposal ?? props.config)
+    const result = projectPreparationView(await savePreparationProposal(plan.value, edit.value?.proposal ?? props.config))
+    if (controller.signal.aborted) return
+    if (result.recoveryPending) return show(result)
     if (!result.proposal || result.status !== 'preview') throw new Error('工程提案已变化，请重新核对。')
-    if (!controller.signal.aborted) emit('proposed', result)
+    emit('proposed', result)
   } catch (cause) {
     if (!controller.signal.aborted) {
       recheck.value = true
@@ -125,7 +126,7 @@ async function saveProposal() {
   } finally { busy.value = false }
 }
 async function advance(usePrepared=false) {
-  if (!plan.value || busy.value || props.disabled || recheck.value) return
+  if (!plan.value || plan.value.recoveryPending || busy.value || props.disabled || recheck.value) return
   if (plan.value.status === 'completed') return emit('prepared', plan.value)
   busy.value = true
   error.value = ''
@@ -134,9 +135,11 @@ async function advance(usePrepared=false) {
   try {
     // Only continue admitted work. A new preview, recovery or skill install needs a fresh click.
     do {
-      const next = await advanceProjectPreparation(plan.value, recovering.value,usePrepared)
+      const current: ProjectPreparation | undefined = plan.value
+      if (!current || current.recoveryPending) return
+      const next: ProjectPreparation = projectPreparationView(await advanceProjectPreparation(current, false, usePrepared))
       if (controller.signal.aborted) return
-      if (next.status !== plan.value.status && !['running', 'recovering'].includes(next.status)) show(next)
+      if (next.status !== current.status && next.status !== 'running') show(next)
       else plan.value = next
       if (next.status === 'completed') { show(next); return }
       if (!processing.value) break
@@ -188,14 +191,15 @@ function closeDialog() {
           <CircleAlert :size="16" />{{ error || plan?.error }}
         </p>
         <DialogFooter v-if="recheck || plan" class="prepare-actions">
-          <Button v-if="recheck" size="sm" type="button" :disabled="busy" @click="latest">重新核对进度</Button>
+          <Button v-if="plan?.recoveryPending" size="sm" type="button" variant="outline" @click="closeDialog">关闭</Button>
+          <Button v-else-if="recheck" size="sm" type="button" :disabled="busy" @click="latest">重新核对进度</Button>
           <template v-else-if="plan">
             <Button v-if="canEdit" class="adjust" size="sm" type="button" variant="outline" :disabled="busy" @click="revise">调整配置</Button>
             <Button v-if="plan.status === 'preview' && !plan.proposal" size="sm" type="button" variant="outline"
               :disabled="busy || disabled" @click="saveProposal">保存为提案</Button>
             <Button v-if="plan.status==='blocked' && plan.entries.some(e=>e.validation && e.validation.status!=='passed')" size="sm" variant="outline" :disabled="busy||disabled" @click="advance(true)">使用工程，保留验证待办</Button>
             <Button size="sm" type="button" :disabled="busy || disabled" @click="$event.detail<2 && advance()">
-              <Spinner v-if="busy" />{{ busy ? '处理中…' : recovering ? '预览事务恢复' : actions[plan.status] }}
+              <Spinner v-if="busy" />{{ busy ? '处理中…' : actions[plan.status] }}
             </Button>
           </template>
         </DialogFooter>

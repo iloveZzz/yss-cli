@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ArrowLeft, Plus, RefreshCw, ShieldCheck } from '@lucide/vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,10 +21,19 @@ const props = defineProps<{
   active: boolean
 }>()
 
+const router = useRouter()
+const origin = window.history.state
+const fromBoard = computed(() => origin?.boardVerifierProject === props.projectId && Number.isInteger(origin?.position))
+const needsAcceptance = computed(() => fromBoard.value && origin.boardNeedsAcceptance === true)
+function returnToBoard() {
+  const position = window.history.state?.position
+  if (fromBoard.value && Number.isInteger(position) && position >= origin.position)
+    router.go(origin.position - position - 1)
+}
 const filterModeOptions: SingleSelectOption[] = [
-  { value: 'none', label: 'none（禁止按参数过滤，仅运行全量）' },
-  { value: 'file', label: 'file（白名单测试文件列表）' },
-  { value: 'pattern', label: 'pattern（受限名称模式 flag）' },
+  { value: 'none', label: '运行全部' },
+  { value: 'file', label: '指定测试文件' },
+  { value: 'pattern', label: '按名称筛选' },
 ]
 const filterSeparatorOptions: SingleSelectOption[] = [
   { value: 'none', label: 'none' },
@@ -51,6 +62,13 @@ interface EditableVerifier {
 const capability = shallowRef<VerifierCapabilityResult>()
 const version = shallowRef(0)
 const rows = ref<EditableVerifier[]>([])
+const baseline = shallowRef('[]')
+const dirty = computed(() => JSON.stringify(rows.value) !== baseline.value)
+const accepted = computed(() => rows.value.filter(row => row.enabled && row.reportsAcceptance).length)
+const returnAfterSave = computed(() => fromBoard.value &&
+  (needsAcceptance.value ? accepted.value > 0 : rows.value.some(r=>r.enabled)))
+let disposed = false
+const loaded = shallowRef(false)
 const loading = shallowRef(false)
 const saving = shallowRef(false)
 const error = shallowRef('')
@@ -84,7 +102,7 @@ function parseExtraEnv(text: string): Record<string, string> {
   for (const line of text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
     const idx = line.indexOf('=')
     if (idx <= 0) {
-      throw new Error(`环境变量格式须为 KEY=VALUE：${line}`)
+      throw new Error('请按 KEY=VALUE 填写环境变量，每行一个。')
     }
     const key = line.slice(0, idx).trim()
     const val = line.slice(idx + 1)
@@ -107,6 +125,12 @@ async function load(refreshCap = false) {
   loading.value = true
   error.value = ''
   try {
+    // A capability check must never reload or discard unsaved command edits.
+    if (refreshCap && loaded.value) {
+      const cap = await getVerifierCapability(true, ctrl.signal)
+      if (!ctrl.signal.aborted) capability.value = cap
+      return
+    }
     const [cap, cfg] = await Promise.all([
       getVerifierCapability(refreshCap, ctrl.signal),
       getProjectVerifiers(props.projectId, ctrl.signal),
@@ -115,6 +139,8 @@ async function load(refreshCap = false) {
     capability.value = cap
     version.value = cfg.version
     rows.value = cfg.items.map(toEditable)
+    baseline.value = JSON.stringify(rows.value)
+    loaded.value = true
   } catch (cause) {
     if (!ctrl.signal.aborted) error.value = errorMessage(cause)
   } finally {
@@ -123,12 +149,14 @@ async function load(refreshCap = false) {
 }
 
 function addRow() {
+  let suffix = rows.value.length + 1
+  while (rows.value.some(row => row.id === 'verifier-' + suffix)) suffix++
   rows.value.push({
-    id: `verifier-${rows.value.length + 1}`,
-    name: '单元测试',
+    id: `verifier-${suffix}`,
+    name: needsAcceptance.value ? '逐条验收' : '单元测试',
     enabled: true,
     reportsAcceptance: false,
-    commandText: '/usr/bin/env\nnode\n--test',
+    commandText: needsAcceptance.value ? '' : '/usr/bin/env\nnode\n--test',
     defaultTimeoutSeconds: 120,
     expectedArtifactPathsText: '',
     readOnlyCacheDirsText: '',
@@ -148,6 +176,8 @@ function removeRow(index: number) {
 }
 
 async function save() {
+  if (saving.value || !loaded.value || loading.value) return
+  const project = props.projectId
   saving.value = true
   error.value = ''
   notice.value = ''
@@ -182,13 +212,16 @@ async function save() {
         defaultTimeoutMs: Math.max(1_000, Math.min(30 * 60 * 1000, Math.round(row.defaultTimeoutSeconds * 1000))),
       }
     })
-    const saved = await saveProjectVerifiers(props.projectId, version.value, items)
+    const saved = await saveProjectVerifiers(project, version.value, items)
+    if (project !== props.projectId) return
     version.value = saved.version
     rows.value = saved.items.map(toEditable)
-    notice.value = `已保存 ${saved.items.length} 项预登记受控验证器（版本 v${saved.version}）。`
+    baseline.value = JSON.stringify(rows.value)
+    notice.value = `已保存 ${saved.items.length} 项 · v${saved.version}`
+    if (!disposed && returnAfterSave.value && props.active)
+      returnToBoard()
   } catch (cause) {
-    error.value = errorMessage(cause)
-    await load()
+    if (project === props.projectId) error.value = errorMessage(cause)
   } finally {
     saving.value = false
   }
@@ -196,26 +229,33 @@ async function save() {
 
 watch(
   [() => props.projectId, () => props.active],
-  ([, isActive]) => {
-    if (isActive) void load()
+  ([id, isActive], [previous]) => {
+    if (id !== previous) {
+      abortCtrl?.abort()
+      rows.value = []
+      baseline.value = '[]'
+      version.value = 0
+      capability.value = undefined
+      loaded.value = false
+      notice.value = error.value = ''
+    }
+    if (isActive && !dirty.value && !saving.value) void load()
   },
   { immediate: true },
 )
 
-onUnmounted(() => abortCtrl?.abort())
+onUnmounted(() => { disposed = true; abortCtrl?.abort() })
 </script>
 
 <template>
   <section class="panel platform-actions @container space-y-3 p-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="min-w-0 flex-auto basis-96">
-        <h3 class="text-base font-semibold">受控验证器（Scoped Verifier）</h3>
-        <p class="text-sm text-muted-foreground">
-          仅接受参数化命令（每行一个 argv 参数，不经 Shell 解释）。执行时自动隔离宿主凭据与出站网络，并检测回滚业务源码副作用。
-        </p>
-      </div>
-      <Button type="button" size="sm" :disabled="saving" @click="addRow">
-        新增验证项
+    <div class="flex flex-wrap items-center gap-2">
+      <Button v-if="fromBoard" type="button" variant="ghost" size="sm" :disabled="saving" @click="returnToBoard">
+        <ArrowLeft/>{{dirty?'放弃更改并返回':'返回验收'}}
+      </Button>
+      <h3 class="grow text-base font-semibold">{{needsAcceptance?'逐条验收':'受控验证器'}}</h3>
+      <Button type="button" size="sm" :disabled="saving || loading || !loaded" @click="addRow">
+        <Plus/>新增验证项
       </Button>
     </div>
 
@@ -225,29 +265,33 @@ onUnmounted(() => abortCtrl?.abort())
     >
       <AlertDescription v-if="capability" class="flex min-w-0 flex-auto basis-96 flex-wrap items-center gap-2 text-current">
         <Badge :variant="capability.ready ? 'secondary' : 'destructive'">
-          {{ capability.ready ? '沙箱隔离已就绪' : 'Fail-Closed 未就绪' }}
+          <ShieldCheck v-if="capability.ready" />{{ capability.ready ? '隔离环境就绪' : '隔离环境未就绪' }}
         </Badge>
-        <span>{{ capability.platform }}/{{ capability.arch }}</span>
-        <span class="text-muted-foreground">{{ capability.reason || '支持 macOS Seatbelt 无网络/无凭据验证与原子回滚' }}</span>
+        <span v-if="!capability.ready">{{ capability.reason || '暂不能执行验证' }}</span>
+        <span v-else class="text-muted-foreground">无外网 · 隔离宿主凭据</span>
+        <details class="text-muted-foreground">
+          <summary class="cursor-pointer">环境详情</summary>
+          {{ capability.platform }}/{{ capability.arch }} {{ capability.reason }}
+        </details>
       </AlertDescription>
-      <Button type="button" variant="outline" size="sm" :disabled="loading" @click="load(true)">
-        重新探测沙箱能力
+      <Button type="button" variant="outline" size="sm" :disabled="loading || saving" @click="load(true)">
+        <RefreshCw :class="{'animate-spin motion-reduce:animate-none':loading}" />{{ loading?'检测中…':'重新检测' }}
       </Button>
     </Alert>
 
     <Alert v-if="error" variant="destructive">
       <AlertDescription class="text-current">{{ error }}</AlertDescription>
     </Alert>
-    <p v-if="notice" class="text-sm text-muted-foreground" role="status">{{ notice }}</p>
+    <p v-if="notice && !dirty" class="text-sm text-muted-foreground" role="status">{{ notice }}</p>
 
-    <div v-if="!rows.length && !loading" class="text-sm text-muted-foreground">
-      当前工程尚未登记受控验证项。签发有界自驱 Mandate 至少需要 1 项启用的受控验证项。
+    <div v-if="loaded && !rows.length" class="text-sm text-muted-foreground">
+      {{needsAcceptance?'请添加能按验收条件返回实测结果的命令。':'本工程暂无验证项。'}}
     </div>
 
     <form v-if="rows.length || version > 0" class="space-y-4" @submit.prevent="save">
-      <article v-for="(row, index) in rows" :key="index" class="space-y-3 rounded-md border p-3 wrap-anywhere [&_input]:min-w-0 [&_textarea]:min-w-0">
+      <fieldset v-for="(row, index) in rows" :key="index" :disabled="loading || saving" class="min-w-0 space-y-3 rounded-md border p-3 wrap-anywhere [&_input]:min-w-0 [&_textarea]:min-w-0">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <strong class="text-sm">验证项 #{{ index + 1 }}</strong>
+          <strong class="text-sm">验证项 {{ index + 1 }} <Badge v-if="row.reportsAcceptance" variant="secondary">逐条实测</Badge></strong>
           <div class="flex items-center gap-3">
             <label class="flex items-center gap-1.5 text-sm">
               <input v-model="row.enabled" type="checkbox" /> 启用
@@ -270,13 +314,15 @@ onUnmounted(() => abortCtrl?.abort())
           </label>
         </div>
         <label class="grid gap-1 text-sm">
-          <span>命令参数向量（每行一个参数，首行为可执行文件）</span>
-          <textarea v-model="row.commandText" rows="3" required class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
+          <span>执行命令 <small class="text-muted-foreground">首行可执行文件，每行一个参数，不经 Shell</small></span>
+          <textarea v-model="row.commandText" rows="3" required placeholder="填写工程已提供的验证命令" class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
         </label>
-        <label class="flex items-center gap-2 text-sm">
+        <label class="flex flex-wrap items-center gap-2 text-sm">
           <input v-model="row.reportsAcceptance" type="checkbox" /> 上报逐项实测
-          <span class="text-xs text-muted-foreground">仅勾选会在实际检查后输出 YSS_ACCEPTANCE 记录的命令</span>
+          <span class="text-xs text-muted-foreground">仅适用于实测后输出 YSS_ACCEPTANCE 的命令</span>
         </label>
+        <details class="space-y-3 text-sm" :open="!!(row.readOnlyCacheDirsText || row.extraEnvText || row.filterMode!=='none' || row.expectedArtifactPathsText)">
+          <summary class="cursor-pointer text-muted-foreground">高级设置 · 产物、缓存、筛选与环境变量</summary>
         <div class="grid gap-3 @3xl:grid-cols-2">
           <label class="grid gap-1 text-sm">
             <span>允许产出的构建产物路径（可选，每行一个相对路径）</span>
@@ -290,7 +336,7 @@ onUnmounted(() => abortCtrl?.abort())
         <div class="grid gap-3 @3xl:grid-cols-2">
           <div class="@container space-y-2 rounded border p-2.5 text-sm">
             <div class="grid gap-1">
-              <span>结构化目标筛选策略（Filter）</span>
+              <span>测试范围</span>
               <SingleSelect
                 :model-value="row.filterMode"
                 :options="filterModeOptions"
@@ -345,13 +391,15 @@ onUnmounted(() => abortCtrl?.abort())
             <textarea v-model="row.extraEnvText" rows="4" placeholder="MAVEN_OPTS=-DskipTests=false" class="rounded border bg-background px-2.5 py-1.5 font-mono text-xs" />
           </label>
         </div>
-      </article>
+        </details>
+      </fieldset>
 
       <div class="flex flex-wrap items-center gap-3">
-        <Button type="submit" :disabled="saving || loading">
-          {{ saving ? '保存中…' : '保存工程受控验证项' }}
+        <Button type="submit" :disabled="saving || loading || !dirty">
+          {{ saving ? '保存中…' : returnAfterSave ? '保存并返回验收' : '保存设置' }}
         </Button>
-        <span class="text-xs text-muted-foreground">当前配置版本 v{{ version }}</span>
+        <span v-if="needsAcceptance && !accepted" class="text-xs text-muted-foreground">验收需要启用一项支持逐项实测的命令</span>
+        <span v-else class="text-xs text-muted-foreground">仅保存配置，不运行命令 · v{{ version }}</span>
       </div>
     </form>
   </section>

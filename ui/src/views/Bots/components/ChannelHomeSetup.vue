@@ -10,7 +10,7 @@ import { Check, ChevronDown, FolderOpen, Folders } from '@lucide/vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { Progress as ProgressBar } from '@/components/ui/progress'
-import type { PreparationEntry, ProjectPreparation } from '@yss/protocol/contracts/bot-project-preparation'
+import { projectPreparationView, type PreparationEntry, type ProjectPreparation } from '@yss/protocol/contracts/bot-project-preparation'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogSnapshot } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -26,14 +26,13 @@ type Role = typeof roles[number]
 type Target = { root:string; commit?:boolean; kind:'new'|'reuse'; entryId:string; installOnReuse:boolean; installSkills?:boolean
   fillMode?:'shared'|'separate'|'manual' }
 type Request = {name:string; verify?:'build'|'start'; businessDomain?:string; teamSize?:string; productScope?:string; projectVersion?:string; projectKey:string; localBinding:boolean; fillMissing:boolean; targets: Record<Role,Target>; backend:string; frontendVue:boolean; groupId:string; basePackage:string}
-type Operation = 'latest'|'preview'|'advance'|'previewRecovery'
-type Progress = {
+type Operation = 'latest'|'preview'|'advance'
+type Progress = Pick<ProjectPreparation, 'recoveryPending' | 'recovery'> & {
   id:string;revision:number;status:ProjectPreparation['status'];homeId?:string;inChannelProject?:boolean;input:Request;newTopic:boolean;createMap:boolean;mapFile:string
   localState?:string; members:{name:string;role:Role}[];readOnly:boolean;directories:string[]
   entries:{role:Role;rootPath:string;operation:string;count:number;stage?:PreparationEntry['stage'];done?:boolean
     commitSha?:string; validation?:PreparationEntry['validation'];current?:string;initial?:string;additions?:string[];skillCount?:number;originalHead?:string;originalCount?:number;projectId?:string}[]
   transfersMatter:boolean;hasMatters:boolean
-  recovery?:{role:Role;transactionId?:string;operations?:number}
   error?:string;resultConversationId?:string
 }
 const labels={spec:'Spec / Home',backend:'Java 后端',frontend:'Vue 前端'}
@@ -126,11 +125,10 @@ const progress = computed(() => {
   const stage = entry?.stage === 'git' && freshRepo ? '初始化并核验 Git'
     : entry?.stage ? stages[entry.stage] : '准备工程'
   const step = role ? role + ' · ' + stage : task.homeId ? '核验工程并绑定频道' : '登记工程与 Home 地图'
+  if (task.recoveryPending) return { title:'原工程作业待核实', detail:step, row:'待核实' }
   if (task.status === 'completed') return { title:'三仓接入完成', detail:'已绑定频道' }
   if (error.value) return { title:canRepreview.value ? '接入受阻，可调整配置' : '未能更新接入进度', detail:step, row:'待核对' }
-  if (pending.value === 'previewRecovery') return { title:'正在核对恢复范围', detail:step, row:'核对恢复范围' }
   if (pending.value === 'advance') {
-    if (task.recovery) return { title:'正在恢复未完成事务', detail:labels[task.recovery.role], row:'恢复中' }
     if (!role) return { title:'三仓已就绪', detail:'正在' + step, loading:true }
     const title = (freshRepo ? '正在创建 ' : '正在接入 ') + role + (entry.role === 'spec' ? ' 仓库' : '仓库')
     return { title, detail:'正在' + stage, row:'正在' + stage, loading:true }
@@ -138,8 +136,6 @@ const progress = computed(() => {
   switch (task.status) {
     case 'confirmSkills': return { title:'待确认安装技能', detail:step, row:'待确认' }
     case 'blocked': return { title:'接入受阻', detail:step, row:'受阻' }
-    case 'recoveryPreview': return { title:'待确认回滚未完成事务', detail:step, row:'待确认回滚' }
-    case 'recovering': return { title:'待核对恢复结果', detail:step, row:'待核对' }
     case 'running': return { title:'接入进度已保存', detail:step, row:'待继续' }
     default: return undefined
   }
@@ -240,7 +236,7 @@ async function pick(role?:Role) {
   }
 }
 async function run(operation:Operation) {
-  if(busy.value) return
+  if(busy.value || (operation === 'advance' && plan.value?.recoveryPending)) return
   if (operation === 'preview' && (!await paths.ensure() || busy.value || !open.value)) return
   const current=++generation
   pending.value=operation
@@ -257,8 +253,8 @@ async function run(operation:Operation) {
       projectIssue.value=locations ? locations.projectIssue ?? '' : '无法核对频道登记工程，请手动选择存放位置。'
     }
     do {
-      const body=operation==='advance'||operation==='previewRecovery'
-        ?{action:operation,id:plan.value!.id,revision:plan.value!.revision,...(operation==='advance'?{confirm:true}:{})}
+      const body=operation==='advance'
+        ?{action:operation,id:plan.value!.id,revision:plan.value!.revision,confirm:true}
         :operation==='latest'?{action:operation,...ids}:{action:operation,input:{...options,...ids,
           projectKey:options.projectKey?.trim()||undefined,
           basePackage:options.basePackage.trim()||suggestedPackage.value,
@@ -266,9 +262,9 @@ async function run(operation:Operation) {
           teamSize:options.teamSize?.trim()||undefined,businessDomain:options.businessDomain?.trim()||undefined,
           productScope:options.productScope?.trim()||undefined,verify:hasApp.value?options.verify:undefined,
           targets:Object.fromEntries(roles.map(role=>[role,{...options.targets[role],root:root(role),fillMode:fillMode(role)}]))}}
-      const next=await apiRequest<Progress|null>('/api/home/channel',{body})
-      if(current!==generation) return
-      if(!next) return
+      const result=await apiRequest<Progress|null>('/api/home/channel',{body})
+      if(current!==generation || !result) return
+      const next=projectPreparationView(result)
       resumedPlan.value = operation === 'latest' && reviewingExisting.value
       plan.value=next
       if(next.status==='completed' && next.resultConversationId){
@@ -279,7 +275,7 @@ async function run(operation:Operation) {
         if(current===generation) hide()
         return
       }
-      if(operation!=='advance'||!['running','recovering'].includes(next.status)) break
+      if(operation!=='advance'||next.status!=='running') break
       await new Promise(resolve=>setTimeout(resolve,600))
     } while(current===generation)
   } catch(cause){
@@ -450,7 +446,7 @@ defineExpose({ show })
           <label v-if="roles.some(role=>options.targets[role].kind==='reuse')" class="flex items-center gap-2"><Checkbox v-model="options.fillMissing" />仅补复用工程缺失资料与占位标题</label>
         </fieldset>
         <template v-else>
-          <p v-if="resumedPlan" role="status" class="text-sm font-medium">
+          <p v-if="resumedPlan && !plan.recoveryPending" role="status" class="text-sm font-medium">
             上次接入尚未完成。当前显示「{{ plan.input.name }}」的原方案，请核对各仓库的操作和目录后再继续。
           </p>
           <section v-for="entry in plan.entries" :key="entry.role">
@@ -482,8 +478,6 @@ defineExpose({ show })
           <p v-if="plan.input.verify">{{plan.input.verify==='start'?'离线构建与启动自检，完成后停止':'离线构建'}} · 仅处理本次新建应用</p>
           <p v-if="plan.status==='confirmSkills' && !busy">应用已生成，请核对实际技能变更并确认安装。</p>
           <p v-if="progress?.loading">关闭后可重新打开继续接入。</p>
-          <p v-if="plan.recovery?.transactionId">将由 CLI 回滚 {{labels[plan.recovery.role]}} 未完成事务
-            {{plan.recovery.transactionId}} 的 {{plan.recovery.operations}} 项操作。发生文件冲突时会停止并保留现场。</p>
         </template>
       </div>
       <p v-if="error || plan?.error" role="alert" class="prepare-error">{{ error || plan?.error }}</p>
@@ -492,16 +486,14 @@ defineExpose({ show })
           <Button type="button" variant="outline" @click="hide">取消</Button>
           <Button type="button" :disabled="busy||paths.blocked||!options.name.trim()||(usesShared||options.targets.spec.kind==='new')&&!options.projectKey.trim()||!roles.every(r=>root(r))" @click="run('preview')">{{ pending==='preview'?'正在预览三仓…':'预览三仓' }}</Button>
         </template>
+        <Button v-else-if="plan.recoveryPending" type="button" variant="outline" @click="hide">关闭</Button>
         <template v-else-if="canRepreview">
           <Button type="button" variant="outline" :disabled="busy" @click="run('advance')">恢复原状后重试</Button>
           <Button type="button" :disabled="busy" @click="edit">调整配置</Button>
         </template>
         <template v-else>
-          <Button v-if="!['recovering', 'confirmSkills', 'running', 'completed'].includes(plan.status)" type="button" variant="outline" :disabled="busy" @click="edit">调整配置</Button>
-          <Button v-if="plan.recovery" type="button" :disabled="busy" @click="run(plan.status==='blocked'?'previewRecovery':'advance')">
-            {{plan.status==='blocked'?'预览事务恢复':plan.status==='recovering'?'继续核对恢复结果':'确认回滚未完成事务'}}
-          </Button>
-          <Button v-else-if="plan.status!=='blocked'||plan.homeId" type="button" :disabled="busy" @click="run('advance')">{{ advanceLabel }}</Button>
+          <Button v-if="!['confirmSkills', 'running', 'completed'].includes(plan.status)" type="button" variant="outline" :disabled="busy" @click="edit">调整配置</Button>
+          <Button v-if="plan.status!=='blocked'||plan.homeId" type="button" :disabled="busy" @click="run('advance')">{{ advanceLabel }}</Button>
         </template>
       </DialogFooter>
     </DialogContent>

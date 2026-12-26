@@ -110,6 +110,8 @@ export const branchKey = (item: Signoff) => JSON.stringify([item.branch.trim(), 
 
 /** Per-clause projection of the local delivery ledger. Evidence references only. */
 export type BoardDelivery = {
+  partial?: boolean
+  projects?: string[]
   run: string
   clause: string
   version: string

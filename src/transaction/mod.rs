@@ -12,6 +12,7 @@ pub(crate) use apply::apply_scaffold;
 pub use files::{apply_files, apply_files_checked};
 pub(crate) use journal::ScaffoldHistory;
 pub use recover::recover;
+pub(crate) use recover::recover_reviewed;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 

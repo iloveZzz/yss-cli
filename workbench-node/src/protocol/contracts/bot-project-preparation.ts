@@ -66,5 +66,15 @@ export interface ProjectPreparation {
   homeId?: string
   directories?: string[]
   error?: string
+  readonly recoveryPending?: boolean
   recovery?: { role: string; transactionId?: string; operations?: number }
+}
+
+export const projectRecoveryNotice = '原工程作业结果待核实，已暂停重试。请在「工程维护」中单独预览并确认当前事务。该操作不会结清原作业。'
+
+// Treat older servers' rollback prompts as read-only until the original
+// transaction can be verified. Never show a saved rollback as a new action.
+export function projectPreparationView<T extends Pick<ProjectPreparation, 'status' | 'recovery' | 'recoveryPending' | 'error'>>(task: T): T {
+  if (!task.recoveryPending && !task.recovery && task.status !== 'recoveryPreview' && task.status !== 'recovering') return task
+  return { ...task, status: 'blocked', recoveryPending: true, recovery: undefined, error: projectRecoveryNotice }
 }

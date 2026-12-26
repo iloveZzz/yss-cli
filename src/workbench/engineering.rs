@@ -754,7 +754,12 @@ fn fingerprint(
     let identity;
     if path.exists() {
         let root = Root::open(path)?;
-        identity = encode(&root.identity)?;
+        identity = if matches!(request.operation, EngineeringOperation::Recover) {
+            json!({"root":root.identity,"control":root.inspect(&RelPath::new(".yss")?)?,
+                "lock":root.control_lock_identity()?})
+        } else {
+            encode(&root.identity)?
+        };
         let mut paths = BTreeSet::from([
             ".yss/project.json".to_owned(),
             ".yss/tool.json".into(),
@@ -934,6 +939,20 @@ fn run_preview(
     checked_root(&preview.request.root, data_dir)?;
     cancel.check()?;
     let bundle = bundle::load(bundle_bytes)?;
+    let verify = |current: &Value| {
+        if (matches!(preview.request.operation, EngineeringOperation::Recover)
+            && *current != preview.report)
+            || bundle.digest.as_str() != preview.bundle_digest
+            || fingerprint(&preview.request, current, &preview.context, &bundle)?
+                != preview.fingerprint
+        {
+            return Err(YssError::new(
+                ErrorCode::ConcurrentChange,
+                "工程、Bundle、参数或文件已改变，请重新预览",
+            ));
+        }
+        Ok(())
+    };
     let mut project_plan = if matches!(
         preview.request.operation,
         EngineeringOperation::Init
@@ -950,18 +969,12 @@ fn run_preview(
     };
     let current = match &project_plan {
         Some(plan) => project_report(plan, preview.request.operation)?,
+        None if matches!(preview.request.operation, EngineeringOperation::Recover) => Value::Null,
         None => report(&bundle, &preview.request, &preview.context, cancel)?,
     };
-    if bundle.digest.as_str() != preview.bundle_digest
-        || fingerprint(&preview.request, &current, &preview.context, &bundle)?
-            != preview.fingerprint
-    {
-        return Err(YssError::new(
-            ErrorCode::ConcurrentChange,
-            "工程、Bundle、参数或文件已改变，请重新预览",
-        ));
+    if !matches!(preview.request.operation, EngineeringOperation::Recover) {
+        verify(&current)?;
     }
-    cancel.check()?;
     cancel.check()?;
     let request = &preview.request;
     let result = match request.operation {
@@ -995,10 +1008,10 @@ fn run_preview(
         | EngineeringOperation::ScaffoldFrontend => {
             scaffold_report(&bundle, request, &preview.context, Some(&current), cancel)?
         }
-        EngineeringOperation::Recover => encode(&transaction::recover(
+        EngineeringOperation::Recover => encode(&transaction::recover_reviewed(
             Path::new(&request.root),
-            false,
             cancel,
+            &|report| verify(&encode(report)?),
         )?)?,
         EngineeringOperation::Upgrade => {
             let plan = updater::prepare(
@@ -1073,6 +1086,8 @@ enum WorkerRequest {
     Execute {
         data_dir: PathBuf,
         preview: Box<EngineeringPreview>,
+        #[serde(default)]
+        require_bound_recovery: bool,
     },
 }
 
@@ -1094,7 +1109,19 @@ pub fn worker(bundle_bytes: &[u8], bytes: &[u8], cancel: &Cancellation) -> Resul
             *request,
             cancel,
         )?),
-        WorkerRequest::Execute { data_dir, preview } => {
+        WorkerRequest::Execute {
+            data_dir,
+            preview,
+            require_bound_recovery,
+        } => {
+            // Older workers reject this mandatory field before entering execute.
+            if matches!(preview.request.operation, EngineeringOperation::Recover)
+                != require_bound_recovery
+            {
+                return Err(invalid(
+                    "恢复请求与当前工作台不兼容，请更新工作台并重新预览",
+                ));
+            }
             let report = run_preview(&fs::absolute(&data_dir)?, bundle_bytes, *preview, cancel)?;
             Ok(json!({"recoveryRequired": needs_recovery(&report), "report": report}))
         }

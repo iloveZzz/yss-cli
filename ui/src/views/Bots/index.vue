@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { boardQuestionKey } from './hooks/boardQuestion'
+import VerificationShortcut from './components/VerificationShortcut.vue'
+import DraftRecoveryNotice from './components/DraftRecoveryNotice.vue'
 import BoardContext, { type BoardTrip } from './components/BoardContext.vue'
 import ChannelHistoryShare from './components/ChannelHistoryShare.vue'
 import type { RunChoices } from '@yss/protocol/contracts/bot-run-inheritance'
@@ -44,12 +46,14 @@ import {
   botPermissionLabels, channelPermission, conversationPermission, chooseBotAvatar, isBotAvatar, defaultBotHost,
   getBotArchiveImpact, getBotCheckout, getBotConfiguration, getBotConversation, getBotHomeWorkspace,
   getBotRuntime, composerReferenceLabel,
-  type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice, type BotCanvasSnapshot,
+  type AppliedSetupEntity, type Assistant, type AssistantSettings, type BotArchiveImpact, type BotAvatarChoice,
   type BotCheckout, type BotConfiguration, type BotHomeWorkspace, type BotPermission, type BotFolder,
   type ConversationSummary,
   type BotQuestion, type BotReference, type BotRound, type BotRuntime, type BotRuntimeStatus, type Channel, type ChannelIntake, type ChannelSettings
 } from '@/services/workbench-bots'
 import { useTurnSupplement } from './hooks/useTurnSupplement'
+import { useComposerReview } from './hooks/useComposerReview'
+import { appendDeduplicatedDraftSegment, MAX_DRAFT_BYTES, useVisualDraftFill } from './hooks/useVisualDraftFill'
 import { deliveryRequirements, runSettingsKey, useBots } from './hooks/useBots'
 import { activeMemory, memoryDraft } from './schemas/memory'
 import { ignoreReference, memoryActionsKey } from './hooks/memoryActions'
@@ -206,7 +210,7 @@ const { selectedHomeId } = useWorkbenchHomes()
 const { catalog, selected, view, editor, hasTask, active, profileOwner, channelOwner, recipient, runtime, hasReceipt, pendingRequestId,
   inFlight, operation, errors, catalogError, lastSeen, optimisticRounds, avatarError } = state
 const { infoQuery, approveWrites, writeSummary, callableMembers, channelRoster, intent, channelProject, effectiveChannelProject, recipientUnassigned, draftKey, inputPending, canSend, selectedRecipients, invalidRecipients,
-  routeChanged, routeReview, dispatchRoute, selector, opinionSource, sharedAnswers } = state
+  routeChanged, submissionBlocked, dispatchRoute, selector, opinionSource, sharedAnswers } = state
 const coordinatorUnsupported = computed(() => !!recipient.value && !catalog.value?.channelRuntimes?.some(rt =>
   rt.host === recipient.value?.settings.runtime.host && rt.coordinate && rt.delegate))
 const optimisticRound = computed(() => (selected.value ? optimisticRounds[selected.value] : undefined))
@@ -382,143 +386,6 @@ const {
 } = visualization
 
 provide(assistantVisualHostKey, visualization.visualHost)
-
-const MAX_DRAFT_BYTES = 32_768
-const visualDraftNotice = shallowRef('')
-let visualDraftNoticeTimer: ReturnType<typeof setTimeout> | undefined
-
-function showVisualDraftNotice(message: string) {
-  visualDraftNotice.value = message
-  clearTimeout(visualDraftNoticeTimer)
-  visualDraftNoticeTimer = setTimeout(() => { visualDraftNotice.value = '' }, 4500)
-}
-
-function appendDeduplicatedDraftSegment(existing: string, segment: string): { next: string; duplicate: boolean } {
-  const cleanSegment = segment.trim()
-  if (!cleanSegment) return { next: existing, duplicate: true }
-  const normalizedExisting = existing.replace(/\r\n?/g, '\n')
-  if (normalizedExisting.includes(cleanSegment)) {
-    return { next: existing, duplicate: true }
-  }
-  const separator = existing.trim().length > 0 ? '\n\n' : ''
-  return { next: `${existing.trimEnd()}${separator}${cleanSegment}`, duplicate: false }
-}
-
-async function appendAssistantUiToDraft(roundId: string, rawText: string): Promise<boolean> {
-  const convId = selected.value
-  const currentEditor = editor.value
-  if (!convId || !currentEditor || !canFillVisualDraft.value) {
-    showVisualDraftNotice(visualReadOnlyReason.value || '当前会话状态不可回填草稿。')
-    return false
-  }
-  const originalRevision = currentEditor.changes
-  const originalText = currentEditor.text
-  const originalAssignee = currentEditor.assistantId
-  // Real-time server freshness check to reject stale cross-tab A2UI cards (FR-07 / AC-02 / AC-10).
-  try {
-    const latest = await getBotConversation(convId)
-    if (latest.conversation.archived || latest.contextSession?.invalidatedNeedsFresh) {
-      showVisualDraftNotice('当前会话已归档或上下文已失效，无法回填草稿。')
-      return false
-    }
-    const globalLatestRoundId = latest.rounds[latest.rounds.length - 1]?.id
-    if (globalLatestRoundId !== roundId) {
-      if (selected.value === convId && view.value?.conversation.id === convId) {
-        view.value = { ...view.value, rounds: latest.rounds, canvases: latest.canvases ?? view.value.canvases }
-      }
-      showVisualDraftNotice('该会话已受理新轮次，旧轮交互卡已转为只读回看。')
-      return false
-    }
-  } catch {
-    showVisualDraftNotice('暂时无法核对当前轮次，请恢复连接后重试。')
-    return false
-  }
-  if (selected.value !== convId || !canFillVisualDraft.value || editor.value !== currentEditor ||
-      currentEditor.changes !== originalRevision || view.value?.rounds.at(-1)?.id !== roundId ||
-      currentEditor.text !== originalText || currentEditor.assistantId !== originalAssignee) {
-    showVisualDraftNotice('会话或草稿已变化，请核对后重新填入。')
-    return false
-  }
-
-  const { next, duplicate } = appendDeduplicatedDraftSegment(currentEditor.text, rawText)
-  if (duplicate) {
-    pulseComposer()
-    return true
-  }
-  if (new TextEncoder().encode(next).byteLength > MAX_DRAFT_BYTES) {
-    showVisualDraftNotice('追加后将超出草稿 32 KB 容量上限，已拒绝覆盖并保留原草稿。')
-    return false
-  }
-  // Preserve structured channel @ assignee (`currentEditor.assistantId`) strictly untouched (AC-02).
-  state.changeDraft(next, currentEditor.assistantId, false)
-  pulseComposer()
-  return true
-}
-
-async function handleCanvasFillDraft(payload: {
-  kind: 'fix' | 'discuss'
-  snapshot: BotCanvasSnapshot
-  label: string
-  text: string
-}): Promise<void> {
-  const convId = selected.value
-  const currentEditor = editor.value
-  if (!convId || !currentEditor || !canFillVisualDraft.value) {
-    showVisualDraftNotice(visualReadOnlyReason.value || '当前会话状态不可回填草稿。')
-    return
-  }
-  if (payload.snapshot.inheritedFromBranch) {
-    showVisualDraftNotice('分支继承的历史画布仅供只读回看，不可回填草稿。')
-    return
-  }
-
-  // Real-time server freshness verification for stale tabs (FR-07 / AC-07 / AC-10).
-  if (!payload.snapshot.liveInFlight) {
-    try {
-      const latest = await getBotConversation(convId)
-      if (latest.conversation.archived || latest.contextSession?.invalidatedNeedsFresh) {
-        showVisualDraftNotice('当前会话已归档或上下文已失效，无法回填草稿。')
-        return
-      }
-      const serverCanvases = latest.canvases ?? []
-      const latestVer = serverCanvases
-        .filter(c => c.status === 'ready' && c.logicalId === payload.snapshot.logicalId && c.version !== null)
-        .reduce((max, c) => Math.max(max, c.version ?? 0), 0)
-      if (latestVer > (payload.snapshot.version ?? 0)) {
-        if (selected.value === convId && view.value?.conversation.id === convId) {
-          view.value = { ...view.value, canvases: serverCanvases, rounds: latest.rounds }
-        }
-        showVisualDraftNotice(`画布《${payload.snapshot.title}》已有更新版本 v${latestVer}，旧版不可再回填草稿。`)
-        return
-      }
-    } catch {
-      // Keep local eligibility if transient read fails.
-    }
-  }
-
-  const producerMeta = channelOwner.value && payload.snapshot.assistantName
-    ? ` · 产出助手：${payload.snapshot.assistantName}`
-    : ''
-  const header = payload.kind === 'fix'
-    ? `【画布修复 · ${payload.snapshot.title} v${payload.snapshot.version ?? 1}${producerMeta}】`
-    : `【画布讨论 · ${payload.snapshot.title} v${payload.snapshot.version ?? 1}${producerMeta}${payload.label ? ` · ${payload.label}` : ''}】`
-  const segment = payload.kind === 'fix'
-    ? `${header}\n运行异常：${payload.text}\n请修复上述画布问题并更新同一画布（id="${payload.snapshot.logicalId}"）。`
-    : `${header}\n${payload.text}`
-
-  const { next, duplicate } = appendDeduplicatedDraftSegment(currentEditor.text, segment)
-  if (duplicate) {
-    pulseComposer()
-    return
-  }
-  if (new TextEncoder().encode(next).byteLength > MAX_DRAFT_BYTES) {
-    showVisualDraftNotice('追加后将超出草稿 32 KB 容量上限，已拒绝覆盖并保留原草稿。')
-    return
-  }
-  // Never mutate structured channel @ assignee or silently switch default assistant, and NEVER auto-send (AC-07).
-  state.changeDraft(next, currentEditor.assistantId, false)
-  pulseComposer()
-}
 
 function restorePaneFocus(event: Event, id: string) {
   if (id === 'bot-open-navigation' && setupGuideOpen.value) {
@@ -2917,9 +2784,10 @@ async function dispatchResolved() {
   const key = draftKey.value
   const revision = editor.value?.changes
   const target = recipient.value
+  const request = composerReview.capture()
   await checkingRecipient
   if (draftKey.value !== key || revision !== editor.value?.changes) return
-  if (recipient.value?.id !== target?.id || routeChanged.value) {
+  if (!request.stillCurrent() || recipient.value?.id !== target?.id || submissionBlocked.value) {
     intakeNotice.value = '接手条件已变化，原问题已保留，请核对后再发送。'
     return
   }
@@ -2944,7 +2812,7 @@ const { receiving } = state
 const canEditIntake = computed(() => !!conv.value && !conv.value.archived && !operation.value &&
   !inFlight.has(selected.value) && !isInvalidatedSession.value && !dshReadOnlyView.value && !isStalled.value && channelRoster.canManage)
 const linkedQuestion = shallowRef<ChannelIntake>()
-watch(selected, () => { linkedQuestion.value = undefined })
+watch(selected, () => { linkedQuestion.value = undefined }, { flush: 'sync' })
 function linkQuestion(item?: ChannelIntake) {
   linkedQuestion.value = item
   focusMainDraft()
@@ -2952,7 +2820,7 @@ function linkQuestion(item?: ChannelIntake) {
 const canSupplementQuestion = computed(() => {
   const item = linkedQuestion.value
   const draft = editor.value
-  return !!item && !!draft && canEditIntake.value && !receiving.value && !hasReceipt.value &&
+  return !!item && !!draft && canEditIntake.value && !submissionBlocked.value && !receiving.value && !hasReceipt.value &&
     !draft.reviewDraft && !!draft.text.trim() && !draft.images?.length && !draft.composerReferences?.length &&
     !draft.reference && !draft.recipientIds.length && !draft.expectedDelivery?.length && !draft.intakeId &&
     !hasPendingUploads.value && !hasFailedUploads.value &&
@@ -3022,23 +2890,38 @@ const supplementation = reactive(useTurnSupplement(
     isStalled.value || receiving.value || inFlight.has(selected.value) || hasFailedUploads.value ||
     hasPendingUploads.value || !!optimisticRound.value || !!(directSource.value && directOffline.value),
   () => { void queuedNotesBar.value?.load() },
+  () => !!linkedQuestion.value,
 ))
 
+const composerReview = useComposerReview(state, supplementation, linkedQuestion, turn, selectedHomeId)
+const { review: routeReview } = composerReview
+const canAppendVisualDraft = computed(() => canFillVisualDraft.value && !expired.value && !!editor.value &&
+  conv.value?.id === selected.value && !switchingTo.value && !operation.value && !receiving.value &&
+  !supplementation.busy && !supplementation.checking && !optimisticRound.value &&
+  (!channelOwner.value || !channelOwner.value.archived && channelRoster.canCoordinate && !channelRoster.summaryOnly))
+const { visualDraftNotice, canvasNotice, showVisualDraftNotice, appendAssistantUiToDraft, handleCanvasFillDraft } =
+  useVisualDraftFill(state, composerReview, visualization, canvasPaneRef, canAppendVisualDraft,
+    visualReadOnlyReason, pulseComposer, () => supplementation.once)
+
 async function send() {
+  if (submissionBlocked.value || switchingTo.value || expired.value || conv.value?.id !== selected.value) return
   if (staleExclusion.value) {
     errors[selected.value] = '原忽略项已变化，请在记忆与上下文核对新版或移除。草稿已保留。'
     return
   }
   if (supplementation.busy || supplementation.blocksSend) return
-  const linked = linkedQuestion.value
-  if (linked && !supplementation.control) {
-    if (!canSupplementQuestion.value) return
+  const { kind } = composerReview.destination.value
+  if (kind === 'linked') {
+    const linked = linkedQuestion.value
+    if (!linked || !canSupplementQuestion.value) return
+    const request = composerReview.capture()
+    const stillCurrent = () => request.stillCurrent() && linkedQuestion.value === linked && canEditIntake.value && !hasReceipt.value
     const result = await state.moveIntake({ operation: 'supplement', target: linked.id,
-      revision: linked.revision, answer: editor.value!.text.trim(), fromComposer: true })
+      revision: linked.revision, answer: editor.value!.text.trim(), fromComposer: true }, stillCurrent)
     if (result && linkedQuestion.value === linked) linkQuestion()
     return
   }
-  if (active.value) {
+  if (kind === 'guide') {
     if (supplementation.running) await supplementation.send()
     return
   }
@@ -3056,7 +2939,7 @@ async function send() {
         editor.value !== draft || editor.value?.changes !== changes).toBe(true, { timeout: 5000 })
       await nextTick()
       if (draftKey.value !== key || editor.value !== draft || editor.value?.changes !== changes) return
-      if (!channelRoster.canCoordinate || state.routeChanged.value) {
+      if (!channelRoster.canCoordinate || submissionBlocked.value || active.value || linkedQuestion.value) {
         intakeNotice.value = '频道状态待核对，草稿已保留。请核对后发送。'
         return
       }
@@ -3065,10 +2948,11 @@ async function send() {
   sendConfirmed()
 }
 function sendConfirmed(resumed = false) {
-  if (dshReadOnlyView.value || isStalled.value) return
-  const raw = editor.value?.text.trim() ?? ''
+  if (submissionBlocked.value || switchingTo.value || active.value || linkedQuestion.value || expired.value ||
+      dshReadOnlyView.value || isStalled.value || conv.value?.id !== selected.value) return
+  const { kind } = composerReview.destination.value
   // FR-06.1: Intercept `/learn` explicitly WITHOUT mutating draft, WITHOUT consuming edit grant, WITHOUT sending chat round!
-  if (raw === '/learn' && !editor.value?.composerReferences?.length && conv.value && !conv.value.archived && !dshReadOnlyView.value) {
+  if (kind === 'learn' && conv.value && !conv.value.archived) {
     if (totalDraftImageCount.value > 0) {
       imageUploadNotice.value = '/learn 仅用于只读经验蒸馏，不支持附带图片；请先移除图片后再执行，或直接发送图文任务。'
       return
@@ -3083,7 +2967,7 @@ function sendConfirmed(resumed = false) {
     return
   }
   if (receiving.value || !hasTask.value || editor.value?.reviewDraft || hasReceipt.value) return
-  if (infoQuery.value) {
+  if (kind === 'info') {
     if (!resumed && canChange.value && !isInvalidatedSession.value && canSend.value) {
       autoScroll.setFollowing(true)
       void state.send().then(() => nextTick(() => scrollToLatest(false)))
@@ -4459,7 +4343,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :branch-busy="branchBusy || operation"
                   :is-latest-round="view.rounds[view.rounds.length - 1]?.id === job.id"
                   :stalled="isStalled"
-                  :can-fill-assistant-ui="canFillVisualDraft"
+                  :can-fill-assistant-ui="canAppendVisualDraft"
                   :append-assistant-ui="text => appendAssistantUiToDraft(job.id, text)"
                   :send-trace-fix-turn="sendTraceFixTurn"
                   :structured-inputs="inputsByRound.get(job.id) ?? noInputs"
@@ -4614,11 +4498,12 @@ const pageActionsInToolbar = useDshPageActions(() => {
         </div>
         <div v-else class="bot-composer bot-live-composer">
           <div class="bot-draft-options" role="group" aria-label="任务选项与发送预览">
-          <div v-if="editor?.reviewDraft" class="bot-notice" role="status">
-            工作台已保存其他版本。这里保留了本机草稿，请核对后保存。
-            <Button size="sm" variant="outline" type="button" @click="state.saveDraft(conv.id, true)">保存本机草稿</Button>
-          </div>
-          <div v-else-if="errors[conv.id]" class="bot-notice" role="status">{{ errors[conv.id] }}
+          <DraftRecoveryNotice v-if="editor && !dshReadOnlyView" :key="draftKey" :copies="editor.copies"
+            :current-origin="state.currentDraftOrigin.value" :changed-origin="state.reviewOriginChanged.value"
+            :server="editor.reviewAgainst" :reviewing="editor.reviewDraft" :cache-failed="editor.cacheFailed"
+            :busy="!!editor.saving || hasReceipt || inFlight.has(selected) || receiving || hasPendingUploads || hasFailedUploads || supplementation.busy"
+            @choose="state.chooseDraftCopy" @save="state.saveDraft(conv.id, true)" @refresh="state.open(conv.id)" />
+          <div v-if="errors[conv.id]" class="bot-notice" role="status">{{ errors[conv.id] }}
             <Button v-if="errors[conv.id]?.startsWith('草稿待保存')" size="sm" variant="ghost" @click="state.saveDraft(conv.id)">重试保存</Button>
           </div>
           <p v-if="mobileVersionWarning" class="bot-notice" role="status">{{mobileVersionWarning}}</p>
@@ -4747,7 +4632,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </div>
               <DialogFooter>
                 <Button variant="outline" @click="supplementation.confirmation = undefined">取消</Button>
-                <Button variant="destructive" @click="supplementation.send(false, true)">确认中止并发送</Button>
+                <Button variant="destructive" :disabled="supplementation.disabled || !!linkedQuestion" @click="supplementation.send(false, true)">确认中止并发送</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
@@ -4811,14 +4696,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <p v-else-if="totalDraftImageCount > 0 && availability?.available && !needsExplicitModel && hostSupportsUserImages && effectiveModelVision === 'unknown'" class="muted mb-1 text-xs" role="status">
             当前模型未标注视觉能力；发送后若底层模型拒收图片，将自动保留文本与图片草稿。
           </p>
-          <div v-if="routeChanged && !invalidRecipients.length && !channelRoster.summaryOnly" class="bot-notice" role="alert">
+          <div v-if="submissionBlocked && !invalidRecipients.length && (!channelOwner || !channelRoster.summaryOnly)" class="bot-notice" role="alert">
             <div class="min-w-0 flex-1">
-              <strong>{{ '发送范围已变化，原稿已保留' }}</strong>
+              <strong>{{ routeReview.restored ? '请核对恢复草稿的发送范围' : '发送范围已变化，原稿已保留' }}</strong>
               <ul class="mt-1 max-h-28 overflow-auto text-xs break-words">
                 <li v-for="change in routeReview.changes" :key="change">{{ change }}</li>
               </ul>
             </div>
-            <Button type="button" size="sm" variant="outline" :disabled="!channelRoster.canCoordinate || hasReceipt || !!optimisticRound"
+            <Button type="button" size="sm" variant="outline"
+              :disabled="routeReview.ambiguous || !!channelOwner && !channelRoster.canCoordinate || hasReceipt || !!optimisticRound || !!editor?.reviewDraft || dshReadOnlyView"
               @click="routeReview.confirm">已核对</Button>
           </div>
           <fieldset v-if="opinionSource && !channelRoster.summaryOnly" class="rounded-md border px-3 py-2 text-xs" :disabled="inputPending">
@@ -4832,6 +4718,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </label>
             </div>
           </fieldset>
+          <VerificationShortcut v-if="conv && !conv.archived && !dshReadOnlyView && !linkedQuestion && !route.query.team && editor?.text"
+            :key="conv.id" :draft="editor.text" :disabled="!!active || hasReceipt || inputPending || (settingsVisible && settingsHasUnsavedChanges)" />
           <div v-if="channelOwner && catalog && conv && editor?.text && intent.homeSetup && channelRoster.canManage && !dshWorkbenchView" class="px-2 pb-1">
             <span v-if="homeBindingsDirty" class="text-xs text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</span>
             <ReuseHomeTrigger v-else />
@@ -5150,7 +5038,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :active-logical-id="activeCanvasLogicalId"
               :active-version="activeCanvasVersion"
               :unread-logical-ids="unreadCanvasLogicalIds"
-              :can-fill-draft="canFillVisualDraft"
+              :can-fill-draft="canAppendVisualDraft" :fill-notice="canvasNotice"
               :read-only-reason="visualReadOnlyReason"
               :connection-warning="visualConnectionWarning"
               :fullscreen="visualFullscreen"
@@ -5215,7 +5103,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           :active-logical-id="activeCanvasLogicalId"
           :active-version="activeCanvasVersion"
           :unread-logical-ids="unreadCanvasLogicalIds"
-          :can-fill-draft="canFillVisualDraft"
+          :can-fill-draft="canAppendVisualDraft" :fill-notice="canvasNotice"
           :read-only-reason="visualReadOnlyReason"
           :connection-warning="visualConnectionWarning"
           :fullscreen="false"
