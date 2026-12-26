@@ -558,7 +558,8 @@ const curatedSelectable = computed(() =>
           </div>
 
           <Alert v-if="bunMissingBlock" variant="destructive" role="alert">
-            已勾选 <code>betterwright</code>，需要本机安装 <strong>Bun &gt;= 1.4.0</strong>（安装指引：https://bun.sh）。请先安装 Bun、切换其他套件，或在下方明细中取消勾选 <code>betterwright</code>。
+            <code>betterwright</code> 缺少运行环境。{{ catalog?.curated.find(item => item.id === 'betterwright')?.prerequisite?.guidance }}
+            也可切换套件或在下方取消勾选。
           </Alert>
           <Alert v-else-if="lspSoftWarning" role="status">
             {{ lspSoftWarning }}

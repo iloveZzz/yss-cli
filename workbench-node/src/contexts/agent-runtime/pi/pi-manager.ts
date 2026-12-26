@@ -17,6 +17,7 @@ import { promisify } from 'node:util'
 import { inside, missing, publishPrivateFile, readLocal } from '../../../kernel/app-paths.js'
 import { WorkbenchError } from '../../../protocol.js'
 import {
+  BETTERWRIGHT_MIN_BUN_VERSION,
   compareSemver,
   findBuiltinExtension,
   findCuratedExtension,
@@ -209,7 +210,7 @@ async function detectPrerequisites(pathEnv: string): Promise<PiPrerequisiteStatu
       bunVersion = stdout.trim().replace(/^v/i, '') || null
       bunAvailable = Boolean(bunVersion)
       const parsed = parseSemver(bunVersion)
-      const minBun = parseSemver('1.4.0')!
+      const minBun = parseSemver(BETTERWRIGHT_MIN_BUN_VERSION)!
       bunMeetsMin = Boolean(parsed && compareSemver(parsed, minBun) >= 0)
     } catch {
       bunAvailable = false
@@ -843,8 +844,8 @@ export class PiRuntimeManager {
         if (spec.prerequisite.kind === 'bun_1_4' && !overview.prerequisites.bun.meetsMin) {
           blockingReasons.push(
             overview.prerequisites.bun.available
-              ? `当前本机 Bun 版本为 ${overview.prerequisites.bun.version}，需要 >= 1.4.0。${spec.prerequisite.guidance}`
-              : `未检测到本机 Bun >= 1.4.0。${spec.prerequisite.guidance}`,
+              ? `当前 Bun 版本为 ${overview.prerequisites.bun.version}。${spec.prerequisite.guidance}`
+              : `未检测到可用的 Bun。${spec.prerequisite.guidance}`,
           )
         } else if (spec.prerequisite.kind === 'lsp_servers') {
           const readyCount = overview.prerequisites.lspServers.filter(s => s.available).length
@@ -1512,8 +1513,8 @@ export class PiRuntimeManager {
         throw new WorkbenchError(
           'NOT_READY',
           prereqs.bun.available
-            ? `安装 betterwright 需要 Bun >= 1.4.0（当前为 ${prereqs.bun.version}），请升级 Bun 或取消勾选 betterwright。`
-            : '安装 betterwright 需要本机已安装 Bun >= 1.4.0，请先安装 Bun（https://bun.sh）或取消勾选 betterwright。',
+            ? `安装 betterwright 需要 Bun >= ${BETTERWRIGHT_MIN_BUN_VERSION}（当前为 ${prereqs.bun.version}），请升级 Bun 或取消勾选 betterwright。`
+            : `安装 betterwright 需要 Bun >= ${BETTERWRIGHT_MIN_BUN_VERSION}，请先安装 Bun（https://bun.sh）或取消勾选 betterwright。`,
           400,
         )
       }
@@ -1667,7 +1668,7 @@ export class PiRuntimeManager {
     if (normalizedId === 'betterwright') {
       const prereqs = await detectPrerequisites(installations.path)
       if (!prereqs.bun.meetsMin) {
-        throw new WorkbenchError('NOT_READY', '安装 betterwright 需要本机已安装 Bun >= 1.4.0。', 400)
+        throw new WorkbenchError('NOT_READY', `安装 betterwright 需要 Bun >= ${BETTERWRIGHT_MIN_BUN_VERSION}。`, 400)
       }
     }
 

@@ -1095,7 +1095,8 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
   const attemptId = options.attemptId ?? 0
   const externalExtensions = extensionPlan.loaded.length > 0
-  const verifiedRuntime = ['1.8.0', '1.11.0'].includes(probe.status.version)
+  // Keep this allowlist independent of the recommended install version.
+  const verifiedRuntime = ['1.8.0', '1.11.0', '1.12.0'].includes(probe.status.version)
   // Do not extrapolate control or projection to different host / plugin chains.
   const builtins = extensionPlan.loaded.filter(item => item.kind === 'builtin').map(item => item.id)
   const controlVerified = verifiedRuntime && (builtins.length === 0 ||
@@ -1162,6 +1163,13 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
 
   const thinkingLevel = options.thinkingLevel ?? probe.status.thinkingLevel
   const baseRpcArgs = extensionPlan.enableBuiltinMcp ? RPC_BASE_ARGS_NO_MCP : RPC_BASE_ARGS
+  // Pi 1.12 requires an explicit tool opt-in as well as --extension when
+  // --no-builtin-tools is set. Only enable tools admitted by this turn's policy.
+  const builtinTools: string[] = []
+  if (probe.status.version === '1.12.0') {
+    if (builtins.includes('builtin:codemode')) builtinTools.push('+codemode')
+    if (builtins.includes('builtin:tool-search')) builtinTools.push('+tool_search')
+  }
   const piArgs = [
     ...baseRpcArgs,
     '--provider',
@@ -1172,6 +1180,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
     ...(options.sessionsDir ? ['--session-dir', realpathChecked(options.sessionsDir)] : ['--no-session']),
     ...(options.sessionFile && existsSync(options.sessionFile) ? ['--session', realpathChecked(options.sessionFile)] : []),
     ...(extPath ? ['--extension', extPath] : []),
+    ...(builtinTools.length ? ['--tools', builtinTools.join(',')] : []),
     ...extensionPlan.extensionArgs,
   ]
 

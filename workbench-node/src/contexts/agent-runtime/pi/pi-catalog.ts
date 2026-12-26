@@ -7,7 +7,8 @@
 
 export const PI_PACKAGE_NAME = '@earendil-works/pi-coding-agent'
 export const PI_MIN_COMPATIBLE_VERSION = '1.8.0'
-export const PI_RECOMMENDED_VERSION = '1.11.0'
+export const PI_RECOMMENDED_VERSION = '1.12.0'
+export const BETTERWRIGHT_MIN_BUN_VERSION = '1.4.5'
 export const PI_SUPPORTED_MAJOR = 1
 export const PI_ENTRY_RELATIVE = 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
 export const PI_MANIFEST_RELATIVE = 'node_modules/@earendil-works/pi-coding-agent/package.json'
@@ -90,7 +91,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: 'pi-web-access',
     packageName: 'pi-web-access',
     installSpec: 'npm:pi-web-access',
-    recommendedVersion: '0.48.0',
+    recommendedVersion: '0.49.0',
     label: '联网检索与文档抽取',
     description: '提供联网搜索、网页与 PDF 正文抽取及来源核验，零配置可用并支持内网 SearXNG。',
     compatibility: 'workbench_and_terminal',
@@ -103,7 +104,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: 'pi-subagents',
     packageName: 'pi-subagents',
     installSpec: 'npm:pi-subagents',
-    recommendedVersion: '0.90.0',
+    recommendedVersion: '0.91.0',
     label: '多子代理分工协作',
     description: '提供 scout、reviewer、worker、researcher 等子代理并行探索与审查（仅默认全目录「完全访问」放行）。',
     compatibility: 'workbench_and_terminal',
@@ -115,7 +116,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: 'pi-background-tasks',
     packageName: 'pi-background-tasks',
     installSpec: 'npm:pi-background-tasks',
-    recommendedVersion: '2.6.10',
+    recommendedVersion: '2.8.1',
     label: '后台任务与异步委派',
     description: '支持持久化后台 Shell 任务、只读异步委派代理与多模型协作流（仅默认全目录「完全访问」放行）。',
     compatibility: 'workbench_and_terminal',
@@ -146,7 +147,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: 'pi-lens',
     packageName: 'pi-lens',
     installSpec: 'npm:pi-lens',
-    recommendedVersion: '4.6.0',
+    recommendedVersion: '4.9.0',
     label: 'Pi Lens 代码语义备选',
     description: 'LSP 代码洞察与诊断扩展，与 @ian-pascoe/pi-lsp 互斥备选。',
     compatibility: 'workbench_and_terminal',
@@ -165,7 +166,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: 'betterwright',
     packageName: 'betterwright',
     installSpec: 'npm:betterwright',
-    recommendedVersion: '2.9.1',
+    recommendedVersion: '2.10.0',
     label: 'Betterwright 浏览器验收',
     description: '持久化 Playwright 浏览器操作、截图取证与页面交互验收（仅默认全目录「完全访问」放行）。',
     compatibility: 'workbench_and_terminal',
@@ -174,8 +175,8 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     prerequisite: {
       kind: 'bun_1_4',
       blocking: true,
-      summary: '强依赖本机 Bun >= 1.4.0，且首次初始化需下载 BetterChromium（耗时较长、占磁盘数百 MB）',
-      guidance: '请先在本机安装 Bun >= 1.4.0（https://bun.sh），随后在终端或向导完成安装并运行 betterwright setup。',
+      summary: `需要 Bun >= ${BETTERWRIGHT_MIN_BUN_VERSION}，首次初始化还需下载数百 MB 的 BetterChromium。`,
+      guidance: `请先安装 Bun >= ${BETTERWRIGHT_MIN_BUN_VERSION}（https://bun.sh），再安装扩展并运行 betterwright setup。`,
     },
     tier: 'preset_role',
   },
@@ -208,7 +209,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: '@narumitw/pi-btw',
     packageName: '@narumitw/pi-btw',
     installSpec: 'npm:@narumitw/pi-btw',
-    recommendedVersion: '0.66.0',
+    recommendedVersion: '0.68.1',
     label: '终端 /btw 旁路提问',
     description: '在终端 Pi 中发起不污染主会话上下文的旁路问答（依赖终端自定义浮层，仅终端 TUI 生效）。',
     compatibility: 'terminal_tui_only',
@@ -220,7 +221,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: 'pi-context-view',
     packageName: 'pi-context-view',
     installSpec: 'npm:pi-context-view',
-    recommendedVersion: '0.9.1',
+    recommendedVersion: '0.10.0',
     label: '终端上下文占用透视',
     description: '在终端可视化排查系统提示词、工具与扩展的 Token 占比（仅终端 TUI 生效）。',
     compatibility: 'terminal_tui_only',
@@ -244,7 +245,7 @@ export const PI_CURATED_EXTENSIONS: readonly PiCuratedExtensionSpec[] = [
     id: '@plannotator/pi-extension',
     packageName: '@plannotator/pi-extension',
     installSpec: 'npm:@plannotator/pi-extension',
-    recommendedVersion: '0.29.26',
+    recommendedVersion: '0.29.56',
     label: 'Plannotator 终端批注评审',
     description: '在终端 Pi 中拉起本地页面批注 Plan 与代码差异（与工作台内置审阅重叠，主要面向终端使用）。',
     compatibility: 'terminal_tui_only',
@@ -280,7 +281,7 @@ export const PI_ROLE_PRESETS: readonly PiRolePresetSpec[] = [
     recommended: false,
     builtins: ['builtin:codemode', 'builtin:mcp', 'builtin:tool-search'],
     extensions: ['pi-web-access', 'pi-subagents', 'pi-background-tasks', 'billion-context', 'betterwright'],
-    estimatedTimeHint: '需 Bun >= 1.4，首次初始化浏览器较耗时',
+    estimatedTimeHint: `需 Bun >= ${BETTERWRIGHT_MIN_BUN_VERSION}，首次初始化浏览器较耗时`,
   },
   {
     id: 'minimal',
