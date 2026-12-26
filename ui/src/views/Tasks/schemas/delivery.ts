@@ -1,0 +1,101 @@
+import type { ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
+import type { Work } from '@/services/acceptance-board'
+import { removed, type progress } from './board'
+
+export const outcomes = ['已通过', '未通过', '未验证', '受阻', '待核实归属', '本期移出']
+export const phaseNames: Record<ProgressPhase, string> = {
+  queued: '待派发', checking: '现状核验', developing: '隔离研发', validating: '候选联调',
+  writing: '自动写回', retesting: '写回复验', repairing: '返修中', passed: '验收通过',
+  blocked: '受阻', failed: '未通过', paused: '已暂停', stopped: '已停止',
+}
+export const isActive = (r: ProgressRun) => !['passed','blocked','failed','paused','stopped'].includes(r.phase)
+export const needsDecision = (r: ProgressRun) => r.phase === 'blocked' || r.phase === 'failed'
+export const canResume = (r: ProgressRun) => r.phase === 'paused' || r.phase === 'stopped' || needsDecision(r)
+// Merge only an identical, known blocker. Failed checks still require individual review.
+export function blockerGroups<T>(rows:T[], key:(row:T)=>string | undefined) {
+  const groups = new Map<string, T[]>()
+  const result: T[][] = []
+  for (const row of rows) {
+    const id = key(row)
+    const existing = id && groups.get(id)
+    if (existing) existing.push(row)
+    else {
+      const group = [row]
+      if (id) groups.set(id, group)
+      result.push(group)
+    }
+  }
+  return result
+}
+// Run collections always belong to one ledger (Spec + revision).
+export const runGroups = (runs:ProgressRun[]) => blockerGroups(runs, r => r.phase === 'blocked' ? r.reason?.trim() : undefined)
+export function recordLabel(rows:ReturnType<typeof outcomeRows>) {
+  if (!rows.length || rows.some(row => !row.run)) return ''
+  if (rows.some(row => row.run && needsDecision(row.run))) return '处理异常'
+  if (rows.some(row => row.run && canResume(row.run))) return '恢复推进'
+  return '查看记录'
+}
+export function projectName(view: ProgressView, id: string) {
+  return view.options.find(p => p.project === id)?.name || id
+}
+export function memberName(view: ProgressView, id: string) {
+  for (const project of view.options) {
+    for (const channel of project.channels) {
+      const member = channel.members.find(m => m.id === id)
+      if (member) return member.name
+    }
+  }
+  return id
+}
+export function latestRuns(runs: ProgressRun[]) {
+  const index = new Map<string, ProgressRun>()
+  for (const run of runs) {
+    const prior = index.get(run.clause)
+    if (!prior || Date.parse(run.updated) >= Date.parse(prior.updated)) index.set(run.clause, run)
+  }
+  return index
+}
+
+export type ClauseRow = ReturnType<typeof progress>[number]
+export function inScope(row: ClauseRow, scope: ProgressScope) {
+  if (scope.kind === 'requirement') return !!scope.requirement && row.c.frRefs?.includes(scope.requirement)
+  if (scope.kind === 'selected') return scope.clauses?.includes(row.c.id)
+  return true
+}
+
+export function resultRow(row: ClauseRow, run?: ProgressRun) {
+  const {work, c} = row
+  // A finished assignment, a candidate receipt or a single observation is never full coverage.
+  const outcome = !row.valid ? row.status : run?.phase === 'passed' ? '已通过'
+    : run?.phase === 'failed' ? '未通过'
+      : run?.phase === 'blocked' || (!run && work.some(w => w.blocked)) ? '受阻' : '未验证'
+  const manual = work.find(w => w.stage !== '已结束' && (w.responsibility === '本人处理' || w.executor === 'human'))
+  const history = work.find(w => w.stage !== '已结束') || work[0]
+  const step = run ? phaseNames[run.phase] : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
+    : manual ? '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
+      : history.stage === '待开始' ? '待开始' : history.stage
+  const reason = run?.reason || (!row.valid ? c.summary : history?.blocked || history?.next) || ''
+  return { ...row, run, outcome, step, reason }
+}
+export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = []) {
+  const byClause = latestRuns(runs)
+  return rows.map(row => resultRow(row, byClause.get(row.c.id)))
+}
+export function linkedWork(run: ProgressRun, tasks: Work[]) {
+  return tasks.find(w => w.id === run.task && !w.hidden && !w.unsynced)
+}
+export type ProgressPanel = {
+  scope: ProgressScope
+  mode: 'scope' | 'setup' | 'runs' | 'resume'
+  origin?: {spec:string;version:string}
+  draft?: ProgressConfig
+  runs?: string[]
+  outside?: string[]
+}
+export const fullScope: ProgressScope = { kind: 'all' }
+export const selectedScope = (ids: string[]): ProgressScope => ({ kind:'selected', clauses:[...new Set(ids)] })
+export const requirementScope = (id: string): ProgressScope => ({ kind:'requirement', requirement:id })
+export type ProgressIntent =
+  | { action: 'inspect' | 'start' | 'configure'; scope: ProgressScope; outside?: string[] }
+  | { action: 'original'; task: string; run:string; group?:string[] }
+  | { action: 'history' | 'pause' | 'stop' | 'resume'; runs: string[] }

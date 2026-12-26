@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import SingleSelect from '@/components/SingleSelect.vue'
 import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
-import { reviewConflict, type BoardAction } from '@/services/acceptance-board'
+import { isPrivatePlan, reviewConflict, type BoardAction } from '@/services/acceptance-board'
 import { choices, person } from '../schemas/board'
 import { useIntake, type IntakeProps } from '../hooks/useIntake'
 
@@ -124,7 +124,7 @@ const preview = computed(() =>
   ].join('\n'),
 )
 const overlap = computed(() => [...props.board.tasks,...(props.board.related ?? [])].filter(t =>
-  !t.hidden && !t.unsynced && (!personal || t.personal) && t.id !== props.parent?.id && (!props.parent || t.parent === props.parent.id) &&
+  !t.hidden && !t.unsynced && isPrivatePlan(t) === personal && t.id !== props.parent?.id && (!props.parent || t.parent === props.parent.id) &&
   (personal ? t.owner === props.board.actor : true) &&
   ((t.scope && t.scope.version === source?.version && t.scope.spec === source?.specId &&
     ids.value.some(id => t.scope?.clauses.includes(id))) || (!personal && t.projects.some(p => fields.value.projects.includes(p)) && t.title.trim() === draft.value.title.trim()))
@@ -336,7 +336,7 @@ function submit() {
           </label>
         </div>
       </template>
-      <div v-if="common.length === 1 || (personal && parent) || review" v-show="expanded || review || !!parent" class="intake-main">
+      <div v-if="common.length === 1 || (personal && parent) || (review && (primaryLabel || !ids.length))" v-show="expanded || review || !!parent" class="intake-main">
         <Check v-if="common.length === 1" class="accent" /><span v-else>主需求</span>{{ primaryLabel || '工程维护' }}
       </div>
       <label v-else-if="!brief && (ids.length || !initial.length)"
@@ -513,7 +513,7 @@ function submit() {
       (brief
         ? '复制不会发送消息，转交办将使用独立副本。'
         : personal
-          ? parent ? '创建后返回上级计划，下级状态单独维护。' : '仅自己可见，创建后可在「我的工作」查看'
+          ? parent ? '创建后返回上级计划，下级状态单独维护。' : '仅自己可见，创建后可在「需要我决定」的个人计划中查看'
           : visibility + (launch ? ' · 只读执行一次，发送目标、成果要求与规格范围' : completionMode ? ' · 仅登记，需另行授权隔离研发' : ' · 仅登记，不启动 Bot'))
     }}</small>
     <div class="acb-line">

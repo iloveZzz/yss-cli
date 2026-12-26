@@ -67,7 +67,7 @@
 .acb-tools [data-slot='select-trigger'],
 .acb-tools input,
 .acb-selected button,
-.acb-sheet footer button {
+.acb-sheet footer button:not([data-slot=checkbox]) {
   min-height: 30px;
 }
 .acb-tools,
@@ -818,6 +818,50 @@
 @media (width < 480px) {
   .acb-sheet .intake-footer { padding-inline: 12px; }
   .intake-footer .acb-line { gap: 5px; }
-  .acb-sheet .intake-footer button { padding-inline: 9px; }
+  .acb-sheet .intake-footer button:not([data-slot=checkbox]) { padding-inline: 9px; }
   .intake .intake-rows label { min-height: 44px; }
+}
+
+.delivery-overview, .delivery-summary, .delivery-actions, .delivery-filter {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px 12px;
+  min-width:0;
+}
+.delivery-overview { padding:2px 0; gap:4px 14px }
+.delivery-ledger [data-slot=select-trigger] { max-width:100% }
+.delivery-elsewhere .acb-line { border-top:1px solid var(--acb-line); padding-top:8px }
+.delivery-elsewhere .grow { flex:1 1 150px; text-align:left; overflow-wrap:anywhere; }
+.delivery-elsewhere small { display:block; color:var(--acb-muted) }
+.delivery-overview strong { font-size:16px; font-variant-numeric:tabular-nums }
+.delivery-overview small, .delivery-filter { font-size:12px; color:var(--acb-muted); }
+.delivery-overview .delivery-hint { flex-basis:100%; overflow-wrap:anywhere }
+.delivery-summary .compact-spec { display:none }
+@media (width < 820px) {
+  .delivery-summary .compact-spec { display:block; flex-basis:100%; overflow-wrap:anywhere }
+}
+.delivery-overview button:not([data-slot]), .delivery-actions button { font-size:12px; min-height:30px; }
+.delivery-filter { margin-block:-4px; }
+.delivery-actions { gap:4px 8px; font-weight:500; justify-content:flex-end; }
+.delivery-actions button:not([data-slot]):disabled { opacity:.55; }
+.acb-grid.acb-ac { grid-template-columns:minmax(0,2fr) minmax(84px,.5fr) minmax(100px,1fr) minmax(90px,.9fr) minmax(114px,.6fr); }
+.acb-ac.acb-head span:last-child { text-align:right; padding-right:10px }
+.acb-grid .delivery-step { color:var(--acb-ink) }
+.delivery-step small { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.acb-badge:is([data-stage='已通过'],[data-stage='验收通过']) { color:var(--acb-accent); }
+.acb-badge:is([data-stage='未通过'],[data-stage='受阻']) { color:var(--destructive); }
+.acb-badge:is([data-stage='待核实归属'],[data-stage='已暂停']) { color:light-dark(#924800,#ffbc79); }
+.acb-grid .acb-linked { gap:4px 9px }
+.acb-scope-tree .acb-scope-group .delivery-actions { font-weight:400; }
+@container (width < 580px) {
+  .acb-scope-tree .acb-scope-group { flex-wrap:wrap; gap:1px 8px; padding-bottom:4px }
+  .acb-scope-tree .acb-scope-group .delivery-actions { flex-basis:100%; }
+  .acb-scope-tree .acb-scope-group .acb-scope-count { margin-inline-start:24px; }
+}
+@media (width < 820px), (pointer: coarse) {
+  .delivery-actions button, .delivery-overview button:not([data-slot]), .delivery-overview button[data-slot] { min-height:40px; }
+  .delivery-actions { margin-inline-start:auto }
+  .delivery-overview .grow { display:none }
+  .delivery-summary { flex-basis:100%; gap:3px 8px; }
 }

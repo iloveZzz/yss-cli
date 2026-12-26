@@ -108,6 +108,19 @@ export type Adoption = {
 export type Signoff = { branch: string; clauses: string[] }
 export const branchKey = (item: Signoff) => JSON.stringify([item.branch.trim(), [...item.clauses].sort()])
 
+/** Per-clause projection of the local delivery ledger. Evidence references only. */
+export type BoardDelivery = {
+  run: string
+  clause: string
+  version: string
+  channel: string
+  bot: string
+  status: 'running' | 'passed' | 'blocked' | 'failed' | 'paused'
+  at: string
+  evidence: string[]
+  reason?: string
+}
+
 export type Work = {
   signoffs?: Signoff[]
   // Computed on read against evidence accessible to this viewer.
@@ -129,6 +142,7 @@ export type Work = {
   dispatchRequest?: string
   dispatchTarget?: { conversation: string; tag: string }
   completion?: 'candidate' | 'writeback'
+  delivery?: BoardDelivery[]
   channel: string
   title: string
   product: string
@@ -149,7 +163,7 @@ export type Work = {
   excerpts?: Pick<Proof, 'id' | 'kind' | 'combination' | 'observation'>[]
   proofs: Proof[]
   links: Adoption[]
-  log: { at: string; by: string; label: string; scope?: Scope }[]
+  log: { at: string; by: string; label: string; scope?: Scope; delivery?: BoardDelivery }[]
   question?: { job: string; input: string; question: string; options: string[] }
   blocked?: string
   comparison?: string
@@ -159,9 +173,13 @@ export type Work = {
   remoteOrigin?: boolean
   unavailableReview?: string
 }
+// A self-assigned review can be local to the user and still be real work.
+export function isPrivatePlan(t: Pick<Work, 'personal' | 'responsibility'>) {
+  return t.personal && t.responsibility !== '本人处理'
+}
 // Assignment alone does not start a Bot. Its first accepted attempt advances the task.
 export function awaitingBotStart(t: Work) {
-  return !t.personal && t.stage === '待开始' && !!t.executor && t.executor !== 'human' && !t.attempts.length
+  return !t.personal && t.stage === '待开始' && !!t.executor && t.executor !== 'human' && !t.attempts.length && !t.delivery?.length
 }
 export function workStatus(t: Work) {
   return t.stage === '已结束' ? t.result ?? '结果待核实' : t.stage

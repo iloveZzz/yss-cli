@@ -15,6 +15,12 @@ export const message = (error: unknown) => error instanceof WorkbenchError ? err
 export type Target = Awaited<ReturnType<DelegationSharedState['admin']['checkout']>>
 export type Change = git.TreeChange
 
+// This binding is only provenance. The live orchestration must still recheck the
+// task, its independent review and explicit write authority at each mutation.
+export function deliveryBinding(task:Task) {
+  return (task.boardRun as { delivery?:string } | undefined)?.delivery
+}
+
 export interface ManagedWorktree extends ModelRow {
   id:string
   binding:git.TreeBinding

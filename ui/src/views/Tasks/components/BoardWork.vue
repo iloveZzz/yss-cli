@@ -11,13 +11,16 @@ import { Textarea } from '@/components/ui/textarea'
 import SingleSelect from '@/components/SingleSelect.vue'
 import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
-import { awaitingBotStart, boardPrompt, workStatus, attemptFinished, attemptHalted, branchKey, reviewConflict, type Signoff, supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
+import { isPrivatePlan, awaitingBotStart, boardPrompt, workStatus, attemptFinished, attemptHalted, branchKey, reviewConflict, type Signoff, supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
 import { readSpec, type Reader } from '@/services/spec-reader'
 import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
+import { phaseNames, selectedScope, type ProgressIntent } from '../schemas/delivery'
+import type { ProgressRun } from '@yss/protocol/board-progress'
 import { person, executor, choices, fromEvidence } from '../schemas/board'
-const props = defineProps<{ progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
+const props = defineProps<{ runs?: ProgressRun[]; canAdvance:boolean; progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
 const emit = defineEmits<{
+  progress:[intent:ProgressIntent]
   configureChannel: []
   dispatch: []
   refresh: []
@@ -77,6 +80,14 @@ async function locateRequest() {
 }
 onMounted(locateRequest)
 watch(() => props.targetRequest, locateRequest)
+const managed = computed(() => !!t.value.delivery?.length)
+const delivering = computed(() => t.value.delivery?.some(d => d.status==='running'))
+const remaining = computed(() => t.value.scope?.clauses.filter(c => !t.value.delivery?.some(d => d.clause===c)) ?? [])
+const stateNames = { running:'推进中', passed:'曾通过，待核实当前证据', blocked:'受阻', failed:'未通过', paused:'已暂停' }
+const currentDelivery = computed(() => t.value.delivery?.map(item => {
+  const run = props.runs?.find(r => r.id === item.run)
+  return { ...item, available: !!run, label: run ? phaseNames[run.phase] : stateNames[item.status], reason:run?.reason ?? item.reason }
+}))
 const ended = computed(() => t.value.stage === '已结束')
 const last = computed(() => t.value.attempts.at(-1))
 const source = shallowRef<Reader>()
@@ -112,7 +123,7 @@ const quickFinish = computed(() => t.value.stage === '进行中' && !unfinishedC
   (t.value.personal || t.value.executor === 'human') && !t.value.attempts.length)
 const canFinish = computed(() => {
   const task = t.value
-  if (task.completion || (task.personal && task.stage === '等待中') || task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
+  if (managed.value || task.completion || (task.personal && task.stage === '等待中') || task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
   return !task.needsAcceptance ||
     (task.stage === '待确认' && !!task.signoffs?.length && confirmedCount.value === task.signoffs.length)
 })
@@ -159,7 +170,7 @@ const history = ref<HTMLDetailsElement>()
 const childButton = ref<HTMLElement>()
 const pending = computed(() => t.value.decisions.find(d => actionable(t.value,d,props.board)))
 const primaryAction = computed(() => {
-  if (ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
+  if (delivering.value || ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
   if (pendingBot.value || (!t.value.personal && !t.value.executor && t.value.stage === '待开始')) return ''
   if (t.value.stage === '等待中') return '解除等待'
   if (t.value.stage === '待开始') return t.value.personal ? '开始跟进' : '开始处理'
@@ -353,34 +364,48 @@ function sendReview() {
       >{{ t.projects.map((id) => board.projects.find((p) => p.id === id)?.name).join('、') }} ·
       {{ executor(t, board) }}</small
     >
-    <details><summary>{{ t.personal ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
+    <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
     <BoardStatus :task="t">
-      <small v-if="!t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
+      <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
       <small v-if="t.completion">完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}。仅核对本轮隔离研发的验证器凭证。</small>
       <span v-if="t.comparison">{{ t.comparison }}</span>
       <span v-if="t.delivered && t.result === '成功' && ended">工程交付 · {{ new Date(t.delivered).toLocaleString() }}</span>
       <small v-if="t.remoteOrigin && t.creator === board.actor">执行与转问请回到原工作台</small>
       <small v-if="t.hidden">已撤回共享</small>
     </BoardStatus>
+    <section v-if="managed" class="acb-box">
+      <b>Bot 推进与验收</b>
+      <small v-if="t.scope">{{ board.specs.find(s => s.id === t.scope?.spec)?.title }} · {{t.scope.version.slice(0,12)}}</small>
+      <div v-for="item in currentDelivery" :key="item.run" class="acb-line">
+        {{item.clause}} · {{item.label}}
+        <button v-if="item.available" class="accent" @click="emit('progress',{action:'history',runs:[item.run]})">查看执行与证据</button>
+        <button v-else-if="!team && t.scope" class="accent" @click="emit('progress',{action:'original',task:t.id,run:item.run})">查看原规格执行与证据</button>
+        <small v-if="item.reason">{{item.reason}}</small>
+      </div>
+    </section>
     <div v-if="stale" role="alert">工作已更新，请核对当前内容。<Button variant="outline" @click="emit('reload')">重新核对</Button></div>
     <fieldset :disabled="busy || stale">
       <div class="acb-line work-primary">
+        <Button v-if="canAdvance && manage && !isPrivatePlan(t) && !ended && remaining.length && !t.blocked && !activeAttempt && !pending && !t.needsAcceptance && !t.completion && !t.parent && !t.dispatchRequest"
+          @click="emit('progress',{action:'start',scope:selectedScope(remaining)})">
+          <Bot />{{ managed ? '推进剩余 '+remaining.length+' 条' : '让 Bot 接手续办' }}
+        </Button>
         <Button v-if="!pending && manage && !ended && !t.personal && !t.executor && !t.blocked && !activeAttempt" @click="reveal(handoffPanel)">配置助手或人工接管</Button>
         <Button v-if="pending" @click="focusPending">{{ pending.review ? '查看成果并验收' : '直接答复' }}</Button>
         <Button v-if="primaryAction" @click="updateStage(t.stage === '待确认' ? '待确认' : '进行中')">{{ primaryAction }}</Button>
         <Button v-if="primaryAction && canFinish && (t.stage === '进行中' || t.stage === '待确认')" variant="outline" @click="quickFinish && !savedDraft ? run({kind:'stage',stage:'已结束',result:'成功',reason:'本人确认完成'}) : updateStage('成功')">完成</Button>
-        <Button v-if="ended && manage && !activeAttempt && !hasPendingRequest(t) && !t.blocked &&
+        <Button v-if="!managed && ended && manage && !activeAttempt && !hasPendingRequest(t) && !t.blocked &&
           (t.canResumeSelf || (team && t.personal && t.owner === board.actor && t.executor === 'human' && mayRead))"
           @click="run({ kind: 'resumeSelf' })">由我继续</Button>
-      <Button v-else-if="ended && manage" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
+      <Button v-else-if="!managed && ended && manage" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
         >续办原目标</Button
       >
         <span class="grow" />
         <DropdownMenu v-if="t.scope || t.log.length || t.attempts.length || (t.personal && manage)" :modal="false">
           <DropdownMenuTrigger aria-label="更多操作" data-return-id="more" class="p-2 rounded-md hover:bg-muted"><Ellipsis /></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem v-if="manage && t.personal" @select="emit('move')">调整上级</DropdownMenuItem>
-            <DropdownMenuItem v-if="manage && t.scope && !ended && !t.personal" @select="emit('rebind')">更正范围</DropdownMenuItem>
+            <DropdownMenuItem v-if="manage && t.personal && !delivering" @select="emit('move')">调整上级</DropdownMenuItem>
+            <DropdownMenuItem v-if="manage && t.scope && !ended && !t.personal && !delivering" @select="emit('rebind')">更正范围</DropdownMenuItem>
             <DropdownMenuItem v-if="t.scope" @select="reveal(basis)">查看规格依据</DropdownMenuItem>
             <DropdownMenuItem v-if="t.log.length || t.attempts.length" @select="reveal(history)">查看工作记录</DropdownMenuItem>
           </DropdownMenuContent>
@@ -418,7 +443,7 @@ function sendReview() {
         <small v-else>进度草稿仅在本次会话保留，尚未提交。</small>
         <Button variant="ghost" @click="discardProgress">放弃进度草稿</Button>
       </div>
-        <details v-if="manage && !ended" ref="delivery" data-request="delivery" tabindex="-1" :open="targetRequest === 'delivery' || (!!savedDraft && !outdated)">
+        <details v-if="manage && !ended && !delivering" ref="delivery" data-request="delivery" tabindex="-1" :open="targetRequest === 'delivery' || (!!savedDraft && !outdated)">
           <summary>{{ pendingBot ? '取消或标为未达成' : t.personal ? '更新状态与下一步' : '交付与状态' }}</summary>
           <div class="acb-box">
             <SingleSelect
@@ -510,7 +535,7 @@ function sendReview() {
         </div>
       </div>
       <template v-if="manage && !ended">
-        <details v-if="!t.personal" ref="handoffPanel" :data-request="showDispatch ? undefined : 'handoff'" tabindex="-1" :open="!t.executor || (!!t.completion && t.stage==='待开始') || (!showDispatch && targetRequest === 'handoff')">
+        <details v-if="!t.personal && !delivering" ref="handoffPanel" :data-request="showDispatch ? undefined : 'handoff'" tabindex="-1" :open="!t.executor || (!!t.completion && t.stage==='待开始') || (!showDispatch && targetRequest === 'handoff')">
           <summary>配置与派发</summary>
           <div class="acb-box">
             <template v-if="canAttach">
@@ -593,7 +618,7 @@ function sendReview() {
         <small>当前上级</small>
         <button v-if="parent" class="accent" @click="emit('open', parent.id)">#{{ parent.number }} · {{ parent.title }}</button>
         <span v-else>{{ t.parent ? '原位置不可用' : '顶层' }}</span><span class="grow"/>
-        <button v-if="t.personal && manage" class="accent" @click="emit('move')">调整上级</button>
+        <button v-if="t.personal && manage && !delivering" class="accent" @click="emit('move')">调整上级</button>
       </div>
       <div v-if="kids.length">
         <b><ListChecks /> 子任务 {{ kids.filter((c) => c.result === '成功').length }} / {{ kids.length }} 完成</b>

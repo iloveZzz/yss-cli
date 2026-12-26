@@ -1770,6 +1770,27 @@ function newEntry(kind: 'assistant' | 'channel' | 'folder', trigger?: EventTarge
     showForm('folder')
   }
 }
+// Task setup may suggest a channel, but must never replace an existing creation draft.
+const setupProject = boardSetupOrigin !== undefined ? window.history.state?.boardCollaborationProject : undefined
+if (typeof setupProject === 'string') {
+  let offered = false
+  watch(catalog, source => {
+    if (!source || offered) return
+    offered = true
+    const project = source.projects.find(p => p.id === setupProject)
+    const draft = channelForm.value
+    if (!project || creationReceipt.value || creationKind.value || form.value || draft.name || draft.title || draft.instruction ||
+        draft.purpose || draft.expectedDelivery || draft.memberIds.length || draft.defaultAssistantId || draft.mainProjectId ||
+        draft.memberProjects || draft.coordinatorId || draft.routing || Object.keys(draft.memberDuties).length ||
+        !draft.recentWorkEnabled || draft.notificationMode !== 'normal' || draft.memberProjectDefault !== 'channel') return
+    newEntry('channel')
+    Object.assign(draft, {
+      name:(project.name + ' · 交付与验收').slice(0,60), mainProjectId:project.id,
+      purpose:'核查已有实现，按授权在隔离工作区修复，由独立成员验收。',
+      expectedDelivery:'逐条返回受测版本、预期结果、实际观察、证据与未覆盖项。',
+    })
+  }, { immediate:true })
+}
 function closeForm() {
   if (form.value === 'assistant' || form.value === 'channel') {
     creation.close()

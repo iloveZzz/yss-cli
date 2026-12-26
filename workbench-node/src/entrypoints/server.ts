@@ -48,6 +48,7 @@ import { registerDesktopService, type DesktopOwner } from '../transport/http/rou
 import { terminalJobStatus } from '../kernel/storage/history.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
 import { registerMobileRoutes } from '../transport/http/routes/mobile.js'
+import { registerBoardProgress } from '../transport/http/routes/board-progress.js'
 import { registerAcceptanceBoard } from '../transport/http/routes/acceptance-board.js'
 import { registerTeamRoutes } from '../transport/http/routes/team.js'
 import { registerPublicChallengeRoute, registerViewRoutes } from '../transport/http/routes/views.js'
@@ -309,6 +310,7 @@ export async function startServer(
   registerBotTraceDiagnosisRoutes(app, ctx)
   registerTeamRoutes(app, ctx)
   const board=registerAcceptanceBoard(app, ctx)
+  registerBoardProgress(app, ctx)
   lifetime.add('acceptance-board',board.close)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx,board.prepare)

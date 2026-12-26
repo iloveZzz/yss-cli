@@ -6,7 +6,7 @@ defineProps<{ label: string; full?: boolean; extra?: boolean }>()
 const emit = defineEmits<{ choose: [mode: string] }>()
 const actions = [
   { mode: '我来处理', label: '我来处理', icon: NotebookPen },
-  { mode: '交办任务', label: '交给 Bot', icon: Bot },
+  { mode: '交办任务', label: '普通交办（只读）', icon: Bot },
   { mode: '建个人计划', label: '建个人计划', icon: NotebookPen },
   { mode: '准备 Bot 草稿', label: '准备 Bot 草稿', icon: FileText },
 ]
@@ -24,7 +24,7 @@ function choose(mode: string) {
       <Ellipsis :size="16" /><span v-if="full">快捷操作</span><span v-if="extra">更多</span>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end">
-      <DropdownMenuItem v-for="action in extra ? actions.slice(2) : actions" :key="action.mode" @select="choose(action.mode)">
+      <DropdownMenuItem v-for="action in actions" :key="action.mode" @select="choose(action.mode)">
         <component :is="action.icon" />{{ action.label }}
       </DropdownMenuItem>
     </DropdownMenuContent>

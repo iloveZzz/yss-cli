@@ -1,5 +1,5 @@
 import { actionable, assigned, executionIssue, hasPendingRequest } from '@/features/acceptance-board'
-import { observationResult, workStatus } from '@/services/acceptance-board'
+import { isPrivatePlan, observationResult, workStatus } from '@/services/acceptance-board'
 import type { Work, Decision, Stage, BoardSnapshot, Proof } from '@/services/acceptance-board'
 import type { Clause, Evidence, Reader } from '@/services/spec-reader'
 
@@ -9,7 +9,8 @@ export const choices = (items: string[]) => items.map((value) => ({ value, label
 export const names = (items: { id: string; name: string }[]) => items.map((p) => ({ value: p.id, label: p.name }))
 export const person = (id: string) => (id === 'local' ? '我' : id)
 export const executor = (t: Work, b: BoardSnapshot) =>
-  t.personal ? t.responsibility === '本人处理' ? '本人处理' : '由我跟进' : t.executor === 'human'
+  t.delivery?.length ? ('Bot · ' + (b.channels.find(c => c.id===t.channel)?.members.find(m => m.id===t.executor)?.name || '协作执行'))
+    : t.personal ? t.responsibility === '本人处理' ? '本人处理' : '由我跟进' : t.executor === 'human'
     ? '人工'
     : (b.channels.find((c) => c.id === t.channel)?.members.find((m) => m.id === t.executor)?.name ??
       t.attempts.find((r) => r.bot === t.executor)?.actor ??
@@ -20,7 +21,7 @@ export const removed = (c: Clause) =>
 export function progress(tasks: Work[], reader: Reader) {
   const links = new Map<string, Work[]>()
   for (const t of tasks) {
-    if (t.hidden || t.unsynced || !reader.version || t.scope?.spec !== reader.specId ||
+    if (isPrivatePlan(t) || t.hidden || t.unsynced || !reader.version || t.scope?.spec !== reader.specId ||
         t.scope.version !== reader.version || t.scope.path !== (reader.sourcePath ?? reader.title)) continue
     for (const id of new Set(t.scope.clauses)) links.set(id, [...(links.get(id) ?? []), t])
   }
@@ -64,6 +65,7 @@ export function inbox(board: BoardSnapshot) {
     for (const d of t.decisions)
       if (d.answer ? assigned(d, board) : actionable(t, d, board))
         out.push({ task: t, label: d.question, kind: d.review ? '业务验收' : '答复', done: !!d.answer, request: d })
+    if (t.delivery?.length) continue
     const pending = hasPendingRequest(t)
     const actualOwner = t.owner === board.actor
     const manager = board.members.some((m) => m.id === board.actor && m.roles.includes('manage'))

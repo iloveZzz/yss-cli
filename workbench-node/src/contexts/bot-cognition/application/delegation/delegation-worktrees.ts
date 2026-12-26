@@ -13,9 +13,11 @@ import { BOT_OPTIONS_KIND, BOT_DELEGATION_TASK_KIND, type DelegationLedger, type
 import { WorktreePlanner, type Plan } from './worktree-planner.js'
 import { WorktreeValidation, type ManualResult } from './worktree-validation.js'
 import { frozenCandidate } from './worktree-snapshots.js'
-import { WorktreeRecords, digest, now, message, TREE, WRITE, REVISION, type CandidateRevision,
+import { WorktreeRecords, deliveryBinding, digest, now, message, TREE, WRITE, REVISION, type CandidateRevision,
   type ManagedWorktree as Tree, type WritebackReceipt as Receipt, type Target as Snapshot } from './worktree-records.js'
 import { background } from './worktree-pool.js'
+
+type DeliveryGuard = { current:(task:Task)=>Promise<boolean>; signal?:AbortSignal }
 
 const blocked = (task: Task) => task.status === 'unverifiable' || isDelegationNonTerminal(task.status)
 export class DelegationWorktrees {
@@ -576,30 +578,34 @@ export class DelegationWorktrees {
     }
     return { results:result.results, token:result.token }
   }
-  async apply(ids:string[],token:string,expected?:string) {
-    const key=digest([[...ids].sort(),expected])
+  async apply(ids:string[],token:string,expected?:string,delivery?:DeliveryGuard) {
+    const key=digest([[...ids].sort(),expected,!!delivery])
     const existing=this.confirmations.get(token)
     if (existing) {
       if (key!==existing.key) return git.refuse('确认与原操作不一致。')
       return existing.request
     }
-    const request=this.write(ids,token,expected)
+    const request=this.write(ids,token,expected,delivery)
     this.confirmations.set(token,{key,request})
     try {return await request}
     finally {this.validation.revoke(token);this.confirmations.delete(token)}
   }
-  private async exclusive(path:string,token:string) {
+  private async exclusive(path:string,token:string,signal?:AbortSignal) {
     for (;;) {
+      signal?.throwIfAborted()
       if (this.state.closed || !this.state.ports || this.state.ports.isStalled() || !this.validation.valid(token))
         return git.refuse('确认已过期或授权已失效，请重新验证。')
       try {return await this.state.ports.acquireProjectWriteLock(path,'委派成果写回')}
       catch (error) {
         if (!(error instanceof WorkbenchError) || error.code!=='LOCKED') throw error
-        await delay(500)
+        await delay(500,undefined,{signal})
       }
     }
   }
-  private async write(ids:string[],token:string,expected?:string) {
+  private async write(ids:string[],token:string,expected?:string,delivery?:DeliveryGuard) {
+    const authorized = (task:Task) => deliveryBinding(task)
+      ? delivery?.current(task)
+      : !delivery && this.canWriteBoardCandidate?.(task)
     const previous=this.receipt(token)
     if (previous) {
       if ((expected && previous.digest!==expected) ||
@@ -608,10 +614,12 @@ export class DelegationWorktrees {
     }
     if (!this.state.ports || this.writing.has(token)) return git.refuse('操作仍在办理，请查询原回执。')
     const {target}=await this.context(ids[0])
-    const claim=await this.exclusive(target.path,token)
+    const claim=await this.exclusive(target.path,token,delivery?.signal)
     this.writing.add(token)
     try {
-      const plan=await this.planner.build(ids)
+      const plan=await this.planner.build(ids,delivery?.signal)
+      if (delivery && (plan.sources.length!==1 || !deliveryBinding(this.ledger.requireTask(plan.sources[0].tree.taskId))))
+        return git.refuse('自动写回仅限当前任务已批准的单仓候选。')
       if (target.path!==plan.target.path || (expected && plan.digest!==expected)) return git.refuse('目标或组合已变化。')
       const trees=plan.sources.filter(s=>s.selected).map(v=>v.tree)
       const paths=plan.actual.map(c=>c.path)
@@ -620,7 +628,7 @@ export class DelegationWorktrees {
         const task = this.ledger.requireTask(source.tree.taskId)
         if (task.boardRun) {
           const last = task.boardRun.checks.at(-1)
-          if (!await this.canWriteBoardCandidate?.(task) || !last || last.status !== 'passed' || !last.evidence || last.digest !== plan.digest ||
+          if (!await authorized(task) || !last || last.status !== 'passed' || !last.evidence || last.digest !== plan.digest ||
               task.boardRun.checks.length !== task.attemptCount ||
               !plan.checks.some(c => c.id === 'verifier:' + task.boardRun!.verifier && c.config === task.boardRun!.config))
             return git.refuse('需重新核实原任务的候选、受管检查和执行凭证。')
@@ -642,9 +650,14 @@ export class DelegationWorktrees {
           await background('guard',[trees[0].binding,target.path,plan.target.head,[change.path]])
           for (const t of trees) {
             const owner = this.ledger.requireTask(t.taskId)
-            if (owner.boardRun && !await this.canWriteBoardCandidate?.(owner)) git.refuse('原任务权限已变化。')
+            if ((delivery || owner.boardRun) && !await authorized(owner)) git.refuse('原任务权限已变化。')
             if (this.tree(t.id)?.pending!==token || this.active(t.id)) git.refuse('写回占用已变化。')
             this.scope(this.ledger.requireTask(t.taskId),plan.target,plan.sources.find(s=>s.tree.id===t.id)!.changes.map(c=>c.path),true)
+          }
+          if (delivery) {
+            delivery.signal?.throwIfAborted()
+            if (git.verifyTarget(trees[0].binding,target.path)!==plan.target.head) git.refuse('写回前目标检出已变化。')
+            git.assertUnstagedMany(target.path,[change.path])
           }
           git.writeChange(target.path,change)
           receipt.outcomes![paths.indexOf(change.path)]=change.path+' · 已写入待核实'

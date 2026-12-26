@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { FolderTree, Inbox, ListChecks } from '@lucide/vue'
+import { Bot, Inbox, ListChecks } from '@lucide/vue'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { expired } from '@/services/workbench'
 import AcceptanceBoard from './components/AcceptanceBoard.vue'
@@ -9,11 +9,11 @@ import AcceptanceBoard from './components/AcceptanceBoard.vue'
 const route = useRoute()
 const router = useRouter()
 const tabs = [
-  { value: 'inbox', label: '我的工作', icon: Inbox },
-  { value: 'team', label: '团队任务', icon: FolderTree },
-  { value: 'scope', label: '需求进展', icon: ListChecks },
+  { value: 'scope', label: '需求与验收', icon: ListChecks },
+  { value: 'team', label: 'Bot 执行', icon: Bot },
+  { value: 'inbox', label: '需要我决定', icon: Inbox },
 ] as const
-const view = computed(() => tabs.find(t => t.value === route.query.view)?.value ?? (route.query.work ? 'team' : 'inbox'))
+const view = computed(() => tabs.find(t => t.value === route.query.view)?.value ?? (route.query.work ? 'team' : 'scope'))
 
 function selectView(value: string | number) {
   const next = tabs.find(t => t.value === value)?.value
@@ -29,8 +29,8 @@ function selectView(value: string | number) {
         <TabsList class="task-tabs" aria-label="任务视图" moving-indicator>
           <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value">
             <component :is="tab.icon" />{{ tab.label }}
-            <span class="total" :title="tab.value === 'inbox' ? '有待办的工作数，同一任务只计一次' : undefined">
-              <template v-if="tab.value === 'inbox'">待处理 </template>{{ totals?.[tab.value] ?? placeholder }}
+            <span class="total" :title="tab.value === 'inbox' ? '本版待决事项和其他规格可见任务异常，不含个人提醒' : tab.value === 'scope' ? '本版有效验收条款数' : '跨规格交付任务数，含本人处理'">
+              {{ totals?.[tab.value] ?? placeholder }}
             </span>
           </TabsTrigger>
         </TabsList>

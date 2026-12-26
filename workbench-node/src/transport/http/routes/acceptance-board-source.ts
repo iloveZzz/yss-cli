@@ -44,6 +44,7 @@ type Origin = {
   repo: string
 }
 type LocalBoard = BoardState & {
+  progress?: import("./board-progress-model.js").Book[]
   reminders?: { team:string; actor:string; task:string; done:boolean; request:string; revision?:number }[]
   plans?: { team: string; state: BoardState }[]
   id: string

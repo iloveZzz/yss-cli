@@ -132,8 +132,8 @@ export class SpecGovernanceRepository {
     return bindHome(this.workbench, body)
   }
 
-  assertProjectPreparation(root: string) {
-    assertHomeWriteAllowed(this.store, '', root)
+  assertProjectPreparation(root: string, projectId = '') {
+    assertHomeWriteAllowed(this.store, projectId, root)
   }
 
   channelMapPreview(targets: ChannelHomeTarget[], name: string, resolveIds = false) {

@@ -14,6 +14,7 @@ export type BoardFrame = {
   details: Map<string, boolean>
   inputs?: ReturnType<InstanceType<typeof BoardWork>['rememberInputs']>
   editor?: IntakeView
+  progressPanel?: import('../schemas/delivery').ProgressPanel
 }
 
 export type ProgressDraft = {
