@@ -164,7 +164,8 @@ export async function advance(e: Execution): Promise<'passed' | 'failed'> {
     if (step === 'actual' || run.evidence.some((p) => p.stage === '自动写回')) run.round++
     run.cycle++
     run.baseline = result.combination
-    run.diagnosis = result.detail
+    delete run.diagnosis
+    run.failureChecks = result.failureChecks
     run.failures = result.affected
     run.candidates = {}
     delete run.pendingCheck

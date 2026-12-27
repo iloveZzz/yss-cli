@@ -8,12 +8,12 @@ import { Textarea } from '@/components/ui/textarea'
 import SingleSelect from '@/components/SingleSelect.vue'
 import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
-import { isPrivatePlan, reviewConflict, type BoardAction } from '@/services/acceptance-board'
+import { attemptFinished, isPrivatePlan, reviewConflict, type BoardAction } from '@/services/acceptance-board'
 import { choices, person } from '../schemas/board'
 import { useIntake, type IntakeProps } from '../hooks/useIntake'
 
 const props = defineProps<IntakeProps>()
-const emit = defineEmits<{ configureChannel: []; keep: []; self: [ids: string[]]; create: [action: BoardAction, key: string]; open: [id: string]; cancel: []; adjust: [] }>()
+const emit = defineEmits<{ verify:[ids:string[]]; configureChannel: []; keep: []; self: [ids: string[]]; create: [action: BoardAction, key: string]; open: [id: string]; cancel: []; adjust: [] }>()
 const {
   personal,
   brief,
@@ -103,7 +103,7 @@ const candidate = computed(() => {
   return eligibleBots.value.find((m) => m.id === id)
 })
 const scopeSearch = ref('')
-const scopeRows = computed(() => review.value ? acs.value : rows.value)
+const scopeRows = computed(() => review.value && !verify.value ? acs.value : rows.value)
 const visibleRows = computed(() => {
   const query = scopeSearch.value.trim().toLowerCase()
   return query
@@ -117,6 +117,17 @@ function toggleMatching() {
   const remove = allMatching.value
   include(initial.filter((id) => matchingIds.value.has(id) ? !remove : selected.has(id)))
   touched.value = true
+}
+// Local acceptance goes through the same versioned ledger as the requirements page.
+// Never silently downgrade a request to a single ordinary read-only chat turn.
+const linked = computed(() => props.mode === '交办任务' && !personal && !props.parent && !props.team && (!!initial.length || !!ids.value.length))
+const verify = computed(() => linked.value && fields.value.responsibility === '联调验证')
+const verificationIssue = computed(() => conflict.value || (ids.value.some(id=>props.outside?.includes(id)) ? '请先移除筛选外的条件' : '') ||
+  (!props.automatic || !source?.version || source.specId !== props.reader?.specId || source.version !== props.reader.version
+    ? '请在本机当前版本发起联调验证。' : ''))
+function autoVerify() {
+  if (props.busy || !linked.value || !ids.value.length || verificationIssue.value) return
+  emit('verify', [...ids.value])
 }
 const launch = computed(() => !completionMode.value && !!candidate.value && draft.value.useDefault &&
   !!candidate.value.deliveryTag && !personal && !brief.value)
@@ -144,7 +155,7 @@ const preview = computed(() =>
   ].join('\n'),
 )
 const overlap = computed(() => [...props.board.tasks,...(props.board.related ?? [])].filter(t =>
-  !t.hidden && !t.unsynced && isPrivatePlan(t) === personal && t.id !== props.parent?.id && (!props.parent || t.parent === props.parent.id) &&
+  !t.hidden && !t.unsynced && !t.deliveryHistory && isPrivatePlan(t) === personal && t.id !== props.parent?.id && (!props.parent || t.parent === props.parent.id) &&
   (personal ? t.owner === props.board.actor : true) &&
   ((t.scope && t.scope.version === source?.version && t.scope.spec === source?.specId &&
     ids.value.some(id => t.scope?.clauses.includes(id))) || (!personal && t.projects.some(p => fields.value.projects.includes(p)) && t.title.trim() === draft.value.title.trim()))
@@ -152,7 +163,16 @@ const overlap = computed(() => [...props.board.tasks,...(props.board.related ?? 
 const duplicates = computed(() => overlap.value.filter(t => t.stage !== '已结束' &&
   (t.title.trim() === draft.value.title.trim() || (ids.value.length > 0 && t.scope?.primary === primary.value &&
     ids.value.every(id => t.scope?.clauses.includes(id))))))
-const duplicate = computed(() => duplicates.value[0])
+const occupied = computed(() => {
+  if (props.team || personal || props.parent || verify.value) return
+  return overlap.value.find(t => t.scope?.spec === source?.specId && t.scope?.version === source?.version &&
+    t.scope?.path === (source?.sourcePath ?? source?.title) && t.scope?.clauses.some(id => ids.value.includes(id)) &&
+    (t.stage !== '已结束' || t.attempts.some(a => !attemptFinished(a.status))) &&
+    (t.delivery?.some(d => d.status === 'running' && ids.value.includes(d.clause)) ||
+      !(fields.value.responsibility === '实现' && t.responsibility === '独立审查' ||
+        fields.value.responsibility === '独立审查' && t.responsibility === '实现')))
+})
+const duplicate = computed(() => occupied.value || duplicates.value[0])
 const duplicatePending = computed(() => !personal && review.value && !!duplicate.value && !independent.value)
 const related = computed(() => {
   const strong = new Set(duplicates.value)
@@ -187,12 +207,14 @@ function focusField(field: string) {
   input?.scrollIntoView({ block: 'center' })
 }
 const formIssue = computed(() => {
+  if (verify.value) return verificationIssue.value
+  if (occupied.value) return '已有任务 #' + occupied.value.number + ' 承接部分或全部条款，请续办原任务或缩小范围。'
   if (issue.value) return issue.value
   if (completionMode.value && (!candidate.value || !draft.value.useDefault || candidate.value.id !== channelInfo.value?.coordinator))
     return '隔离研发需选择频道协调人作为执行助手'
   return canAccept.value && fields.value.needsAcceptance ? scopeIssue(draft.value.signoffs, ids.value) : ''
 })
-const hint = computed(() => formIssue.value || (duplicatePending.value ? '请查看已有工作，或确认独立登记' : ''))
+const hint = computed(() => formIssue.value || (!verify.value && duplicatePending.value ? '请查看已有工作，或确认独立登记' : ''))
 const button = computed(() =>
   review.value
     ? personal
@@ -257,6 +279,7 @@ async function copy() {
 }
 function submit() {
   if (hint.value || props.busy || brief.value) return
+  if (verify.value) return autoVerify()
   if (requiresReview.value && !review.value) {
     review.value = true
     return
@@ -308,11 +331,17 @@ function submit() {
     <div v-if="brief" class="intake-purpose" role="group" aria-label="草稿用途">
       <button v-for="item in purposes" :key="item" :aria-pressed="purpose === item" @click="purpose = item">{{ item }}</button>
     </div>
-    <div v-else-if="!personal" class="acb-line intake-steps">
+    <div v-else-if="!personal && !verify" class="acb-line intake-steps">
       <span :class="{ accent: !review }">{{ transferred ? '草稿转交办' : '填写任务' }}</span>
       <ChevronRight /><span :class="{ accent: review }">确认安排</span>
     </div>
-    <div v-if="!personal && !brief && !parent && !checking && !candidate && !completionMode" class="acb-box">
+    <div v-if="linked && (verify || (direct && fields.responsibility==='交付' && automatic))" class="acb-line">
+      <b v-if="verify">仅验收</b>
+      <small>只核验所选条件，不改代码</small>
+      <Button v-if="!verify" :disabled="busy || !!verificationIssue" @click="autoVerify">直接验收 {{ids.length}} 条</Button>
+      <Button v-else variant="ghost" @click="fields.responsibility='交付'">返回普通交办</Button>
+    </div>
+    <div v-else-if="!personal && !brief && !parent && !checking && !candidate && !completionMode" class="acb-box">
       <b>{{ eligibleBots.length ? '请选择执行助手' : !channelInfo && channels.length ? '请选择交办频道' : channelInfo ? '当前工程和职责没有匹配的助手' : '暂无可用频道' }}</b>
       <div class="acb-line">
         <Button v-if="eligibleBots.length" :disabled="busy" @click="modify('bot')">选择助手</Button>
@@ -346,19 +375,19 @@ function submit() {
           <span v-if="initial.length && initial.length !== ids.length">原选 {{ initial.length }} 条</span>
           <ChevronRight :class="{ turned: expanded }" />
         </button>
-        <button v-if="review" class="accent" @click="modify('scope')">修改范围</button>
+        <button v-if="review && !verify" class="accent" @click="modify('scope')">修改范围</button>
         <button v-if="!review && initial.length && initial.length !== ids.length" class="accent" @click="include([...initial])">
           <RotateCcw /> 恢复原选
         </button>
       </div>
       <small v-if="expanded || review">{{ source.title }} · {{ source.version?.slice(0, 12) }}</small>
       <template v-if="expanded">
-        <small v-if="initial.length && !review && !parent">仅调整本次范围，不改列表勾选</small>
+        <small v-if="initial.length && !review && !verify && !parent">仅调整本次范围，不改列表勾选</small>
         <div v-if="scopeRows.length > 7 || scopeSearch" class="acb-line scope-search">
           <Input v-model="scopeSearch" type="search" placeholder="搜索条款、需求编号或标题" aria-label="搜索本次验收条件" />
           <template v-if="scopeSearch.trim()">
             <small role="status">匹配 {{ visibleRows.length }} 条</small>
-            <button v-if="initial.length && !review && visibleRows.length" class="accent" @click="toggleMatching">
+            <button v-if="initial.length && (!review || verify) && visibleRows.length" class="accent" @click="toggleMatching">
               {{ allMatching ? '取消勾选匹配项' : '勾选匹配项' }}
             </button>
             <button class="accent" @click="scopeSearch = ''">清空搜索</button>
@@ -367,7 +396,7 @@ function submit() {
         <div class="intake-rows">
           <label v-for="c in visibleRows" :key="c.id" class="acb-line">
             <Checkbox
-              v-if="initial.length && !review"
+              v-if="initial.length && (!review || verify)"
               :aria-label="'本次包含 ' + c.id"
               :model-value="ids.includes(c.id)"
               @update:model-value="toggle(c.id)"
@@ -382,7 +411,7 @@ function submit() {
       <div v-if="common.length === 1 || (personal && parent) || (review && (primaryLabel || !ids.length))" v-show="expanded || review || !!parent" class="intake-main">
         <Check v-if="common.length === 1" class="accent" /><span v-else>主需求</span>{{ primaryLabel || '工程维护' }}
       </div>
-      <label v-else-if="!brief && (ids.length || !initial.length)" v-show="expanded || !!ids.length || !!bound || !!conflict"
+      <label v-else-if="!brief && !verify && (ids.length || !initial.length)" v-show="expanded || !!ids.length || !!bound || !!conflict"
         >主需求
         <SingleSelect
           :model-value="primary"
@@ -396,7 +425,7 @@ function submit() {
         }}</small>
       </label>
     </div>
-    <template v-if="!review">
+    <template v-if="!verify && !review">
       <button v-if="brief" class="accent self-start" :aria-expanded="editBrief" @click="editBrief = !editBrief">{{ editBrief ? '收起编辑' : '修改说明和预期成果' }}</button>
       <label v-if="!brief || editBrief || !draft.title.trim() || conflict" data-edit="goal" @focusin="brief && (editBrief = true)">
         <span class="acb-line">{{ personal ? (parent ? '子任务名称' : '计划名称') : brief ? '给 Bot 的说明' : '交付目标' }}<span class="grow"/><small v-if="!personal">{{ draft.title.length }} / 1200</small></span>
@@ -435,7 +464,7 @@ function submit() {
         />
       </label>
       <p v-if="error" id="intake-error" class="intake-error">{{ error }}</p>
-      <template v-if="!brief">
+      <template v-if="!brief && !verify">
         <div v-if="!personal && !parent && ((team && channels.length === 1 && channelInfo) || (!team && !channels.length && !fields.channel))" data-edit="channel" tabindex="-1">交办频道　{{ channelInfo?.name || '仅在本机登记' }}</div>
         <label data-edit="channel" v-else-if="!personal && !parent"
           >交办频道
@@ -505,7 +534,7 @@ function submit() {
         <SignoffScope v-if="canAccept && fields.needsAcceptance" v-model="draft.signoffs" :clauses="ids" />
       </template>
     </template>
-    <template v-else>
+    <template v-else-if="!verify">
       <div v-if="completionMode" class="acb-box">
         <b>本次不授权写入</b>
         <small>登记后再确认执行者、文件范围和验证器。</small>
@@ -541,18 +570,19 @@ function submit() {
         </template>
       </dl>
     </template>
-    <div v-if="overlap.length && !brief" data-edit="matches" tabindex="-1" class="intake-matches" :class="{ summarized: !showAll }">
+    <div v-if="overlap.length && !brief && !verify" data-edit="matches" tabindex="-1" class="intake-matches" :class="{ summarized: !showAll }">
       <div class="acb-line">已有相关{{ personal ? '个人计划' : '任务' }} · {{ overlap.length }}<span class="grow"/><button v-if="overlap.length > 2" class="accent" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? '收起' : '查看全部' }}</button></div>
-      <small v-if="!personal && duplicate" role="status">#{{ duplicate.number }} {{ duplicate.title.trim() === draft.title.trim() ? '同名' : '已覆盖全部范围' }}{{ duplicates.length > 1 ? '，另有 ' + (duplicates.length - 1) + ' 项可能重复' : '' }}，可直接续办。</small>
+      <small v-if="occupied" role="status">#{{ occupied.number }} 已承接所选条款，请续办原任务。</small>
+      <small v-else-if="!personal && duplicate" role="status">#{{ duplicate.number }} {{ duplicate.title.trim() === draft.title.trim() ? '同名' : '已覆盖全部范围' }}{{ duplicates.length > 1 ? '，另有 ' + (duplicates.length - 1) + ' 项可能重复' : '' }}，可直接续办。</small>
       <small v-else-if="!personal && review">独立登记不继承成果和签收。</small>
       <Button v-for="t in related" :key="t.id" :data-return-id="'related:' + t.id" variant="outline" @click="emit('open', t.id)">
         <span :title="t.title">{{t.originLink?.title}} #{{ t.number }} {{ t.title }}</span><span class="grow"/><small>{{ t.stage }}</small><ChevronRight/>
       </Button>
-      <label v-if="review && !personal && duplicate" class="acb-line"><Checkbox v-model="independent"/>独立登记，不沿用已有成果和签收</label>
+      <label v-if="review && !personal && duplicate && !occupied" class="acb-line"><Checkbox v-model="independent"/>独立登记，不沿用已有成果和签收</label>
     </div>
   </div>
   <footer class="intake-footer">
-    <small role="status" :class="{ 'intake-error': hint && touched }">{{
+    <small v-if="!verify || hint" :role="hint ? 'alert' : 'status'" :class="{ 'intake-error': hint && (touched || verify) }">{{
       hint ||
       (brief && copied) ||
       (brief
@@ -562,14 +592,15 @@ function submit() {
           : visibility + (launch ? ' · 只读执行一次，发送目标、成果要求与规格范围' : completionMode ? ' · 仅登记，需另行授权隔离研发' : ' · 仅登记，不启动 Bot'))
     }}</small>
     <div class="acb-line">
-      <Button variant="ghost" :disabled="busy" @click="back">{{
-        review ? direct ? '修改安排' : '返回修改' : transferred ? '返回草稿' : brief ? '暂存关闭' : '取消'
+      <Button variant="ghost" :disabled="busy" @click="verify ? emit('cancel') : back()">{{
+        verify ? '取消' : review ? direct ? '修改安排' : '返回修改' : transferred ? '返回草稿' : brief ? '暂存关闭' : '取消'
       }}</Button>
       <span class="grow" />
       <template v-if="brief">
         <Button variant="outline" :disabled="!!issue" @click="transfer">转为交办</Button>
         <Button :disabled="!!issue" @click="copy"><Copy />复制草稿</Button>
       </template>
+      <Button v-else-if="verify" :disabled="busy || !!hint" @click="submit">验收 {{ids.length}} 条</Button>
       <Button v-else-if="duplicatePending && !formIssue" variant="outline" :disabled="busy" @click="focusField('matches')">核对重复项</Button>
       <Button v-else :disabled="busy || !!hint" @click="submit">{{ button }}<ArrowRight v-if="!review && !personal" /></Button>
     </div>

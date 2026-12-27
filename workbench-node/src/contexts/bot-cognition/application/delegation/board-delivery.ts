@@ -7,7 +7,7 @@ import { isDelegationNonTerminal } from '../../domain/delegation-state-machine.j
 import { currentAccess, savedAccess } from '../task-access.js'
 import type { DelegationLedger, DelegationSharedState } from './delegation-types.js'
 import type { DelegationWorktrees } from './delegation-worktrees.js'
-import { deliveryBinding, digest, WorktreeRecords } from './worktree-records.js'
+import { deliveryBinding, digest, type IntegrationSnapshot, WorktreeRecords } from './worktree-records.js'
 
 type Scope = BoardGrant & { key: string; project: string }
 export type PreviousWrite = { job: string; id: string; digest: string }
@@ -124,7 +124,11 @@ export class BoardDelivery {
   // A new parent round may continue its own written tree. Never import dirty
   // checkout files, another delivery's changes or an unconfirmed partial write.
   resume(task: Task, scope: Scope, previous: PreviousWrite) {
-    const { task: prior, tree } = this.source(scope, previous.job, previous.digest, true)
+    task.worktreeId = this.verifiedBase(task, scope, previous).tree.id
+  }
+
+  private verifiedBase(task: Task, scope: Scope, previous: PreviousWrite) {
+    const { task: prior, tree, snapshot } = this.source(scope, previous.job, previous.digest, true)
     const receipt = this.receipt(scope, tree.id, previous.id, previous.digest)
     // A later candidate can fail independent review without a write. Keep that
     // attempt in isolation only if its origin and grant match the original one.
@@ -136,6 +140,10 @@ export class BoardDelivery {
       !this.ledger.verifyChannelTask(owner)?.approvedCandidate ||
       tree.pending ||
       tree.last !== previous.id ||
+      !snapshot.contributors[tree.id] ||
+      receipt.candidates.length !== 1 ||
+      receipt.candidates[0].id !== tree.id ||
+      receipt.candidates[0].revision !== snapshot.contributors[tree.id] ||
       prior.worktreeResult !== 'written' ||
       task.parentChannelId !== prior.parentChannelId ||
       task.parentConversationId !== prior.parentConversationId ||
@@ -157,7 +165,7 @@ export class BoardDelivery {
     )
     if (receipt.changes.some((f) => !git.sameImage(git.diskImage(root, f.path), f.after)))
       return git.refuse('上轮写回后目标文件已有其他改动，已保留现场。')
-    task.worktreeId = tree.id
+    return { tree, snapshot, receipt }
   }
 
   private receipt(scope: Scope, treeId: string, id: string, fingerprint: string) {
@@ -195,6 +203,29 @@ export class BoardDelivery {
     return this.source(request, request.job, request.digest)
   }
 
+  private async verifyPlan(task: Task, request: DeliveryRequest) {
+    const plan = await this.trees.preview([task.id], false, request.signal)
+    if (plan.digest !== request.digest || !plan.changes.length) return git.refuse('候选内容已变化或没有新增成果。')
+  }
+
+  // A completed sibling repair may already own this tree when another project
+  // resumes development. Pin both tasks and read only the LAST written snapshot.
+  // This path never reconciles a pending write or authorizes the predecessor.
+  async previousFiles(request: DeliveryRequest, previous: PreviousWrite) {
+    const { task, tree, snapshot } = await this.current(request)
+    if (previous.job === request.job || tree.pending || tree.last !== previous.id ||
+        snapshot.previous[tree.id] !== previous.id || task.worktreeResult !== 'candidate')
+      return git.refuse('本轮候选无法核对上轮写回。')
+    await this.verifyPlan(task, request)
+    const live = await this.current(request)
+    const original = this.verifiedBase(live.task, request, previous)
+    if (live.task.id !== task.id || live.tree.id !== original.tree.id || live.tree.id !== tree.id ||
+        live.snapshot.previous[tree.id] !== previous.id || live.task.worktreeResult !== 'candidate')
+      return git.refuse('返修候选与原回执的归属已变化。')
+    const { id, digest, at, head, evidenceId } = original.receipt
+    return { receipt: { id, digest, at, head, evidence: evidenceId }, files: this.files(original.snapshot) }
+  }
+
   async candidateFiles(request: DeliveryRequest) {
     const { task, tree } = await this.current(request)
     const original = tree.pending ?? tree.last
@@ -202,10 +233,13 @@ export class BoardDelivery {
       await this.checkWritten({ ...request, id: original })
     } else {
       if (tree.pending) return git.refuse('原写回尚待核实。')
-      const plan = await this.trees.preview([task.id], false, request.signal)
-      if (plan.digest !== request.digest || !plan.changes.length) return git.refuse('候选内容已变化或没有新增成果。')
+      await this.verifyPlan(task, request)
     }
     const { snapshot } = await this.current(request)
+    return this.files(snapshot)
+  }
+
+  private files(snapshot: IntegrationSnapshot) {
     return snapshot.files.map(({ path, after }) => {
       const content = after ? Buffer.from(this.state.store.readArtifactBlob(after.sha256)) : null
       if (after && (!content || sha256(content) !== after.sha256)) return git.refuse('候选文件摘要不一致。')

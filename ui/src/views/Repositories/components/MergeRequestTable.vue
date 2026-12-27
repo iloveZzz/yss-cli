@@ -114,7 +114,7 @@ const emit = defineEmits<{ open: [row: MergeRequestRow, event: MouseEvent] }>()
 .date-cell { font-variant-numeric: tabular-nums; }
 .mobile-label { display: none; }
 @container merge-request-table (width < 770px) {
-  .requests-table, .requests-table :deep(tbody) { display: block; }
+  .requests-table, .requests-table :deep(tbody) { display: block; min-width: 0; width: 100%; }
   .requests-table-head {
     position: absolute;
     width: 1px;
@@ -126,7 +126,7 @@ const emit = defineEmits<{ open: [row: MergeRequestRow, event: MouseEvent] }>()
   }
   .request-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(100px, auto) minmax(100px, auto);
+    grid-template-columns: minmax(0, 1fr) minmax(100px, .75fr) minmax(100px, auto);
     grid-template-areas: 'title source status' 'author updated created';
     align-items: center;
     column-gap: 8px;

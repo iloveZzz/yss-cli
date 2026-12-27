@@ -1,11 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { sha256, WorkbenchError } from '../../../protocol.js'
+import { WorkbenchError } from '../../../protocol.js'
 import { unobserved, type SpecReader } from '../../../protocol/spec-reader.js'
-import { delegationTree as git, type VerificationInputs } from '../../../contexts/execution-sandbox/index.js'
+import { delegationTree as git, verificationSources as sources } from '../../../contexts/execution-sandbox/index.js'
 import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
-import { hash, type Candidate, type Execution, type Session, type State } from './board-progress-model.js'
+import type { Execution, Session, State } from './board-progress-model.js'
 import { now } from './acceptance-board-source.js'
+import { checkoutKey, inputs, sourcePath } from './board-progress-inputs.js'
+export { inputs, previewChanges, requestFor } from './board-progress-inputs.js'
 import { progressFile, referencesVerifier } from './board-progress-config.js'
 
 /** The isolation probe failed *before* the verifier was started. A timeout,
@@ -34,84 +36,11 @@ export async function waitForVerification(ctx: Session['ctx'], signal: AbortSign
   return false
 }
 
-type Lane = Session['binding']['targets'][number]
-export function requestFor(e: Execution, lane: Lane, candidate: Candidate) {
-  const { project, member, files, config, verifier } = lane
-  const { job, digest, key } = candidate
-  return {
-    job,
-    digest,
-    key,
-    project,
-    member,
-    files,
-    config,
-    verifier,
-    signal: e.signal,
-    current: async () => {
-      await e.check()
-      return e.run.candidates[project]?.job === job
-    },
-  }
-}
-
-// Only the nominated paths are made visible to the joint verifier. It receives
-// immutable, digest-bound text copies and a manifest, never the original roots.
-export async function inputs(session: Session, candidate?: Execution): Promise<VerificationInputs> {
-  const { ctx, config, binding, version } = session
-  const files: VerificationInputs['files'] = []
-  const candidates: NonNullable<VerificationInputs['manifest']>['candidates'] = []
-  let bytes = 0
-  const projects = new Set([config.jointProject, ...binding.targets.map((l) => l.project)])
-  for (const project of projects) {
-    const checkout = await ctx.botsAdmin.checkout(project)
-    if (checkout.identity !== binding.checkouts[project]) conflict('受测工程的检出、分支或暂存区已变化，请重新核对。')
-    const lane = binding.targets.find((t) => t.project === project)
-    if (!lane) {
-      // verifyHome materializes this exact immutable HEAD in an isolated tree.
-      // No files from the user's working directory become verification inputs.
-      if (!binding.targets.length) {
-        if (candidate) conflict('本次只允许验收现有版本，不允许生成或验证修改候选。')
-        candidates.push({ projectId: project, baseline: checkout.head, snapshot: hash([checkout.identity]), changes: [] })
-      }
-      continue
-    }
-    const pending = candidate?.run.candidates[project]
-    const overlay =
-      candidate && pending && !pending.written
-        ? await ctx.botDelegation.boardRuns.candidateFiles(requestFor(candidate, lane, pending))
-        : []
-    const changes = lane.files.map((path) => {
-      const change = overlay.find((c) => c.path === path)
-      const row = change
-        ? change.content === null
-          ? null
-          : { text: new TextDecoder('utf8', { fatal: true }).decode(change.content), executable: change.executable }
-        : git.diskImage(checkout.path, path)
-      if (row) {
-        bytes += Buffer.byteLength(row.text)
-        if (bytes > 12 * 1024 * 1024 || !scanStructuredSecrets('联合核验', row.text).clean)
-          conflict('受测文件超过组合大小限制或包含敏感内容，已阻止传递。')
-        files.push({ projectId: project, path, text: row.text, digest: sha256(row.text) })
-      }
-      return { path, deleted: !row, executable: !!row?.executable }
-    })
-    const snapshot = hash([
-      checkout.identity,
-      changes,
-      files.filter((f) => f.projectId === project).map((f) => f.digest),
-    ])
-    candidates.push({ projectId: project, baseline: checkout.head, snapshot, changes })
-  }
-  const manifest = { specDigest: version, candidates }
-  return { manifest, files, digest: hash([manifest, binding.checkouts[config.jointProject], binding.joint]) }
-}
-
 const checkLabel = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ')
 
 // Only an explicit list in the AC definition declares machine-matchable
 // scenarios. A title, prose, previous evidence or adjacent FR is not a list.
-function requiredChecks(view: SpecReader, clause: string) {
+export function requiredChecks(view: SpecReader, clause: string) {
   const ac = view.acs.find((c) => c.id === clause)
   if (!ac) conflict('验收条件原文不可用，请核对来源和版本。')
   const required = new Set<string>()
@@ -230,6 +159,10 @@ export function trusted(
     checks: rows.map((m) => m.check),
     detail: detail.slice(0, 4000),
     affected: [...affected],
+    failureChecks: Object.fromEntries([...affected].map(project => [
+      project, failed.filter(m => m.failureFile?.projectId === project)
+        .map(m => m.check.slice(0, 160) + ' · ' + m.failureFile!.path).slice(0, 20),
+    ])),
     locations: failed.map((m) => m.failureFile),
     at: c.finishedAt,
     receipt,
@@ -242,27 +175,36 @@ export function trusted(
 // Suggestions never participate in the execution grant.
 async function repairSuggestions(e: Execution, result: ReturnType<typeof trusted>) {
   if (e.binding.targets.length || !result.locations.length) return
-  const project = e.config.jointProject
-  const paths = new Set<string>()
+  const projects = new Set([e.config.jointProject, ...(e.config.inputs ?? []).map(i => i.project)])
+  const groups = new Map<string, Set<string>>()
   for (const location of result.locations) {
-    if (location?.projectId !== project || !progressFile.safeParse(location.path).success) return
-    paths.add(location.path)
-    if (paths.size > 20) return
+    if (!location || !projects.has(location.projectId) || !e.allowed.has(location.projectId) ||
+        (location.projectId !== e.config.jointProject && !sourcePath(location.path)) ||
+        !progressFile.safeParse(location.path).success || !sources.safePath(location.path)) return
+    const files = groups.get(location.projectId) ?? new Set<string>()
+    files.add(location.path)
+    if (files.size > 20) return
+    groups.set(location.projectId, files)
   }
+  const suggestions: { project: string; files: string[] }[] = []
   try {
-    const checkout = await e.ctx.botsAdmin.checkout(project)
-    if (checkout.identity !== e.binding.checkouts[project]) return
-    e.ctx.specGovernance.assertProjectPreparation(checkout.path, project)
-    const files = [...paths]
-    const scripts = e.ctx.verifiers.listProjectVerifiers(project).items.flatMap((item) => item.command)
-    if (referencesVerifier(scripts, files)) return
-    const original = git.committedFiles(checkout.path, checkout.head, files)
-    for (const path of files) {
-      const current = git.diskImage(checkout.path, path)
-      if (!current || !git.sameImage(current, original.get(path) ?? null) ||
-        !scanStructuredSecrets('待核对文件', path + '\n' + current.text).clean) return
+    for (const [project, paths] of groups) {
+      await e.access(project, 'read')
+      const checkout = await e.ctx.botsAdmin.checkout(project)
+      if (checkoutKey(e, checkout) !== e.binding.checkouts[project]) return
+      e.ctx.specGovernance.assertProjectPreparation(checkout.path, project)
+      const files = [...paths]
+      const scripts = e.ctx.verifiers.listProjectVerifiers(project).items.flatMap((item) => item.command)
+      if (referencesVerifier(scripts, files)) return
+      git.assertUnstagedMany(checkout.path, files)
+      const original = git.committedFiles(checkout.path, checkout.head, files)
+      for (const path of files) {
+        const current = git.diskImage(checkout.path, path)
+        if (!current || !git.sameImage(current, original.get(path) ?? null) || !sources.safeText(current.text)) return
+      }
+      suggestions.push({ project, files })
     }
-    return [{ project, files }]
+    return suggestions
   } catch {
     return
   }
@@ -306,7 +248,7 @@ export async function verify(e: Execution) {
     const checkout = await ctx.botsAdmin.checkout(pid)
     const recheck = async () => {
       await e.check()
-      if (checkout.identity !== binding.checkouts[pid]) conflict('验收环境已变化。')
+      if (checkoutKey(e, checkout) !== binding.checkouts[pid]) conflict('验收环境已变化。')
       return checkout.path
     }
     await recheck()
@@ -319,13 +261,14 @@ export async function verify(e: Execution) {
         conversationId: review.conversation,
         projectId: pid,
         homeId: run.id,
-        checkout: checkout.identity,
+        checkout: checkoutKey(e, checkout),
         verifierId: config.jointVerifier,
         configDigest: binding.joint,
       },
       recheck,
       {
         upstream,
+        readOnlyHead: !binding.targets.length,
         signal: e.signal,
         notStarted: () => {
           delete run.pendingCheck
@@ -369,14 +312,21 @@ export async function verify(e: Execution) {
   if (!run.evidence.some((item) => item.receipt === receipt)) {
     const repairs = await repairSuggestions(e, result)
     await e.check()
-    const commit = !binding.targets.length && upstream.manifest?.candidates[0]?.baseline
+    const heads = upstream.manifest?.candidates.map(c => c.baseline.slice(0, 12)) ?? []
+    const count = config.inputs?.reduce((n, i) => n + (i.files?.length ?? 0), 0) ?? 0
+    const description = heads.length > 1 ? '隔离实测 ' + heads.length + ' 个工程的提交 ' + heads.join('、') :
+      '隔离实测已提交版本 ' + heads[0]
     run.evidence.push({
       stage,
       result: result.passed ? 'passed' : 'failed',
       at: result.at,
       receipt,
       combination: result.combination,
-      detail: commit ? '隔离实测已提交版本 ' + commit.slice(0, 12) + '，不含本机未提交文件。\n' + result.detail : result.detail,
+      detail: binding.targets.length ? result.detail :
+        description + (count ? '，另含明确选入的 ' + count + ' 个文件版本。' : '，不含本机未提交文件。') + '\n' + result.detail,
+      versions: upstream.manifest?.candidates.map(c => ({
+        project: c.projectId, head: c.baseline, snapshot: c.snapshot,
+      })),
       repairs,
     })
   }

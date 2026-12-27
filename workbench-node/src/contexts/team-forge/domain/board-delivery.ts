@@ -1,13 +1,12 @@
 import {
-  attemptFinished,
-  isPrivatePlan,
   reviewConflict,
   type BoardDelivery,
   type BoardState,
   type Work,
 } from '../../../protocol/acceptance-board.js'
 import { applyBoard } from './acceptance-board.js'
-import { pending, permitted, type BoardContext } from './board-context.js'
+import { canReadDelivery, type BoardContext } from './board-context.js'
+import { holdsScope, obstacle, overlaps, owned } from './board-ownership.js'
 import { bind, subset } from './board-scope.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
@@ -40,36 +39,6 @@ function blocked(reason: string, task?: string, run?: string): DeliveryInspectio
   return { action: 'blocked', task, reason, run }
 }
 
-function owned(ctx: BoardContext, task: Work) {
-  return (
-    !ctx.shared &&
-    !task.shared &&
-    !task.originLink &&
-    !task.remoteOrigin &&
-    !task.unsynced &&
-    !task.hidden &&
-    !isPrivatePlan(task) &&
-    task.owner === ctx.actor &&
-    task.creator === ctx.actor &&
-    permitted(ctx, task, 'view') &&
-    permitted(ctx, task, 'manage')
-  )
-}
-
-function obstacle(ctx: BoardContext, state: BoardState, task: Work) {
-  if (task.blocked || task.needsAcceptance || task.signoffs || task.completion || task.responsibility === '独立审查')
-    return '原任务另有验收或交付约定，请先核对。'
-  if (task.dispatchRequest || task.dispatchTarget || task.question || task.decisions.some((d) => pending(d, ctx.now)))
-    return '原任务仍有待核实的派发、确认或答复。'
-  if (task.attempts.some((a) => !attemptFinished(a.status) || a.cleared)) return '原作业未结束或退出情况无法核实。'
-  if (task.parent || state.tasks.some((t) => t.parent === task.id && t.stage !== '已结束'))
-    return '原任务有上下级分工，请先核对交付范围。'
-  if (task.manualActor && task.manualActor !== ctx.actor) return '原人工执行者已变化。'
-  const scope = task.scope
-  if (!scope || ctx.reader(scope.spec)?.version !== scope.version || bind(ctx, scope, '')?.basis !== scope.basis)
-    return '原任务条款或版本已变化。'
-}
-
 // Resolve one AC at a time. A linked FR is a way to find it, never a second execution identity.
 function inspect(ctx: BoardContext, state: BoardState, target: DeliveryTarget, start?: Start): DeliveryInspection {
   const { spec, version, clause } = target
@@ -80,21 +49,15 @@ function inspect(ctx: BoardContext, state: BoardState, target: DeliveryTarget, s
   const primary = target.primary || view.acs.find((c) => c.id === clause)?.frRefs?.[0] || ''
   const scope = bind(ctx, { spec, version, clauses: [clause], primary }, '')
   if (!scope) return blocked('无法核对条款归属。')
-  const matches = state.tasks.filter(
-    (t) =>
-      !isPrivatePlan(t) &&
-      t.scope?.spec === spec &&
-      t.scope.version === version &&
-      t.scope.path === scope.path &&
-      t.scope.clauses.includes(clause)
-  )
-  const open = matches.filter((t) => t.stage !== '已结束')
+  const matches = state.tasks.filter(t => overlaps(t, scope))
+  const open = matches.filter(t => holdsScope(ctx, state, t))
   if (open.length > 1) return blocked('同一条款有多个未结束任务，请先核对分工。')
   const row = (t: Work) => t.delivery?.find((d) => d.version === version && d.clause === clause)
   const passed = (t: Work) => row(t)?.status === 'passed' && !!row(t)?.evidence.length
   const current = open[0] ?? matches.findLast((t) => owned(ctx, t) && t.result === '成功' && passed(t))
   if (!current) return { action: 'create' }
   if (!owned(ctx, current)) return blocked('已有任务不在本次接续权限内。')
+  if (current.stage === '已结束' && open.length) return blocked('原任务已结束，仍需核实作业退出。', current.id)
   const prior = row(current)
   if (prior?.projects?.some((p) => !ctx.can(ctx.actor, p, 'view')))
     return blocked('原分项涉及的工程已不可访问。')
@@ -133,17 +96,20 @@ export function inspectDelivery(ctx: BoardContext, state: BoardState, target: De
 
 // The owning store serializes this transition together with the corresponding run record.
 // History is append-only. The compact per-clause projection only shows the latest run.
-function record(task: Work, entry: BoardDelivery, label: string) {
+function record(ctx: BoardContext, task: Work, entry: BoardDelivery, label: string) {
   task.delivery = [...(task.delivery ?? []).filter((d) => d.clause !== entry.clause), entry]
   task.revision++
   task.log.push({ at: entry.at, by: entry.bot, label: entry.clause + ' · ' + label, delivery: entry })
-  // A pre-existing task has no automatic completion agreement. Only this AC's
-  // assignment and evidence change, even if every AC is eventually verified.
-  if (entry.partial) return
-  const total = task.scope!.clauses.length
-  const passed = task.delivery.filter((d) => d.status === 'passed').length
-  const running = task.delivery.some((d) => d.status === 'running')
-  const issue = task.delivery.find((d) => d.status !== 'running' && d.status !== 'passed')
+  // Only the built-in self-review has exactly the ACs as its deliverable.
+  // Preserve bespoke handoffs and keep the original assignee on self-reviews.
+  if (entry.partial && (task.responsibility !== '本人处理' || task.executor !== 'human')) return
+  const scope = task.scope!
+  const rows = task.delivery.filter(d => d.version === scope.version && scope.clauses.includes(d.clause))
+  const total = scope.clauses.length
+  const passed = scope.clauses.filter(id => rows.some(d => d.clause === id && d.status === 'passed' &&
+    d.evidence.length && canReadDelivery(ctx, d))).length
+  const running = rows.some(d => d.status === 'running')
+  const issue = rows.find(d => d.status !== 'running' && d.status !== 'passed')
   const count = passed + '/' + total + ' 条已通过'
   if (passed === total) {
     task.stage = '已结束'
@@ -156,7 +122,10 @@ function record(task: Work, entry: BoardDelivery, label: string) {
     delete task.result
     delete task.delivered
     task.stage = running || !issue ? '进行中' : '等待中'
-    task.next = (running ? 'Bot 推进中' : issue?.reason || (issue ? '等待恢复推进' : '其余条款待推进')) + ' · ' + count
+    // A delegated checkout can later become inaccessible. Keep the original
+    // task's public summary independent of private per-project failure details.
+    const detail = issue?.partial ? undefined : issue?.reason
+    task.next = (running ? 'Bot 推进中' : detail || (issue ? '等待恢复推进' : '其余条款待推进')) + ' · ' + count
   }
 }
 
@@ -245,7 +214,7 @@ export function startDelivery(ctx: BoardContext, state: BoardState, input: Start
     delete task.manualActor
   }
   record(
-    task,
+    ctx, task,
     { run, bot, channel, clause, version, status: 'running', at: ctx.now, evidence: [],
       ...(partial ? { partial: true, projects } : {}) },
     manual ? 'Bot 接续本人复验' : plan.action === 'create' ? 'Bot 开始推进' : 'Bot 继续推进'
@@ -281,10 +250,13 @@ export function finishDelivery(ctx: BoardContext, state: BoardState, input: Fini
     conflict('原推进已暂停或结束，请核对最新结果。')
   if (status === 'passed') {
     if (!evidence.length) conflict('缺少本条款的复验证据。')
-    const reason = obstacle(ctx, state, task)
-    if (reason) conflict(reason)
+    const target = { spec: task.scope.spec, version: last.version, clause }
+    const plan = inspect(ctx, state, target, {
+      ...target, run, bot: last.bot, channel: last.channel, projects: last.projects ?? task.projects,
+    })
+    if (!plan.existing || plan.task !== task.id || plan.run !== run) conflict(plan.reason || '原条款归属已变化。')
   }
   const labels = { passed: 'Bot 复验通过', blocked: '推进受阻', failed: '复验未通过', paused: '推进已暂停' }
-  record(task, { ...last, status, at: ctx.now, evidence, reason }, labels[status] + (reason ? ' · ' + reason : ''))
+  record(ctx, task, { ...last, status, at: ctx.now, evidence, reason }, labels[status] + (reason ? ' · ' + reason : ''))
   return task
 }

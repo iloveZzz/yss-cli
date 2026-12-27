@@ -41,10 +41,11 @@
   column-gap:8px;
   border-bottom:1px solid var(--acb-line);
 }
-.acb-menu { display:none; }
+.acb-navigation .acb-menu { cursor:pointer; display:grid; place-items:center; flex:0 0 44px; height:44px; border-radius:6px; }
+.acb-menu:hover { background:var(--acb-tint); }
+.acb-menu svg { width:18px; }
 @container task-navigation (width < 560px) {
-  .acb-navigation .acb-menu { display:grid; place-items:center; flex:0 0 38px; height:44px; }
-  .acb-menu svg { width:18px; }
+  .acb-navigation .acb-heading { order:1; }
   .acb-navigation .acb-heading:not(:has([data-slot=select-trigger])),
   .acb-navigation .acb-heading [data-slot=button] { display:none; }
   .acb-navigation .acb-heading { width:100%; }
@@ -53,7 +54,6 @@
 .acb-heading [data-slot=button] { font-size:13px; padding-inline:9px; }
 .acb-heading small { max-width:15em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 @media (width < 920px) {
-  .acb-navigation .acb-heading > button[aria-label="频道设置"] span { display:none; }
   .acb-navigation .acb-heading > button[aria-label] { min-width:40px; }
 }
 @media (width < 680px) {
@@ -570,6 +570,15 @@
   overflow: hidden;
   overscroll-behavior: contain;
 }
+.acb-sheet.compact-settings[data-slot='sheet-content'] {
+  inset: 12px 12px auto auto;
+  width: min(470px,calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  height: auto;
+  border:1px solid var(--acb-line);
+  border-radius:12px;
+}
+.acb-sheet.compact-settings .acb-scroll { flex:0 1 auto; }
 .acb-sheet [data-slot='sheet-header'],
 .acb-sheet footer {
   padding: 14px 20px;
@@ -621,7 +630,8 @@
 .acb-box {
   gap: 6px;
 }
-.acb-scroll label:not(.acb-line) {
+/* Only columns in a horizontal row should share remaining space. */
+.acb-scroll :where(.acb-line) > label:not(.acb-line) {
   flex: 1;
 }
 .acb-scroll [data-slot='select-trigger'],
@@ -771,14 +781,9 @@
 }
 .acb-sheet [data-request] { scroll-margin-block: 12px; }
 
-/* Only columns in a horizontal row should share remaining space. */
 .acb-sheet .intake {
   gap: 16px;
   outline: none;
-}
-.acb-scroll.intake > label:not(.acb-line),
-.acb-scroll.intake .intake-scope > label {
-  flex: none;
 }
 .intake .acb-line > label:not(.acb-line) {
   flex: 1 1 130px;

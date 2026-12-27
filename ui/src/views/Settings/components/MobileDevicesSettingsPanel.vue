@@ -547,7 +547,7 @@ onBeforeUnmount(() => {
             当前尚未配对任何移动设备。点击上方「生成 120 秒一次性邀请」完成绑定。
           </div>
 
-          <Table v-else class="spec-table">
+          <Table v-else class="spec-table" scrollable scroll-label="已配对移动设备列表">
             <TableCaption class="sr-only">已配对移动设备列表</TableCaption>
             <TableHeader>
               <TableRow>
@@ -615,7 +615,7 @@ onBeforeUnmount(() => {
           <Collapsible v-if="auditItems.length > 0" class="audit-collapsible">
             <CollapsibleTrigger>移动端安全操作审计（最近 {{ auditItems.length }} 条）</CollapsibleTrigger>
             <CollapsibleContent>
-              <Table class="spec-table">
+              <Table class="spec-table" scrollable scroll-label="移动端安全操作审计">
                 <TableHeader>
                   <TableRow>
                     <TableHead>时间</TableHead>
@@ -745,7 +745,7 @@ onBeforeUnmount(() => {
 }
 .config-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 12px;
   margin-bottom: 12px;
 }

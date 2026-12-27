@@ -397,8 +397,8 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
                 自动化 · {{ permissionBadgeLabel(status.permissions.automation) }}
               </Badge>
             </div>
-            <div v-for="row in permissionRows" :key="row.key" class="flex items-center justify-between gap-3 px-4 py-3">
-              <div class="flex items-center gap-3 min-w-0">
+            <div v-for="row in permissionRows" :key="row.key" class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+              <div class="flex min-w-0 flex-auto items-center gap-3">
                 <div class="flex size-8 shrink-0 items-center justify-center rounded-lg"
                   :class="row.granted ? 'bg-(--workbench-success-bg) text-(--ap-good)' : 'bg-primary/10 text-primary'">
                   <component :is="row.icon" class="size-4" />
@@ -408,7 +408,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
                   <p class="text-xs text-muted-foreground m-0 mt-0.5">{{ row.description }}</p>
                 </div>
               </div>
-              <div class="flex items-center gap-2 shrink-0 text-xs" aria-live="polite">
+              <div class="ms-auto flex flex-wrap items-center gap-2 text-xs" aria-live="polite">
                 <span v-if="row.granted" class="inline-flex items-center gap-1 text-(--ap-good)">
                   <CheckCircle2 class="size-3.5" />已授权
                 </span>
@@ -542,7 +542,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
         <div class="space-y-2 my-4">
           <h3 class="text-sm font-semibold m-0">当前桌面租约占用</h3>
           <p v-if="!status.activeLeases.length" class="muted text-xs">当前空闲，无活跃的原生桌面控制、Chrome 附着、全局录制或持久化浏览器 Profile 占用。</p>
-          <Table v-else>
+          <Table v-else scrollable scroll-label="当前桌面租约占用">
             <TableHeader>
               <TableRow>
                 <TableHead>租约类型</TableHead>
@@ -579,7 +579,7 @@ function permissionBadgeLabel(val: 'granted' | 'denied' | 'unknown' | undefined)
         <div class="space-y-2 my-4">
           <h3 class="text-sm font-semibold m-0">作用域隔离浏览器 Profile（isolated_named）</h3>
           <p v-if="!status.isolatedProfiles.length" class="muted text-xs">尚无已创建的持久化隔离浏览器 Profile（测试/前端/规格助手推荐默认使用 isolated_named）。</p>
-          <Table v-else>
+          <Table v-else scrollable scroll-label="作用域隔离浏览器 Profile">
             <TableHeader>
               <TableRow>
                 <TableHead>Profile 标识</TableHead>

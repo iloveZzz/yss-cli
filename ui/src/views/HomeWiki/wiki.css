@@ -128,8 +128,8 @@
 }
 .wiki-library-path-tooltip { max-inline-size: min(40rem, calc(100vw - 2rem)); overflow-wrap: anywhere; }
 .wiki-library { display: block; padding: 14px; }
-.wiki-library-form { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
-.wiki-field { display: grid; gap: 5px; min-width: min(240px, 100%); }
+.wiki-library-form { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)) max-content; align-items: end; gap: 10px; }
+.wiki-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .wiki-field [data-slot="select-trigger"] { width: 100%; }
 .wiki-container {
   container: wiki / inline-size;
@@ -390,6 +390,10 @@
   .wiki-grid[data-pane="references"] > [data-wiki-pane="references"] { display: block; }
   .wiki-grid > .wiki-panel { flex: 1 !important; }
 }
+@media (width < 720px), (pointer: coarse) {
+  .wiki-field :is([data-slot="select-trigger"], [data-slot="input"]) { min-height: 44px; font-size: 16px; }
+  .wiki-library-form > [data-slot="button"] { min-height: 44px; }
+}
 @media (max-width: 720px), (pointer: coarse) {
   .wiki-pane-navigation button, .wiki-search input, .wiki-search-results button,
   .wiki-tree :is(.wiki-tree-page, .wiki-tree-folder), .wiki-directory .wiki-home,
@@ -411,6 +415,10 @@
   .wiki-document-meta { gap: 3px 8px; }
   .wiki-document-meta :is(time, .wiki-source-path) { white-space: normal; overflow-wrap: anywhere; }
   .wiki-reader-controls { max-inline-size: 100%; overflow-x: auto; }
+}
+@container wiki-page (width < 480px) {
+  .wiki-library-form { grid-template-columns: minmax(0, 1fr); }
+  .wiki-library-form > button { justify-self: start; }
 }
 @container wiki (width < 320px) {
   .wiki-document-header { padding: 5px 7px; }

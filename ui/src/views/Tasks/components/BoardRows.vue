@@ -14,7 +14,7 @@ import {
   ChevronRight,
   ChevronDown,
   Layers,
-  ShieldCheck, ClipboardList,
+  ListFilter,
   UserRoundPlus,
   CheckCircle2, CircleStop, CircleX, TriangleAlert,
   CircleDot,
@@ -24,20 +24,27 @@ import {
   Inbox,
   SlidersHorizontal,
 } from '@lucide/vue'
+import { editionActions, editionState, supplements } from '../schemas/acceptance'
+import AcceptanceResults from './AcceptanceResults.vue'
+import EditionContext from './EditionContext.vue'
+import ProgressAction from './ProgressAction.vue'
 import RequirementWorkspace from './RequirementWorkspace.vue'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { TabsContent } from '@/components/ui/tabs'
 import SingleSelect from '@/components/SingleSelect.vue'
+import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { isPrivatePlan, workStatus, type BoardSnapshot, type Work } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
 import InboxRow from './InboxRow.vue'
 import type { ProgressView } from '@yss/protocol/board-progress'
-import { currentReceipt, takeover, fullScope, isActive, latestRuns, needsDecision, outcomeRows, phaseNames, runGroups, selectedScope, type ProgressIntent } from '../schemas/delivery'
+import { canAdvance, currentReceipt, takeover, isActive, latestRuns, needsDecision, outcomeRows, phaseNames, runGroups, type ProgressIntent } from '../schemas/delivery'
 import ProgressList from './ProgressList.vue'
 import { choices, person, executor, progress, stages, hierarchy, inbox, processed, agenda, nextGroups, match, type Todo } from '../schemas/board'
 const props = defineProps<{
   delivery?: ProgressView
+  loadingProgress?: boolean
   local: boolean
   savedView?: {identity:string;restore:string}; board: BoardSnapshot; reader?: Reader; view: string; project: string; busy: boolean }>()
 const emit = defineEmits<{ projectChange:[project:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
@@ -47,26 +54,30 @@ const tab = computed(() => (props.view === 'scope' ? 'scope' : props.view === 'i
 const initial = (mode: string) => ({ mode, q: '', status: '', filter: '', more: false })
 const runs = computed(() => [...latestRuns(props.delivery?.runs ?? []).values()])
 const scheduled = computed(() => runs.value.filter(r => isActive(r) && r.phase !== 'queued'))
-const paused = computed(() => runs.value.filter(r => r.phase === 'paused').length)
-const stopped = computed(() => runs.value.filter(r => r.phase === 'stopped').length)
-const waiting = computed(() => runs.value.filter(r => r.phase === 'waiting').length)
-const queued = computed(() => runs.value.filter(r => r.phase === 'queued').length)
 const canWrite = computed(() => props.board.members.some(m => m.id === props.board.actor && m.roles.includes('manage')))
 const canStart = computed(() => props.local && canWrite.value && !!props.delivery)
 const preparation = computed(() => props.delivery?.preparation)
-const preparationCount = computed(() => Number(!!(canStart.value && preparation.value?.clauses.length)))
-function showPreparation() {
-  if (preparation.value) emit('progress',{ action:'prepare',scope:selectedScope(preparation.value.clauses) })
-}
 const readerMissing = computed(() => !!spec.value && !props.reader)
 const progressMissing = computed(() => readerMissing.value || (!!props.reader?.version && props.local && !props.delivery))
 const router = useRouter()
 const route = useRoute()
 const workspace = ref<InstanceType<typeof RequirementWorkspace>>()
+const browsing = ref(false)
+const resultGroup = ref('')
+async function showRequirements(id?:string) {
+  browsing.value=true
+  await nextTick()
+  if (id) workspace.value?.locate(id)
+  else workspace.value?.openList()
+}
+function showOverview() {
+  browsing.value=false
+  void nextTick(()=>root.value?.querySelector<HTMLElement>('.groups [aria-pressed=true]')?.focus())
+}
 async function switchTab(view: 'team' | 'scope', id?:string) {
   await router.push({ query: { ...route.query, view, work: undefined, request: undefined } })
   await nextTick()
-  if (id) workspace.value?.locate(id)
+  if (id) await showRequirements(id)
   else root.value?.closest('.task-page')?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()
 }
 const exceptions = computed(() => canStart.value ? runs.value.filter(needsDecision) : [])
@@ -77,11 +88,11 @@ const otherExceptions = computed(() => {
   if (!props.local || !canWrite.value) return []
   const seen = new Set(runs.value.map(r => r.id))
   return props.board.tasks.flatMap(task => {
-    if (task.hidden || task.unsynced || !task.scope || isPrivatePlan(task)) return []
+    if (task.hidden || task.unsynced || task.deliveryHistory || !task.scope || isPrivatePlan(task)) return []
     if (task.scope.spec === props.reader?.specId) return []
     const title = specTitle(task.scope.spec)
     return (task.delivery ?? []).flatMap(item => {
-      if (!currentReceipt(task,item.version,props.reader) || seen.has(item.run) || !['blocked','failed'].includes(item.status)) return []
+      if (!currentReceipt(task,item.version,props.reader) || seen.has(item.run) || !('needsDecision' in item && item.needsDecision) || !['blocked','failed'].includes(item.status)) return []
       seen.add(item.run)
       return [{task,item,title}]
     })
@@ -98,6 +109,11 @@ const decisions = computed(() => section.inbox === '待我决定')
 const inboxIcons = [Clock, ListChecks, Inbox, CircleStop]
 const done = computed(() => section.inbox === '已处理')
 const plans = computed(() => tab.value === 'inbox' && section.inbox === '个人计划')
+async function selectDecisions() {
+  section.inbox='待我决定'
+  Object.assign(filters.inbox,initial('列表'))
+  await router.push({query:{...route.query,view:'inbox',work:undefined,request:undefined}})
+}
 function selectSection(name: string) {
   if (section[tab.value] === name) return
   section[tab.value] = name
@@ -123,7 +139,6 @@ const root = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()
 const scroller = () => root.value?.closest<HTMLElement>('.workbench-scroll')
 const expanded = ref<string[]>([])
-const deferred = ref<string[]>([])
 const showWork = ref(!!route.query.work || !!route.query.request)
 watch(() => props.project, (id) => {
   if (tab.value==='team' && id) showWork.value = true
@@ -136,8 +151,9 @@ const group = ref('按交付任务')
 const fold = reactive(new Set<string>())
 watch(() => [props.reader?.specId,props.reader?.version] as const, (next,prev) => {
   if (next[0] === prev[0] && next[1] === prev[1]) return
-  deferred.value = []
   expanded.value = []
+  browsing.value=false
+  resultGroup.value=''
   Object.assign(filters.scope,initial('列表'))
 })
 function accessKey() {
@@ -153,8 +169,8 @@ function rememberView() {
   return {
         identity: accessKey(),
         restore: JSON.stringify({
-          top: scroller()?.scrollTop ?? 0, expanded:expanded.value, deferred:deferred.value,
-          tab: tab.value,
+          top: scroller()?.scrollTop ?? 0, expanded:expanded.value,
+          tab: tab.value, browsing:browsing.value, resultGroup:resultGroup.value,
           filters, section,
           selected: selected.value,
           spec: spec.value,
@@ -187,8 +203,9 @@ if (restore) {
       selected.value = restore.selected.filter((id: string) => reader.acs.some((c) => c.id === id))
       void nextTick(() => {
         Object.assign(filters.scope, restore.filters.scope)
+        browsing.value=!!restore.browsing
+        resultGroup.value=restore.resultGroup ?? ''
         expanded.value = restore.expanded ?? []
-        deferred.value = restore.deferred ?? []
         if (tab.value === restore.tab) void nextTick(() => scroller()?.scrollTo(0, restore.top))
       })
     },
@@ -232,39 +249,46 @@ const manual = computed(() => {
     const assigned = rows.filter(row => row.work.some(w => w.id === task.id) &&
       !(row.run?.task === task.id || task.delivery?.some(d => d.clause === row.c.id)))
     if (!assigned.length) return []
-    return [{ task, assigned, ids: assigned.filter(r => !r.run && !preparation.value?.clauses.includes(r.c.id)).map(r => r.c.id) }]
+    return [{ task, assigned, ids: assigned.filter(r => canAdvance(r.run)).map(r => r.c.id) }]
   })
 })
 const teamTasksForVersion = computed(() => props.board.tasks.filter(task =>
-  !task.hidden && !task.unsynced && task.scope && task.scope.spec === props.reader?.specId &&
+  !task.hidden && !task.unsynced && !task.deliveryHistory && task.scope && task.scope.spec === props.reader?.specId &&
   task.scope.version === props.reader.version && !isPrivatePlan(task) && task.stage !== '已结束' &&
   (task.executor === 'human' || task.responsibility === '本人处理')))
 function takeOver(ids:string[]) {
   emit('progress',takeover(ids,selected.value))
 }
-const fresh = computed(() => validRows.value.some(r => !r.run && !preparation.value?.clauses.includes(r.c.id)))
+const edition = computed(() => props.delivery ? editionActions(validRows.value, props.delivery) : undefined)
+const hasOverview = computed(() => !!(props.local && props.delivery && props.reader && validRows.value.length &&
+  (edition.value?.runs.length || supplements(props.reader,validRows.value).length)))
+const overview = computed(() => hasOverview.value && !browsing.value && !selected.value.length)
+const includesHidden = computed(() => {
+  const current = edition.value
+  if (!current?.primary || !workspace.value || !(filters.scope.q.trim() || filters.scope.status)) return false
+  const action = current.primary.intent
+  const outside = new Set(workspace.value.outsideAllIds())
+  if (action.action === 'auto') return action.scope.clauses?.some(id => outside.has(id)) ?? false
+  if (action.action !== 'pause' && action.action !== 'resume') return false
+  const targets = new Set(action.runs)
+  return current.runs.some(run => targets.has(run.id) && outside.has(run.clause))
+})
+const decisionCount = computed(()=>runGroups(exceptions.value).length)
+const statusMessage = computed(()=>editionState(edition.value?.runs ?? [],validRows.value.length))
+const observedCount = computed(()=>edition.value?.runs.filter(r=>r.evidence.some(e=>e.trial?.total)).length ?? 0)
 const todos = computed(() => inbox(props.board))
+const inboxNumber = computed(() => {
+  const term = filters.inbox.q.trim()
+  return /^#?\d+$/.test(term) ? Number(term.replace('#', '')) : undefined
+})
 function matchesInbox(item: Todo) {
   const { q, filter } = filters.inbox
+  if (filter && filter !== item.kind) return false
+  if (inboxNumber.value !== undefined) return item.task.number === inboxNumber.value
   const query = q.trim()
-  return (!filter || filter === item.kind) &&
-    (!query || match(item.task, query, props.board) || item.label.includes(query) || item.kind.includes(query))
+  return !query || match(item.task, query, props.board) || item.label.includes(query) || item.kind.includes(query)
 }
 const otherPreparations = computed(() => canStart.value ? props.delivery?.otherPreparations ?? [] : [])
-const matchingOtherPreparations = computed(() => {
-  const { q, filter } = filters.inbox
-  if (filter && filter !== '准备验收') return []
-  const query = q.trim().toLowerCase()
-  return otherPreparations.value.filter(item => ['准备验收 确认工程与验收方式',specTitle(item.spec),item.version.slice(0,12)]
-    .join(' ').toLowerCase().includes(query))
-})
-const matchingPreparation = computed(() => {
-  if (!preparationCount.value || !preparation.value) return false
-  const { q, filter } = filters.inbox
-  if (filter && filter !== '准备验收') return false
-  const text = ['准备验收 确认工程与验收方式', props.reader?.title, ...preparation.value.clauses.flatMap(id => [id, props.reader?.acs.find(c=>c.id===id)?.title])]
-  return text.join(' ').toLowerCase().includes(q.trim().toLowerCase())
-})
 const matchingTodos = computed(() => todos.value.filter(matchesInbox))
 const matchingExceptions = computed(() => {
   const { q, filter } = filters.inbox
@@ -274,27 +298,28 @@ const matchingExceptions = computed(() => {
   return exceptions.value.filter(r => {
     const title = props.reader?.acs.find(c => c.id === r.clause)?.title
     const task = props.board.tasks.find(t => t.id === r.task)
+    if (inboxNumber.value !== undefined) return task?.number === inboxNumber.value
     return [r.clause,title,r.reason,phaseNames[r.phase],task?.number,task?.title].join(' ').toLowerCase().includes(query)
   })
 })
 const matchingOthers = computed(() => {
   const { q, filter } = filters.inbox
   if (filter && filter !== '推进异常') return []
+  if (inboxNumber.value !== undefined) return otherExceptions.value.filter(({ task }) => task.number === inboxNumber.value)
   const query = q.trim().toLowerCase()
   return otherExceptions.value.filter(({ task,item,title }) =>
     [title,task.title,task.number,item.clause,item.reason,item.status==='blocked'?'受阻':'未通过']
       .join(' ').toLowerCase().includes(query))
 })
-const exceptionCount = computed(() => Number(matchingPreparation.value) + matchingOtherPreparations.value.length + runGroups(matchingExceptions.value).length + matchingOthers.value.length)
+const exceptionCount = computed(() => runGroups(matchingExceptions.value).length + matchingOthers.value.length)
 const agendaItems = computed(() => agenda(props.board, todos.value))
-const isDecision = (i:Todo) => !i.done && i.kind !== '个人提醒' && i.kind !== '人工处理'
+const isDecision = (i:Todo) => !i.done && (!!i.request || i.kind === '核实交接' || i.kind === '范围核实')
 const grouped = computed(() => agendaItems.value.map((items,i) => ({
   title: nextGroups[i], items: items.filter(matchesInbox),
 })))
 const inboxOptions = computed(() => {
   const items = decisions.value ? todos.value.filter(isDecision) : done.value ? todos.value.filter(item=>item.done) : agendaItems.value.flat()
   const kinds = new Set<string>(items.map(item => item.kind))
-  if (decisions.value && (preparationCount.value || otherPreparations.value.length)) kinds.add('准备验收')
   if (decisions.value && (exceptions.value.length || otherExceptions.value.length)) kinds.add('推进异常')
   const options = [{ value: '', label: '全部类型' }, ...choices([...kinds])]
   const active = filters.inbox.filter
@@ -336,7 +361,7 @@ async function showOngoing(title: string) {
 }
 const historyRows = computed(() => processed(matchingTodos.value))
 const pendingRows = computed(() => matchingTodos.value.filter(isDecision))
-const decisionTotal = computed(() => preparationCount.value + otherPreparations.value.length + todos.value.filter(isDecision).length +
+const decisionTotal = computed(() => todos.value.filter(isDecision).length +
   runGroups(exceptions.value).length + otherExceptions.value.length)
 const filteredTodos = computed(() => byAction.value ? grouped.value.flatMap(g => g.items) :
   done.value ? historyRows.value : pendingRows.value)
@@ -372,7 +397,7 @@ const totals = computed(() => ({
   inbox: progressMissing.value ? undefined : decisionTotal.value,
 }))
 defineExpose({totals,rememberView, outsideIds: () => workspace.value?.outsideIds() ?? [],
-  locate: (id:string) => workspace.value?.locate(id), showClause: (id:string) => switchTab('scope',id)})
+  locate: (id:string) => showRequirements(id), showClause: (id:string) => switchTab('scope',id)})
 const kanban = computed(() => f.value.mode === '看板')
 const planGroups = computed(() => {
   // A finished parent and its still-active descendants belong in the same tree.
@@ -451,48 +476,54 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
             :title="spec ? specTitle(spec) : '选择规格'" :options="specOptions" content-class="task-spec-options" />
           <h2 v-else>{{ reader?.title || board.specs[0].title }}</h2>
         </div>
-        <small v-if="reader?.version" :title="reader.version">{{ local ? '本版' : '版本' }} · {{ reader.version.slice(0,12) }}</small>
       </div>
-      <div v-if="reader?.version" class="acb-line summaryline" aria-live="polite">
-        <template v-if="local && delivery">
-          <template v-if="validRows.length">
-            <b><CheckCircle2 /> {{ allPassed }} / {{ validRows.length }} 通过</b>
-            <progress :max="validRows.length" :value="allPassed" aria-hidden="true" />
-          </template>
-          <span v-else>本版暂无有效验收条件</span>
-          <button v-if="scheduled.length && tab==='scope'" class="accent" @click="showWork=false; switchTab('team')"><Bot /> 推进中 {{ scheduled.length }} 条</button>
-          <span v-else-if="scheduled.length"><Bot /> 推进中 {{ scheduled.length }} 条</span>
-          <span v-if="queued">排队 {{ queued }} 条</span>
-          <span v-if="waiting">等待环境 {{ waiting }} 条</span>
-          <span v-if="paused">已暂停 {{ paused }} 条</span>
-          <span v-if="stopped">已停止 {{ stopped }} 条</span>
-          <button v-if="preparationCount" class="amber" title="查看准备清单" :disabled="busy" @click="showPreparation"><ClipboardList /> 待准备 {{ preparation?.clauses.length }} 条<ChevronRight /></button>
-        </template>
-        <span v-else>{{ validRows.length }} 条有效验收条件{{ local ? ' · 执行进度待核实' : ' · 当前为团队或历史版本' }}</span>
-        <span v-if="validRows.length!==acs.length">另有 {{ acs.length - validRows.length }} 条已移出或待核实</span>
-      </div>
+      <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="reader.frs.length" :view="local ? delivery : undefined" />
     </div>
-    <div v-if="tab==='scope' && canStart && validRows.length && !selected.length" class="acb-line edition-tools">
-      <Button variant="ghost" aria-label="工程与权限" title="工程与权限" :disabled="busy" @click="emit('progress',{action:'configure',scope:fullScope})"><ShieldCheck /><span>工程与权限</span></Button>
-      <Button v-if="fresh" variant="outline" :disabled="busy" @click="emit('progress',{action:'inspect',scope:fullScope,outside:workspace?.outsideAllIds()})" aria-label="推进本版未完成项">推进本版未完成项<ChevronRight /></Button>
+    <ProgressAction v-if="(tab==='scope'||editionView) && canStart && edition?.primary && validRows.length &&
+      ((!selected.length && !workspace?.selecting) || edition.primary.icon==='pause')"
+      :action="edition.primary" :busy="busy" :filtered="tab==='scope' && !overview && includesHidden" @progress="emit('progress',$event)" />
+    <div v-if="reader?.version" class="acb-line summaryline" role="status">
+      <LoadingIndicator v-if="loadingProgress" active label="正在核对本版进度…" />
+      <template v-else-if="local && delivery && validRows.length">
+        <b>{{statusMessage}}</b>
+        <button v-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 项需要决定<ChevronRight /></button>
+        <span v-else-if="observedCount && edition?.runs.some(r=>isActive(r))">{{observedCount}} 条已有实测记录</span>
+        <span v-else-if="edition?.runs.length && !edition.runs.some(r=>isActive(r))">没有需要你决定的事项</span>
+        <span v-if="validRows.length!==acs.length">另有 {{acs.length-validRows.length}} 条移出或待核实</span>
+        <strong><CheckCircle2 /> {{allPassed}} / {{validRows.length}} 通过</strong>
+      </template>
+      <span v-else-if="!validRows.length">本版暂无有效验收条件</span>
+      <span v-else>{{validRows.length}} 条有效验收条件{{local ? ' · 执行进度待核实' : ' · 团队或历史版本'}}</span>
     </div>
   </header>
-  <template v-if="tab==='scope'">
-    <RequirementWorkspace v-if="reader" ref="workspace" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy"
+  <template v-if="tab==='scope' && !loadingProgress">
+    <AcceptanceResults v-if="reader && overview" v-model="resultGroup" :reader="reader" :entries="validRows"
+      @progress="emit('progress',$event)" @show-requirements="showRequirements" />
+    <template v-else-if="reader">
+    <button v-if="hasOverview && !selected.length" class="back-overview" @click="showOverview"><ListFilter />按原因查看</button>
+    <RequirementWorkspace ref="workspace" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy"
       :can-write="canWrite" :local="local" v-model:query="filters.scope.q" v-model:status="filters.scope.status"
-      v-model:current="filters.scope.filter" v-model:selected="selected" v-model:expanded="expanded" v-model:deferred="deferred"
+      v-model:current="filters.scope.filter" v-model:selected="selected" v-model:expanded="expanded"
       @open="emit('open',$event)" @progress="emit('progress',$event)" @clause="emit('clause',$event)"
       @records="showWork=false; switchTab('team')" @compose="emit('compose',$event)" @single="(mode,id)=>emit('single',mode,id)" />
+    </template>
     <div v-else class="acb-empty">
       <ListChecks /><b>{{ spec ? '正在核实规格与版本' : board.specs.length ? '请选择一份规格' : '尚无可读规格' }}</b>
       <Button variant="outline" @click="switchTab('team')">已有工作与交办</Button>
     </div>
   </template>
-  <template v-else>
+  <template v-else-if="tab!=='scope'">
   <template v-if="editionView && reader && delivery">
-    <ProgressList v-if="runs.length" :results="results" :view="delivery" :reader="reader" :board="board" :runs="runs" :busy="busy" :can-write="canWrite"
+    <Collapsible v-if="preparation?.clauses.length || otherPreparations.length" class="prior">
+      <CollapsibleTrigger>历史准备清单 · 只读<ChevronDown /></CollapsibleTrigger>
+      <CollapsibleContent>
+        <p v-if="preparation?.clauses.length">{{specTitle(spec)}} · {{preparation.clauses.join('、')}}</p>
+        <p v-for="item in otherPreparations" :key="item.spec">{{specTitle(item.spec)}} · {{item.count}} 条</p>
+      </CollapsibleContent>
+    </Collapsible>
+    <ProgressList v-if="runs.length"  :results="results" :view="delivery" :reader="reader" :board="board" :runs="runs" :busy="busy" :can-write="canWrite"
       @progress="emit('progress', $event)" @open="emit('open', $event)" @locate="switchTab('scope',$event)" />
-    <div v-else-if="!preparationCount" class="edition-empty">
+    <div v-else class="edition-empty">
       <Bot /><b>本版暂无 Bot 记录</b>
       <Button variant="outline" @click="switchTab('scope')">选择需求<ChevronRight /></Button>
     </div>
@@ -503,8 +534,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
           <button :data-work="task.id" @click="emit('open', task.id)"><b>#{{ task.number }}　{{ task.title }}</b></button>
           <small>{{ person(task.owner) }} · {{ assigned.map(row=>row.c.id).join('、') }}</small>
         </div>
-        <Button v-if="canWrite && ids.length && task.owner===board.actor" variant="outline" :disabled="busy" @click="takeOver(ids)">让 Bot 接手</Button>
-        <Button v-else-if="canWrite && assigned.some(r=>preparation?.clauses.includes(r.c.id))" variant="outline" :disabled="busy" @click="showPreparation">查看准备清单</Button>
+        <Button v-if="canWrite && ids.length && task.owner===board.actor" variant="outline" :disabled="busy" @click="takeOver(ids)">交给助手验收</Button>
         <Button v-else variant="ghost" @click="emit('open',task.id)">查看原任务</Button>
       </div>
     </section>
@@ -573,26 +603,6 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     </button>
     <small v-if="teamFiltered">匹配 {{ visibleTasks.length }} 项</small>
   </div>
-  <section v-if="tab==='inbox' && decisions && matchingPreparation && preparation" class="board-request">
-    <div class="acb-line">
-      <div class="grow">
-        <small>{{reader?.title}} · {{reader?.version?.slice(0,12)}}</small>
-        <h3><ClipboardList /> 确认工程与验收方式</h3>
-        <details>
-          <summary>{{ preparation.clauses.length }} 条待准备 · 尚未派发</summary>
-          <p>{{ preparation.clauses.join('、') }}</p>
-        </details>
-      </div>
-      <Button :disabled="busy" @click="showPreparation">查看准备清单<ChevronRight /></Button>
-    </div>
-  </section>
-  <template v-if="tab==='inbox' && decisions">
-    <section v-for="item in matchingOtherPreparations" :key="item.spec" class="board-request">
-      <h3><ClipboardList /> {{ specTitle(item.spec) }}</h3>
-      <small>{{ item.version.slice(0,12) }} · {{ item.count }} 条待准备</small>
-      <Button :disabled="busy" variant="outline" @click="emit('progress',{action:'otherPreparation',spec:item.spec,version:item.version})">查看准备清单<ChevronRight /></Button>
-    </section>
-  </template>
   <small v-if="delivery && tab==='inbox' && decisions && matchingExceptions.length">{{reader?.title}} · {{reader?.version?.slice(0,12)}}</small>
   <ProgressList v-if="delivery && tab === 'inbox' && decisions && matchingExceptions.length" :results="results" :view="delivery" :reader="reader"
     :board="board" :runs="matchingExceptions" :busy="busy" :can-write="canWrite" decisions
@@ -753,13 +763,19 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   .board-sections:not(.inbox-sections) button { flex:1 0 auto; justify-content:center; min-height:40px; padding-inline:3px; }
 }
 .board-body { container-type:inline-size; display:flex; flex-direction:column; min-width:0; gap:12px; }
-.edition { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:8px 16px; padding:3px 0; overflow-wrap:anywhere; }
+.edition { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 14px; padding:3px 0; overflow-wrap:anywhere; }
 .edition-source { min-width:0; max-width:100%; }
 .edition-title { gap:3px 10px; }
-.edition-title small { white-space:nowrap; }
+.back-overview, .prior button { display:inline-flex; align-items:center; gap:6px; font-size:13px; min-height:30px; width:fit-content; cursor:pointer; color:var(--acb-accent); }
+.back-overview svg,.prior svg { width:15px; height:15px; }
+.prior { color:var(--acb-muted); font-size:12px; overflow-wrap:anywhere; }
+@media (width < 720px), (pointer:coarse) {
+  .back-overview, .prior button, .summaryline button { min-height:44px; }
+  .spec-heading :deep([data-slot=select-trigger]) { min-height:44px; }
+}
 .spec-heading { position:relative; min-width:0; max-width:100%; }
 .spec-heading > svg { position:absolute; inset-inline-start:7px; top:50%; transform:translateY(-50%); color:var(--acb-accent); width:17px; height:17px; pointer-events:none; z-index:1; }
-.spec-heading h2 { padding:5px 0 5px 32px; font-size:15px; line-height:22px; font-weight:600; }
+.spec-heading h2 { padding:5px 0 5px 32px; font-size:18px; line-height:22px; font-weight:600; }
 .spec-heading :deep(.single-select-trigger[data-slot=select-trigger]) {
   width:fit-content;
   max-width:100%;
@@ -770,7 +786,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   border-radius:7px;
   background:transparent;
   color:var(--acb-ink);
-  font-size:15px;
+  font-size:17px;
   font-weight:600;
   line-height:1.45;
   user-select:none;
@@ -783,53 +799,37 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 @media (forced-colors:active) {
   .spec-heading :deep(.single-select-trigger:focus-visible) { outline-color:Highlight; }
 }
-.edition small, .summaryline, .board-request small, .manual small { color:var(--acb-muted); font-size:12px; font-weight:400; }
-.summaryline { gap:5px 12px; margin-top:5px; padding-inline-start:7px; font-variant-numeric:tabular-nums; }
-.summaryline b { color:var(--acb-ink); font-size:13px; font-weight:600; }
-.summaryline progress { width:100px; height:5px; accent-color:var(--acb-accent); border-radius:5px; overflow:hidden; }
-.summaryline progress::-webkit-progress-bar { background:var(--acb-tint) }
-.summaryline progress::-webkit-progress-value { background:var(--acb-accent) }
-.summaryline .amber { color:light-dark(#915315,#f6b565) }
-.board-request, .manual, .edition-empty { padding:15px 18px; border:1px solid var(--acb-line); background:var(--acb-paper); border-radius:10px; overflow-wrap:anywhere; }
-.board-request { background:color-mix(in srgb, #dda144 8%, var(--acb-paper)); }
-.board-request h3 { margin:4px 0; font-weight:600; font-size:16px; }
-.board-request p { max-width:76ch; margin:4px 0 10px; }
+.edition small, .summaryline, .manual small { color:var(--acb-muted); font-size:12px; font-weight:400; }
+.summaryline { grid-column:1/-1; gap:6px 10px; padding-inline:7px; font-size:13px; font-variant-numeric:tabular-nums; }
+.summaryline b,.summaryline strong { color:var(--acb-ink); font-weight:600; }
+.summaryline strong { margin-left:auto; }
+.manual, .edition-empty { padding:15px 18px; border:1px solid var(--acb-line); background:var(--acb-paper); border-radius:10px; overflow-wrap:anywhere; }
 .edition-empty { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:10px; padding-block:14px; }
 .edition-empty svg { color:var(--acb-accent); width:24px; height:24px; }
 .edition-empty b { font-size:15px; }
-.board-request summary { color:var(--acb-muted); font-size:12px; cursor:pointer; }
-.board-request > small { display:block; margin-bottom:8px; }
-.board-request .grow { flex:1 1 auto; min-width:0; }
-.board-request h3 svg, .manual h3 svg { width:16px; height:16px; vertical-align:middle; display:inline-block; }
+.manual h3 svg { width:16px; height:16px; vertical-align:middle; display:inline-block; }
 .manual h3 svg { align-self:center; }
-.summaryline > * { white-space:nowrap; }
+.summaryline strong { white-space:nowrap; }
 .summaryline svg { width:14px; height:14px; }
-.summaryline b svg { color:var(--acb-accent); }
-@container (width < 540px) {
-  .edition { gap:4px; padding:0; }
+.summaryline strong svg { color:var(--acb-accent); }
+@container (width < 640px) {
+  .edition { grid-template-columns:minmax(0,1fr); gap:6px; padding:0; }
+  .edition .progress-action { grid-row:3; width:100%; }
   .edition-source { width:100%; }
-  .summaryline { gap:4px 9px; }
-  .summaryline progress { display:none; }
-  .edition-tools { width:100%; flex-wrap:nowrap; justify-content:space-between; gap:3px; }
-  .edition-tools button { font-size:12px; gap:4px; min-width:0; padding-inline:6px; }
+  .summaryline { gap:4px 9px; font-size:12px; padding:0; }
+  .summaryline span { order:3; flex-basis:100%; }
   .edition-empty { padding:10px; gap:6px; }
   .edition-empty b { font-size:14px; }
-  .board-request { padding:10px; }
-  .board-request h3 { font-size:14px; }
   .manual-row .grow { flex-basis:130px; }
   .manual-row > button { margin-left:auto; }
 }
 @container (width < 325px) {
-  .edition-tools button:first-child span, .summaryline svg { display:none; }
-  .edition-tools button:first-child { min-width:44px; }
-  .edition-tools button:nth-child(2) { flex:1; }
+  .summaryline svg { display:none; }
   .spec-heading :deep(.single-select-trigger[data-slot=select-trigger]) { font-size:14px; gap:5px; }
   .edition .summaryline { font-size:12px; gap:3px 8px; padding-inline-start:0; }
   .edition .summaryline b { font-size:12px; }
   .manual h3 { gap:6px; }
   .manual-row .grow { flex-basis:100%; }
-  .board-request .acb-line { gap:5px; }
-  .board-request :deep([data-slot=button]) { width:100%; }
 }
 .manual h3 { font-size:15px; font-weight:600; display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 12px; }
 .manual-row { border-top:1px solid var(--acb-line); padding:10px 0; }
@@ -841,8 +841,8 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 .manual-row button:hover { color:var(--acb-accent); }
 @media (width < 720px) {
   .edition h2 { font-size:16px; }
-  .edition :deep(button), .manual-row button, .board-request button { min-height:44px; }
+  .edition :deep(button), .manual-row button { min-height:44px; }
   .summaryline progress { display:none; }
-  .manual, .board-request { padding:12px; }
+  .manual { padding:12px; }
 }
 </style>

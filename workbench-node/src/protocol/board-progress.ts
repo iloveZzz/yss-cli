@@ -1,5 +1,28 @@
 // Local delivery projection. File contents, grants, raw logs and channel drafts stay on the original device.
+export type ProgressHome = {
+  id: string
+  revision: string
+  bound: string[]
+  rows: { entry: string; choices: { key: string; project?: string; name: string; branch?: string }[] }[]
+}
+export type ProgressChanges = {
+  project: string
+  head: string
+  files: {
+    path: string
+    digest: string
+    diff: string
+    reason: string
+    recommended: boolean
+    source: 'staged' | 'working'
+  }[]
+  notice?: string
+}
 export type ProgressConfig = {
+  /** Resolution is server-owned. These fields are never accepted as a client configuration. */
+  automatic?: boolean
+  verificationOnly?: boolean
+  inputs?: { project: string; head?: string; clauses?: string[]; files?: { path: string; digest: string }[] }[]
   targets: { project: string; channel: string; member: string; verifier: string; files: string[] }[]
   reviewer: string
   reviewChannel: string
@@ -7,6 +30,9 @@ export type ProgressConfig = {
   jointProject: string
 }
 export type ProgressOption = {
+  checkout?: string
+  reason?: string
+  suggested?: { channel: string; member: string; verifier: string; saved?: boolean }
   related?: boolean
   testable?: boolean
   unbound?: string[]
@@ -19,7 +45,8 @@ export type ProgressOption = {
     name: string
     coordinator: string
     ready?: boolean
-    members: { id: string; name: string; writable: boolean }[]
+    development?: boolean
+    members: { id: string; name: string; writable: boolean; tester?: boolean }[]
   }[]
 }
 export type ProgressScope = { kind: 'all' | 'requirement' | 'selected'; requirement?: string; clauses?: string[] }
@@ -38,6 +65,7 @@ export type ProgressPhase =
   | 'paused'
   | 'stopped'
 export type ProgressJob = {
+  channel?: string
   project: string
   bot: string
   job: string
@@ -45,16 +73,46 @@ export type ProgressJob = {
   stage: string
   status: string
 }
+export type ProgressTrial = {
+  key:string
+  project:string
+  runner:string
+  scope:'project'|'home'
+  environment:string
+  plan?:string
+  repeatedErrors?:{code:string; count:number}[]
+  total:number
+  partial:number
+  failed:number
+  skipped?:number
+  reused:boolean
+}
 export type ProgressEvidence = {
+  trial?:ProgressTrial
+  missing?:number[]
+  missingText?:string[]
+  check?:{index:number; expected:string; assertion:string; line:number; source:string; project:string; caseKey?:string}
   stage: string
   result: 'passed' | 'failed' | 'unverified'
   at: string
   detail: string
   combination: string
+  versions?: { project: string; head: string; snapshot: string }[]
   repairs?: { project: string; files: string[] }[]
   receipt?: string
 }
 export type ProgressRun = {
+  /** A server classification. Never use assistant prose to decide what to dispatch. */
+  blocker?: 'changed' | 'evidence' | 'receipt' | 'interrupted' | 'access'
+  /** Pausing stops dispatch immediately. The last worker may still be draining. */
+  exiting?: boolean
+  exitUnknown?: boolean
+  pauseToken?: string
+  /** Explicit, current-Home verification for a pre-upgrade, read-only assignment. */
+  currentTarget?: string
+  gap?: 'service'|'assertion'|'environment'
+  events?: { at:string; action:'start'|'resume'|'pause'|'stop'; batch:string }[]
+  needsDecision?: boolean
   batch?: string
   issued?: string
   token?: string
@@ -77,6 +135,7 @@ export type Preparation = {
   updated: string
 }
 export type Inspection = {
+  channel?: string
   clause: string
   action: 'create' | 'resume' | 'done' | 'blocked'
   task?: string
@@ -85,6 +144,9 @@ export type Inspection = {
   observations: number
 }
 export type ProgressView = {
+  members?: {project:string;entry:string;role:string;readOnly:boolean}[]
+  home?: ProgressHome
+  product?: { id: string; name: string; revision: string; saved: boolean }
   /** Freshness of the saved verification-only setup. Never grants permission. */
   verificationKey?: string
   otherPreparations?: { spec: string; version: string; count: number }[]
@@ -93,6 +155,7 @@ export type ProgressView = {
   recommended?: ProgressConfig
   authorizedClauses?: string[]
   accepted?: string[]
+  skipped?: string[]
   runs: ProgressRun[]
   options: ProgressOption[]
   config?: ProgressConfig
@@ -100,6 +163,9 @@ export type ProgressView = {
   notice?: string
 }
 export type ProgressRequest = {
+  associations?: { revision: string; choices: string[] }
+  saveProduct?: boolean
+  productRevision?: string
   verificationKey?: string
   identity: string
   spec: string
@@ -107,7 +173,9 @@ export type ProgressRequest = {
   revision?: string
   verificationOnly?: boolean
   tokens?: Record<string, string>
-  action: 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
+  currentTargets?: Record<string,string>
+  channel?: string
+  action: 'auto' | 'associate' | 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
   scope?: ProgressScope
   config?: ProgressConfig
   runs?: string[]

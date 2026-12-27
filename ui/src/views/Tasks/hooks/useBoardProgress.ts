@@ -1,12 +1,13 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useEventListener, useTimeoutFn } from '@vueuse/core'
 import type { ProgressRequest, ProgressView } from '@yss/protocol/board-progress'
-import { apiRequest, ApiError, errorMessage, expired } from '@/services/workbench'
-import { isActive } from '../schemas/delivery'
+import { readProgress, submitProgress } from '@/services/acceptance-board'
+import { ApiError, errorMessage, expired } from '@/services/workbench'
+import { exiting, isActive } from '../schemas/delivery'
 
 type Context = Pick<ProgressRequest, 'identity' | 'spec' | 'version'>
 type Operation = Omit<ProgressRequest, keyof Context>
-const path = '/api/acceptance-board/progress'
 const activeDelay = 3500
 const idleDelay = 30000
 const maxRetryDelay = 60000
@@ -43,13 +44,13 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   function accept(snapshot: ProgressView, submitted = false) {
     // Keep a small comparison key across a failed read, never stale actionable data.
     const signature = JSON.stringify([snapshot.preparation?.revision, snapshot.otherPreparations,
-      snapshot.runs.map(r => [r.id, r.phase, r.task, r.reason, r.updated])])
+      snapshot.runs.map(r => [r.id, r.phase, r.task, r.reason, r.updated, exiting(r)])])
     const changed = previous !== undefined ? previous !== signature : !!retryDelay
     previous = signature
     retryDelay = 0
     view.value = snapshot
     problem.value = ''
-    schedule(snapshot.runs.some(r => isActive(r) || r.phase === 'waiting') ? activeDelay : idleDelay)
+    schedule(snapshot.runs.some(r => isActive(r) || r.phase === 'waiting' || exiting(r)) ? activeDelay : idleDelay)
     if (submitted || changed) void refreshBoard()
   }
   async function load(context: Context) {
@@ -58,9 +59,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     const request = (query = new AbortController())
     reading.value = true
     try {
-      const snapshot = await apiRequest<ProgressView>(path + '?' + new URLSearchParams({
-        spec: context.spec, version: context.version,
-      }), { signal: request.signal })
+      const snapshot = await readProgress(context.spec, context.version, request.signal)
       if (request.signal.aborted) return
       accept(snapshot)
     } catch (error) {
@@ -94,9 +93,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     pending.value = true
     notice.value = ''
     try {
-      const result = await apiRequest<ProgressView>(path, {
-        body: { ...context, ...operation }, retryUncertain: false,
-      })
+      const result = await submitProgress({ ...context, ...operation })
       if (generation !== ticket) return false
       accept(result, true)
       return true
@@ -125,6 +122,12 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   function wake() {
     if (!document.hidden && wakeAfter && Date.now() >= wakeAfter) void read()
   }
+  // A worker event invalidates the projection only. Never replay a command
+  // on a reconnect, and coalesce bursts while retaining the polling fallback.
+  const events = useTimeoutFn(()=>{ if (!document.hidden && !retryDelay) void read() },450,{immediate:false})
+  useRealtimeTopic(()=>key.value ? ['bots:overview','queue'] : undefined, ()=>{
+    if (!events.isPending.value && !document.hidden && !retryDelay) events.start()
+  },{includeResync:true})
   watch(key, () => { clear(); void read() }, { immediate: true, flush: 'sync' })
   useEventListener(window, 'focus', wake)
   useEventListener(document, 'visibilitychange', wake)

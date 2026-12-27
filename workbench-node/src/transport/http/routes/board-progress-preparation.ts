@@ -31,7 +31,9 @@ function inventory(ctx: Services, key: Key, allowed: Set<string>, board: Board) 
     if (run && !run.projects.every(p => allowed.has(p)))
       return { clause, action: 'blocked', reason: '原执行范围不可访问，请先核实权限。', observations: 0 }
     const result = inspectDelivery(local, board, { spec, version, clause })
-    return { clause, ...result, observations: counts.get(clause)?.size ?? 0 }
+    const task = result.task && board.tasks.find(t => t.id === result.task)
+    const channel = task && task.projects.every(p => allowed.has(p)) ? task.channel : undefined
+    return { clause, ...result, channel, observations: counts.get(clause)?.size ?? 0 }
   }
   return { inspect, view, local }
 }
@@ -102,9 +104,9 @@ export function changePreparation(ctx: Services, key: Key, allowed: Set<string>,
 }
 
 export function checkPreparation(board: Board, key: Key, request: ProgressRequest, requested: string[]) {
-  if (request.action !== 'start') return
+  if (request.action !== 'start' && request.action !== 'auto') return
   const entry = current(board, key)
-  if (requested.some(id => entry?.verificationOnly?.includes(id)) && request.config?.targets.length !== 0)
+  if (request.action === 'start' && requested.some(id => entry?.verificationOnly?.includes(id)) && request.config?.targets.length !== 0)
     conflict('所选委托仅限验收，不能加入修复或写回范围。')
   if (request.revision || requested.some(id => entry?.clauses.includes(id))) verifyRevision(entry, request)
 }

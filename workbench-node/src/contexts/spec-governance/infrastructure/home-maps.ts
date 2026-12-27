@@ -104,7 +104,7 @@ function hasCredentials(url: URL) {
   return !!(url.password || url.search || url.hash || (url.username && !(url.protocol === 'ssh:' && url.username === 'git')))
 }
 
-function remoteKey(raw: string) {
+export function remoteKey(raw: string) {
   const url = remoteUrl(raw)
   return url?.hostname && !hasCredentials(url)
     ? (url.host + url.pathname.replace(/\/+$/, '').replace(/\.git$/, '')).toLowerCase()
@@ -116,7 +116,7 @@ export function rowRemote(row: HomeRow) {
   return remotes(row.git).map(remoteKey).find(key => key !== undefined)
 }
 
-function rowSubpath(row: HomeRow) {
+export function rowSubpath(row: HomeRow) {
   const explicit = Array.from(row.git.matchAll(/子路径[\s:：]*\x60([^\x60]*)/gu),
     ([, path]) => path.trim().replace(/\/+$/, ''))
   if (explicit.length > 1 || explicit.some(path => path !== '.' && !relativePath(path))) {
@@ -246,18 +246,18 @@ export function importHome(store: WorkbenchStore, input: unknown, productLayout 
   return store.saveExtension('homeImport', id, home)
 }
 
-async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = false, localProduct = false) {
+export async function readCheckoutGit(path: string, args: string[]) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
-  async function git(...args: string[]) {
-    try {
-      const { stdout } = await runGit('git', ['-C', directory.path, ...args],
-        { env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1',
-          GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0' }, timeout: 5000, maxBuffer: 16 * 1024 })
-      return stdout.trim()
-    } catch {
-      throw issue('无法核对绑定目录的 Git 身份。', row.id, 409, 'CONFLICT')
-    }
-  }
+  const { stdout } = await runGit('git', ['-C', path, ...args],
+    { env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1',
+      GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0' }, timeout: 5000, maxBuffer: 16 * 1024 })
+  return stdout.trim()
+}
+
+async function verifyCheckout(row: HomeRow, directory: Directory, exactRoot = false, localProduct = false) {
+  const git = (...args: string[]) => readCheckoutGit(directory.path, args).catch(() => {
+    throw issue('无法核对绑定目录的 Git 身份。', row.id, 409, 'CONFLICT')
+  })
   const expectedRemote = rowRemote(row)
   const subpath = rowSubpath(row) ?? (exactRoot ? '.' : undefined)
   const gitRoot = expectedRemote || subpath !== undefined
@@ -374,7 +374,8 @@ export function reconcileHomeProjectNames(store: WorkbenchStore) {
   })
 }
 
-export async function bindHome(workbench: Workbench, input: unknown, forChannel = false) {
+export async function bindHome(workbench: Workbench, input: unknown, preserveBindings = false,
+  beforeAppend?: () => void) {
   const request = bindInput.parse(input)
   const store = workbench.store
   const record = store.extensionById('homeImport', request.homeId)
@@ -404,14 +405,14 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
     ids.add(entryId)
     let directory: Directory
     try { directory = checkoutDirectory(rootPath) } catch { throw issue('无法打开绑定目录。', entryId) }
-    await verifyCheckout(row, directory)
+    await verifyCheckout(row, directory, !!beforeAppend)
     // Plain folders remain usable in the Home manager. Bot access additionally
     // requires a positively identified Git checkout at an explicitly bound path.
     const localIdentity = rowRemote(row) && !home.scenarioMapDigest ? undefined : await verifyCheckout(row, directory, true, !!home.scenarioMapDigest).catch(() => undefined)
-    const prior = forChannel && previous ? bindingRecord.parse(previous).bindings.find(b => b.entryId === entryId) : undefined
+    const prior = preserveBindings && previous ? bindingRecord.parse(previous).bindings.find(b => b.entryId === entryId) : undefined
     if (prior?.localIdentity && prior.localIdentity !== localIdentity)
       throw issue('本机 Git 身份已变化，请先在产品 Home 重新核对。', entryId)
-    if (forChannel && (!rowRemote(row) || home.scenarioMapDigest) && !localIdentity) throw issue('无法核验本机 Git 身份。', entryId)
+    if (preserveBindings && (!rowRemote(row) || home.scenarioMapDigest) && !localIdentity) throw issue('无法核验本机 Git 身份。', entryId)
     targets.push({ entryId, directory, localIdentity })
   }
   verifyMap()
@@ -419,11 +420,16 @@ export async function bindHome(workbench: Workbench, input: unknown, forChannel 
     throw issue('Home 绑定在核对期间发生变化，请重新读取。', undefined, 409, 'CONCURRENT_CHANGE')
   }
   for (const { directory } of targets) unchanged(directory)
-  // A channel confirms only the roots selected in the current request. Do not refresh pins, register
+  // Channels and task associations confirm only the roots selected in this request. Do not refresh pins, register
   // projects or restore stale permissions for other rows of the same map.
-  const saved = forChannel && previous ? bindingRecord.parse(previous) : undefined
+  const saved = preserveBindings && previous ? bindingRecord.parse(previous) : undefined
   if (saved && (saved.sourceDigest !== home.sourceDigest || saved.rowsDigest !== rowsDigest(home)))
     throw issue('已有绑定的地图版本已变化，请在产品 Home 重新核对。')
+  if (beforeAppend) {
+    if (!preserveBindings || !request.expectedRevision || saved?.bindings.some(b => ids.has(b.entryId)))
+      throw issue('只能补充尚未绑定的工程。', undefined, 409, 'CONCURRENT_CHANGE')
+    beforeAppend()
+  }
   if (saved) {
     const registered = workbench.catalog().projects
     const identical = targets.every(({ entryId, directory, localIdentity }) => {
@@ -569,7 +575,7 @@ function upstreamHomeRoots(root: string) {
 
 // Git also reports worktrees owned by other Workbench instances. Match the
 // managed layout and its data directory, including projects below a Git root.
-function internalCheckout(dataDir: string, path: string) {
+export function internalCheckout(dataDir: string, path: string) {
   if (inside(dataDir, path)) return true
   if (!path.includes('worktrees')) return false
   for (let tree = path; tree !== dirname(tree); tree = dirname(tree)) {
@@ -584,7 +590,7 @@ function internalCheckout(dataDir: string, path: string) {
   return false
 }
 
-async function gitWorktreePaths(path: string, row: HomeRow, exclude: string) {
+export async function gitWorktreePaths(path: string, row: HomeRow, exclude: string, allowed?: (path: string) => boolean) {
   try {
     const { stdout } = await runGit('git', ['-C', path, 'worktree', 'list', '--porcelain', '-z'], {
       env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
@@ -593,7 +599,7 @@ async function gitWorktreePaths(path: string, row: HomeRow, exclude: string) {
     })
     const subpath = rowSubpath(row) ?? '.'
     return stdout.split('\0').filter(line => line.startsWith('worktree '))
-      .map(line => resolve(line.slice(9), subpath)).filter(root => !internalCheckout(exclude, root)).slice(0, 32)
+      .map(line => resolve(line.slice(9), subpath)).filter(root => (!allowed || allowed(root)) && !internalCheckout(exclude, root)).slice(0, 32)
   } catch {
     return []
   }

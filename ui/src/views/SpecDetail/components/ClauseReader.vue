@@ -178,7 +178,7 @@ watch(() => props.doc, (next, previous) => {
 </script>
 
 <template>
-  <section ref="panel" class="reader-panel clause-panel">
+  <section ref="panel" class="reader-panel clause-panel" :class="{ narrow }">
     <template v-if="all.length || unavailable || doc.issues?.length">
       <aside v-show="!narrow || !single || !current" class="clause-aside">
         <div class="clause-tools">

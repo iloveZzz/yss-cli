@@ -716,7 +716,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     const { record, policy } = await boardTurn(request, body?.prompt, canManageBots(request) ? board : undefined)
     if (policy) body = { ...body, turnPolicy: policy }
     const job = await ctx.botRounds.start(request.params.id, body, {
-      ...roundEntry(ctx,request),
+      ...roundEntry(ctx,request), readonlyTaskProjects: record?.readonlyTaskProjects,
       homeOwner: localOwner(request),
       workspaceAccess: workspaceAccess(request),
       manageAudience: !!(body?.audience || body?.deliveryTags || body?.approvedOpinions) && matterRights(ctx, request).permissions.canManage,

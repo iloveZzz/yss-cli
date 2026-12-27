@@ -105,7 +105,7 @@ function summarizePiToolCall(op: string, rawArgs: unknown): { displayPath?: stri
 
   if (op === 'channel_home') {
     const action = str('action')
-    if (!['select', 'list', 'search', 'read'].includes(action)) return {}
+    if (!['select', 'list', 'search', 'read', 'run', 'edit', 'write'].includes(action)) return {}
     const project = str('project')
     const path = str('path')
     return {

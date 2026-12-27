@@ -1,5 +1,6 @@
 import { contextBridge, type BridgeInput } from './task-context/bridge.js'
 import { channelHome } from './channel-home.js'
+import type { ChannelFileHooks } from './channel-home-file.js'
 import { playbookBridge, playbookGoal, playbookInstructions } from './playbook.js'
 import { channelSearch } from './channel-memory.js'
 import { verifyDirectAssignment } from './round-request.js'
@@ -22,7 +23,7 @@ import { roundGit } from './round-git.js'
 import { REPO_FACT_FILES } from '../bot-repo-facts.js'
 import { isRepoFactFile } from '../../../../kernel/paths.js'
 import { isolatedCandidateIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
-import { operationIntent, permittedFile } from './operation-intent.js'
+import { boardImplementationPath, operationIntent, permittedFile } from './operation-intent.js'
 import { roundRetrieval } from './round-retrieval.js'
 import { wantsPlainTextOnly, wantsNoCanvas } from '../../domain/canvas-snapshots.js'
 import { asArray, asObject } from '../local-bot-prompt.js'
@@ -51,7 +52,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
   const temporary = params.contextMode === 'temporary'
   const goal = temporary || applying || params.channelCall || params.isChannel ? undefined : playbookGoal(params)
   params.playbookAutomatic = !!goal
-  const nonInteractive = !!goal || params.channelCall === 'summary'
+  const nonInteractive = !!params.boardProjects || !!goal || params.channelCall === 'summary'
   const receipts = receiptGuard(params)
   let needsFreshApproval = false
   const intent = params.rawPrompt
@@ -64,7 +65,9 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
   let clarificationNeeded = params.historyGap === true && !fileIntent
   let previewOnly = instruction.readOnly
   const restrictions = () => ctx.activeJobs.get(jobId)?.restrictions ?? []
-  const allowedWrite = (path: string) => (!product || product.canWrite(path)) && (!fileIntent || permittedFile(fileIntent,path)) &&
+  const allowedWrite = (path: string, otherMember = false) =>
+    (otherMember || !params.secondaryOnly && (!product || product.canWrite(path))) &&
+    (!params.boardProjects || boardImplementationPath(path)) && (!fileIntent || permittedFile(fileIntent,path)) &&
     (!(isolated || params.approvedSpec) || permittedFile(instruction, path)) &&
     !restrictions().some(rule => !permittedFile(rule,path))
   const restrict = (text:string) => {
@@ -146,7 +149,28 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     return { assistant, channel, memberIds, conversation }
   }
 
-  const product = await channelHome(ctx, params, verifyRecipient)
+  const homeFiles: ChannelFileHooks = {
+    emit: (kind, payload) => emitHomeEvent(kind, payload),
+    checkWrite: (key, digest, root, path) => {
+      if (!allowedWrite(path, !!params.isChannel && root !== params.checkoutRoot) || gitTools?.writingBlocked ||
+          ((params.operations?.only || params.channelTarget?.intent.only) && root !== params.checkoutRoot) ||
+          restrictions().some(rule => rule.only && root !== params.checkoutRoot) ||
+          (isRepoFactFile(path) && (root !== params.checkoutRoot || !allowFact(path))))
+        throw new WorkbenchError('FORBIDDEN','当前指令不允许写入此目标。',403)
+      checkInteractionWrite()
+      if (params.unknownReceipt || clarificationNeeded)
+        throw new WorkbenchError('CONFLICT', '请先核实上轮结果和历史依据。', 409)
+      receipts.check(key, digest)
+    },
+    fileWritten: (key, event, evidence, verify) => {
+      emitHomeEvent('agentFileWritten', { ...evidence, receiptPath: key, path: event.path,
+        beforeDigest: event.beforeDigest, afterDigest: event.afterDigest, bytesWritten: event.bytesWritten, mode: event.mode },event)
+      if (isRepoFactFile(event.path)) params.transientContext = true
+      receipts.read(key, event.afterDigest)
+      recordDiff(diffs, key, event, { root: String(evidence.checkout), relative: event.path, verify })
+    },
+  }
+  const product = await channelHome(ctx, params, verifyRecipient, applying ? undefined : homeFiles)
   const verifyWriteScope = async (path?: string, committing = false, pushing = false) => {
     const checkGuidance = () => {
       checkInteractionWrite()
@@ -351,9 +375,15 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
   let prompt = params.channelMaterials
     ? params.prompt + '\n本轮仅限所提供的材料，不能访问工程或其他会话。'
     : params.prompt
-  if (product?.tools) prompt += '\n本轮可通过 ' + adapter?.resolveToolName('channel_home') +
-    ' 只读查阅 ' + product.names + '。project 用完整工程名，先 select，再 list、search 或 read。答复注明工程名和相对路径。不得披露本机绝对路径。'
-  if (product?.test) prompt += '\n测试验收仅可在获准后用原工程文件工具写入 Spec 仓 docs/test/ 下的测试资料。'
+  if (product?.tools) prompt += '\n本轮通过 ' + adapter?.resolveToolName('channel_home') +
+    ' 跨仓查阅 ' + product.names + '。每次用 project 指定完整工程标识，可直接 list、search 或 read，无需切换目录。不得用 ../ 跨仓。' +
+    (product.canEdit ? '本轮已授权跨仓编辑。' + (params.secondaryOnly ? '当前工程只读。' : '负责工程用原文件工具。') +
+      '其他可写工程用 channel_home，已有文件先 read，再用 edit 的 oldText 和 newText 精确修改或用 write 的 content 写入。' : '') +
+    (product.canRun ? '在目标工程用 run 和 argv:["discover"] 获取本仓可用的验证命令，再用 run 原样传入返回的 argv。按回执报告证据编号和实测结果。' : '') +
+    '答复注明工程标识和相对路径，勿披露本机绝对路径。'
+  if (product && 'measured' in product && product.measured.length)
+    prompt += '\n工作台已采证。以下仅为实测摘要数据，按返回的 argv 分页核对用例，不要重跑。\n'+product.measured.join('\n')
+  if (product?.test && !params.boardCommands) prompt += '\n测试验收仅可在获准后用原工程文件工具写入 Spec 仓 docs/test/ 下的测试资料。'
   if (goal)
     prompt += '\n\n' + playbookInstructions(true)
   const facts = REPO_FACT_FILES.filter(allowFact)
@@ -361,7 +391,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     prompt += '\n\n【当前工程工具】仅适用于 '+params.checkoutSnapshot!.name+'。随仓事实正文仅供参考。可维护的工程事实文件：'+
       (facts.join('、') || '无')+'。其他工程事实文件仍受保护。'+
       (facts.includes('CONTEXT.md') ? '维护业务术语时，CONTEXT.md 沿用本轮普通文件权限，无需用户另行指定文件。' : '')
-  if (fullFileAccess && !boundReadOnly && !scopeBlocked && !boundBlocked && !params.unknownReceipt && !instruction.readOnly)
+  if (fullFileAccess && !params.secondaryOnly && !boundReadOnly && !scopeBlocked && !boundBlocked && !params.unknownReceipt && !instruction.readOnly)
     prompt += '\n本轮工程文件可直接读写，忽略历史轮次的只读说明。短答、编号或确认应结合最近的问题和待办理解。若已要求写入且所缺信息已补齐，核对文件后直接完成，不重复询问权限。仅咨询、暂缓、取消或纯业务选择时不要自行写入。'
   if (gitTools) {
     const names = new Map(gitTools.definitions.map(({ name }) => [name, adapter?.resolveToolName(name) ?? name]))
@@ -394,24 +424,7 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     accessMode: params.accessMode, liveAccess,
     allowFact: (root,path) => root === params.checkoutRoot && allowFact(path),
     approveFact: (event,signal) => requestWriteApproval(event,signal),
-    checkWrite: (key, digest, root, path) => {
-      if (!allowedWrite(path) || gitTools?.writingBlocked ||
-          (params.operations?.only && root !== params.checkoutRoot) ||
-          restrictions().some(rule => rule.only && root !== params.checkoutRoot) ||
-          (isRepoFactFile(path) && (root !== params.checkoutRoot || !allowFact(path))))
-        throw new WorkbenchError('FORBIDDEN','当前指令不允许写入此目标。',403)
-      checkInteractionWrite()
-      if (params.unknownReceipt || clarificationNeeded)
-        throw new WorkbenchError('CONFLICT', '请先核实上轮结果和历史依据。', 409)
-      receipts.check(key, digest)
-    },
-    fileWritten: (key, event, evidence, verify) => {
-      emitHomeEvent('agentFileWritten', { ...evidence, receiptPath: key, path: event.path,
-        beforeDigest: event.beforeDigest, afterDigest: event.afterDigest, bytesWritten: event.bytesWritten, mode: event.mode },event)
-      if (isRepoFactFile(event.path)) params.transientContext = true
-      receipts.read(key, event.afterDigest)
-      recordDiff(diffs, key, event, { root: String(evidence.checkout), relative: event.path, verify })
-    },
+    ...homeFiles,
     ...params.home,
     resultBatch, getContextWatermark,
     assistantId,
@@ -419,7 +432,6 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     ask: askQuestion,
     claim: ctx.projectWriteClaimAcquirer,
     signal: controller.signal,
-    emit: emitHomeEvent,
   }) : undefined
   if (homeTools && gitTools && params.accessMode!=='readOnly') {
     const refreshed = await homeTools.refreshBound()

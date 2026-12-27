@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { CheckCircle2, ChevronDown, CircleAlert, CirclePause, Clock3, FileSearch, Flag, GitCompare, ListChecks, Activity } from '@lucide/vue'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import type { Reader } from '@/services/spec-reader'
+import { describe, nextStep, statusLabel, supplements, type Row } from '../schemas/acceptance'
+import { type ProgressIntent } from '../schemas/delivery'
+
+const props = defineProps<{ reader:Reader; entries:Row[] }>()
+const emit = defineEmits<{ showRequirements:[clause?:string]; progress:[intent:ProgressIntent] }>()
+const selected = defineModel<string>({required:true})
+const open = ref('')
+const findings = computed(()=>supplements(props.reader,props.entries))
+const priority = ['待决定','未通过','执行中','待派发','确认退出中','已暂停','执行中断','待核对变更','缺服务证据','缺少证据','待核实','待验收','验收通过']
+const icon = (label:string) => {
+  if (label==='执行中') return Activity
+  if (label==='已暂停' || label==='执行中断') return CirclePause
+  if (label==='待核对变更') return GitCompare
+  if (label==='验收通过') return CheckCircle2
+  if (label.startsWith('缺') || label==='待核实') return FileSearch
+  if (label==='待决定' || label==='未通过') return CircleAlert
+  return Clock3
+}
+const groups = computed(() => {
+  const buckets = new Map<string,Row[]>()
+  for (const row of props.entries) {
+    const key = row.run ? statusLabel(row.run) : '待验收'
+    const list = buckets.get(key) ?? []
+    list.push(row)
+    buckets.set(key,list)
+  }
+  const order = (label:string) => priority.includes(label) ? priority.indexOf(label) : priority.length
+  return [...buckets].map(([label,rows])=>({label,rows})).sort((a,b)=>order(a.label)-order(b.label))
+})
+const group = computed(() => groups.value.find(g=>g.label===selected.value) ?? groups.value[0])
+const independent = computed(()=>!!findings.value.length && (selected.value==='补验发现' || (!selected.value &&
+  !groups.value.some(g=>['待决定','执行中','未通过'].includes(g.label)))))
+const rows = computed(() => independent.value ? findings.value : (group.value?.rows ?? []).map(row=>({row,key:row.c.id,fact:undefined})))
+const caption = computed(() => {
+  if (independent.value) {
+    const counts = new Map<string,number>()
+    for (const {fact} of findings.value) {
+      const source = fact.environment!
+      counts.set(source,(counts.get(source) ?? 0) + 1)
+    }
+    return [...counts].map(([name,n])=>name+' '+n).join(' · ')
+  }
+  const tasks = new Set(rows.value.map(item=>item.row.run?.task).filter(Boolean))
+  return rows.value.length+' 条'+(tasks.size?' · '+tasks.size+' 项任务':'')
+})
+const active = computed(()=>independent.value?'补验发现':group.value?.label)
+const tones:Record<string,string>={'未通过':'error','执行中':'active','待决定':'alert','缺服务证据':'alert','缺少证据':'alert','验收通过':'done'}
+watch([active,()=>props.reader.specId,()=>props.reader.version],()=>{
+  open.value=independent.value ? findings.value[0]?.key ?? '' : ''
+},{immediate:true})
+function currentTask(row:Row) {
+  const task = row.work.find(t=>!t.deliveryHistory && t.id===row.run?.task)
+  return task ? '任务 #'+task.number : ''
+}
+</script>
+<template>
+  <div class="results-frame">
+    <section class="results" aria-label="验收结果">
+      <aside aria-label="按原因查看">
+        <h3>本版验收<span>{{ entries.length }} 条</span></h3>
+        <div v-if="groups.length>1" class="distribution" aria-hidden="true">
+          <i v-for="item in groups" :key="item.label" :data-tone="tones[item.label]" :style="{flex:item.rows.length}" />
+        </div>
+        <div class="groups">
+          <button v-for="item in groups" :key="item.label" :data-tone="tones[item.label]" :aria-pressed="active===item.label" @click="selected=item.label">
+            <component :is="icon(item.label)" aria-hidden="true" />{{item.label}}<span>{{item.rows.length}}</span>
+          </button>
+          <div v-if="findings.length" class="independent">
+            <h3>独立补验</h3>
+            <button :aria-pressed="independent" @click="selected='补验发现'"><Flag aria-hidden="true"/>补验发现<span>{{findings.length}}</span></button>
+            <p>与上方条件重合，未计入正式结果。</p>
+          </div>
+        </div>
+        <button class="browse" @click="emit('showRequirements')"><ListChecks aria-hidden="true" />按需求查看</button>
+      </aside>
+      <section class="detail" aria-label="验收明细">
+        <header aria-live="polite">
+          <h2>{{ independent ? '待复核的补验发现' : group?.label }}</h2><small>{{caption}}</small>
+        </header>
+        <p v-if="independent" class="mobile-note">独立补验，未计入正式结果。</p>
+        <Collapsible v-for="{key,row,fact} in rows" :key="key" class="result-line" :open="open===key" @update:open="open=$event?key:''">
+          <CollapsibleTrigger class="result-title" :data-result-id="row.c.id">
+            <code>{{ row.c.id }}</code>
+            <b>{{ fact?.title || fact?.scenario || row.c.title }}</b>
+            <span v-if="fact || currentTask(row)" :class="{source:fact,preview:fact?.environment?.includes('预览')}">{{fact?.environment || currentTask(row)}}</span>
+            <ChevronDown aria-hidden="true"/>
+          </CollapsibleTrigger>
+          <CollapsibleContent class="answer">
+            <dl>
+              <template v-if="describe(row.c)"><dt>预期</dt><dd>{{describe(row.c)}}</dd></template>
+              <template v-if="fact">
+                <dt>观察</dt><dd>{{fact.observation}}</dd>
+                <template v-if="fact.limits"><dt>待核</dt><dd>{{fact.limits}}</dd></template>
+                <dt>来源</dt><dd>{{fact.source}}</dd>
+              </template>
+              <template v-else>
+                <template v-if="row.run?.reason"><dt>{{statusLabel(row.run)==='执行中'?'进展':'原记录'}}</dt><dd class="brief">{{row.run.reason}}</dd></template>
+                <template v-if="row.run?.evidence.at(-1)?.missing?.length">
+                  <dt>待核</dt>
+                  <dd v-if="row.run.evidence.at(-1)?.missingText?.length" class="brief">{{row.run.evidence.at(-1)?.missingText?.join('、')}}</dd>
+                  <dd v-else>还有 {{row.run.evidence.at(-1)?.missing?.length}} 项预期缺少实测依据</dd>
+                </template>
+                <template v-if="nextStep(row.run)"><dt>下一步</dt><dd>{{nextStep(row.run)}}</dd></template>
+                <template v-if="(row.c.frRefs?.length??0)>1"><dt>共享</dt><dd>{{row.c.frRefs?.join('、')}} 共用一次验收</dd></template>
+                <template v-if="row.outcome==='未通过' && row.run?.phase!=='failed'"><dt>反例</dt><dd>存在未通过记录，查看依据核对原始观察。</dd></template>
+                <template v-for="related in findings.filter(item=>item.row.c.id===row.c.id)" :key="related.key">
+                  <dt>补验</dt><dd>{{related.fact.scenario}} · 待复核</dd>
+                </template>
+              </template>
+            </dl>
+            <div class="links">
+              <button @click="emit('showRequirements',row.c.id)">查看需求</button>
+              <button v-if="row.run" @click="emit('progress',{action:'history',runs:[row.run.id]})">{{fact ? '原任务记录' : '执行依据'}}</button>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+      </section>
+    </section>
+  </div>
+</template>
+<style scoped>
+.results-frame { container-type:inline-size; min-width:0; font-size:13px; line-height:1.55; font-variant-numeric:tabular-nums; }
+.results { display:grid; grid-template-columns:202px minmax(0,1fr); border:1px solid var(--acb-line); border-radius:9px; background:var(--acb-paper); overflow-wrap:anywhere; }
+aside { background:color-mix(in srgb,var(--acb-tint) 44%,var(--acb-paper)); border-right:1px solid var(--acb-line); border-radius:9px 0 0 9px; padding:15px 10px 18px; }
+button { cursor:pointer; text-align:left; border-radius:6px; }
+button:focus-visible { outline:2px solid var(--acb-accent); outline-offset:-2px; }
+button:hover { background:var(--acb-tint); }
+svg { width:16px; height:16px; flex:none; }
+h3, small, code, dt, .result-title span, .mobile-note { color:var(--acb-muted); font-size:12px; }
+h3,aside button { display:flex; align-items:center; padding:5px 10px; gap:8px; }
+h3 span,aside button span { margin-left:auto; }
+.distribution { display:flex; gap:3px; margin:2px 10px 11px; height:5px; }
+.distribution i { min-width:3px; border-radius:3px; background:var(--tone,var(--acb-muted)); }
+[data-tone=active] { --tone:light-dark(#316eaa,#87bbef); }
+[data-tone=done] { --tone:var(--acb-accent); }
+[data-tone=alert] { --tone:light-dark(#a1640e,#f2b958); }
+[data-tone=error] { --tone:light-dark(#b64637,#ff9989); }
+aside button[data-tone] svg { color:var(--tone); }
+.groups { display:grid; gap:3px; }
+aside button { width:100%; min-height:40px; }
+aside button[aria-pressed=true] { background:color-mix(in srgb,var(--acb-accent) 8%,var(--acb-paper)); color:var(--acb-accent); font-weight:600; }
+.independent { margin-top:12px; padding-top:12px; border-top:1px solid var(--acb-line); }
+.independent p { color:var(--acb-muted); font-size:12px; padding:8px 10px; }
+.browse { margin-top:14px; color:var(--acb-muted); }
+.detail { padding:17px 23px 11px; min-width:0; }
+header { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; padding-bottom:10px; }
+h2 { font-size:15px; font-weight:600; }
+.result-line { border-top:1px solid var(--acb-line); }
+.result-title { display:grid; grid-template-columns:52px minmax(0,1fr) auto 16px; gap:12px; align-items:center; width:100%; padding:13px 6px; min-height:48px; }
+.result-title b { font-weight:500; }
+.result-title svg { grid-column:4; color:var(--acb-muted); }
+.result-title[aria-expanded=true] svg { transform:rotate(180deg); }
+.result-title .source { color:light-dark(#8b5108,#f6b565); }
+.result-title .preview { color:light-dark(#325f93,#9ec8f7); }
+.answer { margin:0 6px 12px 70px; background:color-mix(in srgb,var(--acb-tint) 60%,var(--acb-paper)); border-radius:7px; padding:12px 15px 6px; }
+dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:7px 14px; line-height:1.65; }
+dt { padding-top:1px; }
+.brief { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.links { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:5px; }
+.links button { color:var(--acb-accent); padding:3px 8px; min-height:28px; font-size:12px; }
+.mobile-note { display:none; }
+@container (width < 780px) {
+  .results { grid-template-columns:175px minmax(0,1fr); }
+  .detail { padding-inline:16px; }
+  .answer { margin-left:0; }
+  .result-title { gap:7px; }
+}
+@container (width < 640px) {
+  .results { grid-template-columns:minmax(0,1fr); }
+  aside { border-right:none; border-bottom:1px solid var(--acb-line); padding:9px; border-radius:9px 9px 0 0; }
+  aside,.groups { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px; }
+  .independent,.groups { display:contents; }
+  aside h3,.independent p,.distribution { display:none; }
+  aside button { font-size:12px; padding:7px; gap:5px; }
+  .browse { margin:0; }
+  .mobile-note { display:block; margin-bottom:9px; }
+  .detail { padding:14px 13px 8px; }
+  .result-title { grid-template-columns:43px minmax(0,1fr) 14px; gap:2px 7px; }
+  .result-title span { grid-area:2 / 2; }
+  .result-title svg { grid-area:1 / 3 / 3 / 4; }
+  .answer { margin-right:0; padding:10px; }
+  dl { gap:6px 10px; }
+}
+@container (width < 420px) { aside button svg { display:none; } }
+@media (width < 720px), (pointer:coarse) { .results button { min-height:44px; } }
+</style>

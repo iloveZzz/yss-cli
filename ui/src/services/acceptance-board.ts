@@ -1,4 +1,5 @@
 import { apiRequest } from './workbench'
+import type { ProgressRequest, ProgressView } from '@yss/protocol/board-progress'
 import type { BoardSnapshot, BoardCommand, BoardChannel, Proof } from '@yss/protocol/acceptance-board'
 export { isPrivatePlan } from '@yss/protocol/acceptance-board'
 export { awaitingBotStart, workStatus, candidatePrompt, attemptFinished, attemptHalted, repairCount, repairPrompt, reviewConflict, branchKey, boardPrompt, observationResult, supersedes } from '@yss/protocol/acceptance-board'
@@ -17,6 +18,22 @@ export type {
 export type ChannelSettings = Pick<BoardChannel, 'projects' | 'sync' | 'team' | 'defaultBot'> & { channel: string }
 const path = (team: string) => '/api/acceptance-board' + (team ? '?team=' + encodeURIComponent(team) : '')
 export const readBoard = (team: string, signal?: AbortSignal) => apiRequest<BoardSnapshot>(path(team), { signal })
+const progressPath = '/api/acceptance-board/progress'
+export const readProgress = (spec:string, version:string, signal?:AbortSignal) =>
+  apiRequest<ProgressView>(progressPath + '?' + new URLSearchParams({spec, version}), { signal })
+export const submitProgress = (body:ProgressRequest) =>
+  apiRequest<ProgressView>(progressPath, { body, retryUncertain:false })
+export function progressReceipt(view:ProgressView, compact=false) {
+  const accepted = new Set(view.accepted)
+  const skipped = view.skipped ?? []
+  const reasons = skipped.length ? '未接手 ' + skipped.length + ' 条 · ' + skipped.slice(0,2).join(' · ') +
+    (skipped.length > 2 ? ' 等，请查看本版进度。' : '') : ''
+  if (!accepted.size) return reasons || '没有新增执行，请查看本版进度。'
+  const runs = view.runs.filter(r => accepted.has(r.clause))
+  const waiting = runs.filter(r => r.phase === 'waiting').length
+  const limited = runs.length && runs.every(r=>r.config?.verificationOnly) ? ' · 仅验收' : ''
+  return '已接手 ' + accepted.size + ' 条' + limited + (waiting ? '，其中 ' + waiting + ' 条等待执行' : '') + (reasons ? '。'+reasons : compact ? '' : '。可在执行记录查看进展。')
+}
 export type ChannelProject = { project: string; repo: string }
 export const readChannelProjects = (team: string, channel: string, signal: AbortSignal) =>
   apiRequest<{ identity: string; mapping?: ChannelProject[] }>(path(team) + '&intake=' + encodeURIComponent(channel), { signal })
@@ -31,3 +48,12 @@ export function boardCombinations(newestFirst: Proof[]) {
   const values = newestFirst.map((p) => p.combination)
   return [...new Set(tested ? [tested.combination, ...values] : values)]
 }
+
+export type ObservationPage = {
+  receipt:string; at:string; runner:string; code:number|null; digest:string; next?:number; total:number; skipped?:number
+  cases:{name:string; path:string; passed:boolean; partial:boolean; service?:boolean; line?:number; failureLine?:number; errorCode?:string
+    assertions?:{id:string;line:number}[]}[]
+}
+export const readObservation=(spec:string,version:string,run:string,receipt:string,offset:number,signal:AbortSignal,check?:string)=>
+  apiRequest<ObservationPage>(progressPath+'/observation?'+new URLSearchParams({spec,version,run,receipt,offset:String(offset),
+    ...(check?{check}:{})}),{signal})

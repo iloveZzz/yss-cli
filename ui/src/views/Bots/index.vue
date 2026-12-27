@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { CurrentVerification } from '@/features/acceptance-board'
+import { useChannelProgress } from './hooks/useChannelProgress'
 import { boardQuestionKey } from './hooks/boardQuestion'
 import VerificationShortcut from './components/VerificationShortcut.vue'
 import DraftRecoveryNotice from './components/DraftRecoveryNotice.vue'
@@ -2895,6 +2897,17 @@ const supplementation = reactive(useTurnSupplement(
 
 const composerReview = useComposerReview(state, supplementation, linkedQuestion, turn, selectedHomeId)
 const { review: routeReview } = composerReview
+const channelProgress = reactive(useChannelProgress(state, () => !route.query.team && !linkedQuestion.value &&
+  !supplementation.running && !turn.choices.value.length && composerReview.destination.value.kind === 'turn'))
+const canSubmitProgress = computed(() => canSend.value && canChange.value && !switchingTo.value && !hasReceipt.value &&
+  !isInvalidatedSession.value && !hasPendingUploads.value && !hasFailedUploads.value && !editor.value?.reviewDraft &&
+  !receiving.value && !staleExclusion.value && !supplementation.blocksSend && !supplementation.busy &&
+  !(settingsVisible.value && settingsHasUnsavedChanges.value))
+async function sendToSpec(choice?:typeof channelProgress.choices[number]) {
+  if (!canSubmitProgress.value) return
+  const draft = composerReview.capture()
+  await channelProgress.dispatch(() => draft.stillCurrent() && canSubmitProgress.value,choice)
+}
 const canAppendVisualDraft = computed(() => canFillVisualDraft.value && !expired.value && !!editor.value &&
   conv.value?.id === selected.value && !switchingTo.value && !operation.value && !receiving.value &&
   !supplementation.busy && !supplementation.checking && !optimisticRound.value &&
@@ -2925,7 +2938,7 @@ async function send() {
     if (supplementation.running) await supplementation.send()
     return
   }
-  if (checkingChannel.value) return
+  if (checkingChannel.value || channelProgress.pending) return
   if (directSource.value && directOffline.value) return
   // The editor can mount before the channel roster. Honor an early Enter only
   // while this exact draft is still visible and the initial read succeeds.
@@ -2944,6 +2957,10 @@ async function send() {
         return
       }
     } finally { checkingChannel.value = false }
+  }
+  if (channelProgress.command) {
+    await sendToSpec()
+    return
   }
   sendConfirmed()
 }
@@ -4719,7 +4736,22 @@ const pageActionsInToolbar = useDshPageActions(() => {
               </label>
             </div>
           </fieldset>
-          <VerificationShortcut v-if="conv && !conv.archived && !dshReadOnlyView && !linkedQuestion && !route.query.team && editor?.text"
+          <CurrentVerification v-if="channelOwner && conv && !route.query.team && !conv.archived && !conv.grant &&
+            conv.contextMode!=='temporary' && channelRoster.canManage && channelRoster.canCoordinate && !channelRoster.summaryOnly"
+            :channel="channelOwner.id" :conversation="conv.id" />
+          <div v-if="channelProgress.note" role="status" class="flex flex-wrap items-center gap-2 px-2 pb-1 text-xs">
+            <span>{{ channelProgress.note }}</span>
+            <Button v-for="choice in channelProgress.choices" :key="choice.id" class="h-auto max-w-full whitespace-normal break-all"
+              variant="outline" type="button" size="sm" :disabled="!canSubmitProgress || channelProgress.pending" @click="sendToSpec(choice)">
+              {{choice.title}} · {{choice.name}} · {{choice.version.slice(0,12)}} · {{choice.id.slice(0,8)}}
+            </Button>
+            <RouterLink v-if="channelProgress.specId" class="text-primary underline" :to="{path:'/tasks',query:{view:'scope',project:channelProgress.project},state:{progressSpec:channelProgress.specId}}">需求与验收</RouterLink>
+            <Button size="xs" variant="ghost" type="button" @click="channelProgress.note='';channelProgress.choices=[]">关闭</Button>
+          </div>
+          <div v-if="channelProgress.command" class="px-2 pb-1 text-xs text-muted-foreground">
+            {{conv?.checkout?.name}} · {{channelProgress.command.control ? '沿用原委托' : channelProgress.command.verificationOnly ? '仅验收，不修改代码' : '按频道权限研发与验收'}} · 进度记入任务
+          </div>
+          <VerificationShortcut v-else-if="conv && !conv.archived && !dshReadOnlyView && !linkedQuestion && !route.query.team && editor?.text"
             :key="conv.id" :draft="editor.text" :disabled="!!active || hasReceipt || inputPending || (settingsVisible && settingsHasUnsavedChanges)" />
           <div v-if="channelOwner && catalog && conv && editor?.text && intent.homeSetup && channelRoster.canManage && !dshWorkbenchView" class="px-2 pb-1">
             <span v-if="homeBindingsDirty" class="text-xs text-muted-foreground">接入 Home 前请先保存岗位和工程修改。</span>
@@ -4737,7 +4769,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <div v-if="channelOwner && editor && channelRoster.initializing" class="flex px-2 pb-1 text-xs text-muted-foreground">
             <LoadingIndicator active class="h-6" label="正在读取频道成员" :delay="160" />
           </div>
-          <div v-else-if="channelOwner && editor && !channelRoster.summaryOnly && (selectedRecipients.length || (hasTask && (dispatchRoute || intent.mode === 'coordinate')))"
+          <div v-else-if="!channelProgress.command && channelOwner && editor && !channelRoster.summaryOnly && (selectedRecipients.length || (hasTask && (dispatchRoute || intent.mode === 'coordinate')))"
             class="flex flex-wrap items-center gap-1 px-2 pb-1 text-xs">
             <Button v-for="id in selectedRecipients" :key="id" type="button" size="xs" variant="outline"
               :disabled="inputPending || hasReceipt || !!optimisticRound" :aria-label="'移除接收人 ' + state.memberName(id)"
@@ -4838,7 +4870,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               class="px-2 text-xs text-muted-foreground underline" :to="{path:'/memory-context',query:{conversation:conv.id,tab:'上下文'}}">
               {{ staleExclusion ? '原忽略项已变化，请核对新版或移除后再发送。' : '本轮有忽略项，将重建上下文并跳过自动历史恢复与简报。核对或移除' }}
             </RouterLink>
-            <BotComposerInput :key="draftKey" :action-label="linkedQuestion && !supplementation.control ? '补充原消息' : supplementation.running ? supplementation.label : undefined" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
+            <BotComposerInput :key="draftKey" :action-label="channelProgress.command ? channelProgress.label : linkedQuestion && !supplementation.control ? '补充原消息' : supplementation.running ? supplementation.label : undefined" :next-round="!!active || inputPending" :text="optimisticRound ? '' : (editor?.text ?? '')" :references="optimisticRound ? [] : (editor?.composerReferences ?? [])"
               :conversation-id="referenceConversationId" :project-id="conv.checkout?.projectId" :memories="usableMemories"
               :assistants="conv.contextMode === 'temporary' ? [] : composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="configurationPending" :skills-error="configurationError"
@@ -4941,6 +4973,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </Button>
                 <Button v-else-if="checkingChannel" size="icon" type="button" class="bot-send-btn" aria-label="正在核对频道" disabled>
                   <Loader2 :size="15" class="motion-safe:animate-spin" />
+                </Button>
+                <Button v-else-if="channelProgress.command || channelProgress.pending" type="button" size="sm"
+                  :disabled="channelProgress.pending || !canSubmitProgress" @click="send">
+                  <Loader2 v-if="channelProgress.pending" :size="15" class="animate-spin" />
+                  {{channelProgress.pending ? '正在接手' : channelProgress.label}}
                 </Button>
                 <Button v-else-if="infoQuery" type="button" size="icon" class="bot-send-btn" aria-label="查询频道信息" title="查询频道信息"
                   :disabled="!canSend || !canChange || !channelRoster.canManage || isInvalidatedSession || hasPendingUploads || hasFailedUploads || editor?.reviewDraft || receiving"

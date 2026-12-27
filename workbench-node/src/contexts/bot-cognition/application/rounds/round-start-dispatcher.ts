@@ -11,9 +11,9 @@ import { channelSubmission, checkChannelReceipt } from './channel-receipts.js'
 import { nextConsultation, sharedOpinions, preflightConsultation, verifyDelivery } from './channel-consultations.js'
 import { reconcileLocalCommit } from './round-git.js'
 import { sameCheckout } from './topic-evidence.js'
-import { operationIntent } from './operation-intent.js'
+import { dispatchInstructions, operationIntent } from './operation-intent.js'
 import { priorTurnReceipts } from './write-receipts.js'
-import { prepareRoundDraft, prepareRoundRequest, resolveRoundProject, resolveRoundRecipient, resolveRoundWorkspace, verifySpecDispatch } from './round-request.js'
+import { checkAssignedAccess, prepareRoundDraft, prepareRoundRequest, resolveBoardProjects, resolveRoundProject, resolveRoundRecipient, resolveRoundWorkspace, restrictTaskPreview, verifySpecDispatch } from './round-request.js'
 import { getDefaultAgentRuntimeRegistry, type AgentSandboxMode } from '../../../agent-runtime/index.js'
 import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob } from '../../../../kernel/storage/history.js'
@@ -39,11 +39,12 @@ export async function startRound(
   ctx: RoundRuntimeContext,
   conversationId: string,
   body: unknown,
-  internal?: RoundInternalOptions,
+  optionsForRequest?: RoundInternalOptions,
 ): Promise<ModelRow> {
   if (ctx.isClosing()) throw new WorkbenchError('CONFLICT', '工作台正在关闭，暂不受理新任务。', 409)
   const convId = opaqueId.parse(conversationId)
-  const request = prepareRoundRequest(ctx, convId, body, internal)
+  const request = prepareRoundRequest(ctx, convId, body, optionsForRequest)
+  const internal = restrictTaskPreview(ctx, convId, request.parsed, optionsForRequest)
   const {
     parsed, images, imageDigest, mobileCommandDigest, fromQueuedNote, externalRequest, isMobileClient,
     isDelegationRun, isDelegationWakeup, usesDesktopDraft, trimmedPrompt, replay,
@@ -190,6 +191,8 @@ export async function startRound(
           (materialOnly ? '' : target ?? ''))
         throw new WorkbenchError('CONCURRENT_CHANGE', '续办工程与原任务不符，请核对工程后再发送。', 409)
       const channelMaterials = materialOnly && !!channel
+      const boardProjects = resolveBoardProjects(convId, parsed, internal, main, target,
+        !!directAccess && usesDesktopDraft && !!verify && !coordinating && !group && !retryOf && deliveries.length === 1)
       const assignedCheckout = directAccess && target !== main
       const storedCheckout = materialOnly ? {} : target === main ? originalCheckout : { projectId: target } as ModelRow
       const { workspace, interactive, homeMaps } = await resolveRoundWorkspace(ctx, conv, port, parsed, internal,
@@ -216,7 +219,7 @@ export async function startRound(
       const configured = currentAccess(ctx.directoryRepo, taskAccess)
       let accessMode = useHome || checkoutSnapshot && !folderScope?.reason ? configured : 'readOnly' as const
       if (workspace) accessMode = limitBotPermission(accessMode, workspace.preview.permission)
-      const intent = operationIntent(trimmedPrompt)
+      const intent = operationIntent(dispatchInstructions(trimmedPrompt, !!boardProjects))
       const requested = accessMode
       const ordinary = !!interactive && !!checkoutSnapshot && !folderScope?.reason
       if (ordinary && checkoutSnapshot && rounds.some(row => asObject(row.bot).gitPending)) {
@@ -286,9 +289,9 @@ export async function startRound(
       if (professional) Object.assign(professional, { readOnly: accessMode === 'readOnly', membersReadOnly: !!professional.membersReadOnly || accessMode === 'readOnly' })
       if (parsed.approveChannelWrites && (previous || !usesDesktopDraft || approvedSpec && (accessMode !== 'requestEdit' || !directAccess)))
         throw new WorkbenchError('CONCURRENT_CHANGE', '当前消息不支持预先确认写入，请重新核对。', 409)
-      if (accessMode !== 'readOnly' && directAccess) await directAccess(target, 'write')
+      const secondaryOnly = await checkAssignedAccess(ctx, directAccess, target, accessMode, boardProjects)
       const edit = accessMode === 'fullAccess'
-      const needsUpfrontWriteClaim = !useHome && edit && !isDelegationRun && !coordinating
+      const needsUpfrontWriteClaim = !secondaryOnly && !useHome && edit && !isDelegationRun && !coordinating
       if (internal?.delegation && !internal.delegation.homeDelegation && accessMode !== 'readOnly' && !internal.delegation.treeRoot)
         throw new WorkbenchError('CONFLICT','缺少受管工作树，不能启动可写委派。',409)
       const checkoutRoot = internal?.delegation?.treeRoot ?? checkoutSnapshot?.path ?? null
@@ -307,15 +310,13 @@ export async function startRound(
       const convSandboxMode: AgentSandboxMode = conv.sandboxMode === 'required' ? 'required' : 'off'
       const sandboxMode: AgentSandboxMode = convSandboxMode === 'required' || (channel && options.defaultSandbox)
         ? 'required' : 'off'
-      const sandboxTriggerSource: 'none' | 'session' | 'channel' | 'assistant' = sandboxMode === 'off'
-        ? 'none'
-        : channel
-          ? (convSandboxMode === 'required' ? 'channel' : 'assistant')
-          : 'session'
+      const sandboxTriggerSource = sandboxMode === 'off' ? 'none' :
+        channel ? (convSandboxMode === 'required' ? 'channel' : 'assistant') : 'session'
+      const boardTask = !!boardProjects || !!internal?.readonlyTaskProjects
       const extensions = roundExtensions({
         checkoutRoot, homeRoot: useHome ? homeMaps[0]?.root ?? null : null, folderScope, accessMode, sandboxMode,
         filesOnly: !!runtimeRegistry.get(host)?.ordinaryOnly || !!workspace?.fileOnly && useHome,
-        controlled: !!(channelMaterials || dedicated || coordinating || channelChild || channelSummary || group || internal?.delegation?.treeRoot),
+        controlled: !!(boardTask || channelMaterials || dedicated || coordinating || channelChild || channelSummary || group || internal?.delegation?.treeRoot),
         independent: !!group,
       })
       const probe = await runtimeRegistry.probe(host, { dataDir: ctx.store.directory, selectedModel: requestedModel })
@@ -415,7 +416,7 @@ export async function startRound(
         useHome,
         fromQueuedNote,
         resolvedModelVision,
-        controlledOnly: !!group || channelMaterials || dedicated || runtimeRegistry.get(host)?.ordinaryOnly || coordinating || !!channelChild || channelSummary,
+        controlledOnly: boardTask || !!group || channelMaterials || dedicated || runtimeRegistry.get(host)?.ordinaryOnly || coordinating || !!channelChild || channelSummary,
         actualModel,
       })
       await verifySpecDispatch(ctx, parsed, internal, checkoutSnapshot?.projectId, folderScope, requested)
@@ -492,6 +493,7 @@ export async function startRound(
           fromQueuedNote,
           grantId: null,
           taskAccess, accessMode,
+          ...(boardProjects ? { boardProjects } : {}),
           ...(ordinary ? { operations: { ...intent,
             facts: accessMode === 'readOnly' ? [] : intent.facts.filter(path => folderScope?.mode !== 'selected' ||
               Object.keys(folderScope.directories).some(dir => path.startsWith(dir + '/'))),
@@ -675,13 +677,14 @@ export async function startRound(
         const diffs = new Map<string, FileDiffRecord>()
         const waiters = new Map<string, RoundWaiter>()
         const nextRoundCount = rounds.length + 1
-        const channelAccess = channel?.scenarioHome && isDirect && verify && !parsed.channelProject && !channelSummary &&
+        const channelAccess = channel && isDirect && verify && (!parsed.channelProject || internal?.readonlyTaskProjects) && !channelSummary &&
           !internal?.directRetryOf && !internal?.mobileDeviceId && !internal?.matterId ? internal?.workspaceAccess : undefined
         const taskPrompt = taskPromptBuilder(!!preview, usesDesktopDraft, !!previous, continuation,
           trimmedPrompt, professional, { approvedSpec, independent: !!group, delegated: !!channelChild,
             summary: channelSummary, canWrite: accessMode !== 'readOnly' }, boundImages.length)
         const runPromise = executeRound(ctx, {
           channelReaders: channelAccess ? deliveries : undefined,
+          ...(boardProjects ? { boardProjects, secondaryOnly, boardCommands: internal?.boardCommands } : {}),
           limitToPreview: preview || policy?.action === 'question',
           taskAccess,
           perFileApproval: !internal?.matterContinuation,

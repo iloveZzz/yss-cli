@@ -3,9 +3,10 @@ import { confirmed, currentProof, fullySigned, settle, validateScope } from './b
 export { pending, permitted, type BoardContext } from './board-context.js'
 import { linkReferencedProducts } from './board-adoption.js'
 export { command } from './board-command.js'
-import { awaitingBotStart, attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, isAdoptionProduct, isPrivatePlan, supersedes } from '../../../protocol/acceptance-board.js'
+import { awaitingBotStart, attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
 import type { BoardCommand, BoardState, Decision, Scope, Work } from '../../../protocol/acceptance-board.js'
 import { bind, conditionsChanged, impact, subset } from './board-scope.js'
+import { available, claimScope, isDeliveryHistory, overlapReason } from './board-ownership.js'
 export { impact, removed } from './board-scope.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
@@ -100,13 +101,14 @@ export function visible(ctx: BoardContext, state: BoardState): Work[] {
       ...status,
       ...(parallel ? {stage:'进行中' as const, next:'下级工作进行中 · 另有待处理事项'} : {}),
       shared: ctx.shared,
+      deliveryHistory: isDeliveryHistory(ctx, state, t) || undefined,
       dispatchTarget: t.creator === ctx.actor ? t.dispatchTarget : undefined,
       dispatchRequest: t.creator === ctx.actor ? t.dispatchRequest : undefined,
       manualActor: undefined,
-      canResumeSelf: manage && !status.blocked && canResumeSelf(ctx, t),
+      canResumeSelf: manage && !status.blocked && canResumeSelf(ctx, t) && available(ctx, state, t),
       canDispatch: manage && t.stage === '待开始' && t.creator === ctx.actor && !!t.executor && t.executor !== 'human' &&
         !t.hidden && !status.blocked && !active(t) && !t.decisions.some(d => pending(d,ctx.now)) &&
-        !reviewConflict(state.tasks,t,t.executor),
+        !reviewConflict(state.tasks,t,t.executor) && available(ctx, state, t),
       signoffs: manage ? t.signoffs : undefined,
       confirmed: manage && t.needsAcceptance && !status.blocked ? confirmed(ctx, allowed, t) : undefined,
       parent: ids.has(t.parent) ? t.parent : '',
@@ -259,23 +261,11 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       if (a.owner !== actor || a.parent || a.initialBot || a.needsAcceptance ||
           !scope?.clauses.length || ctx.reader(scope.spec)?.version !== scope.version) inaccessible()
     }
-    if ((a.startSelf || a.dispatchRequest) && scope && !a.independent) {
-      const existing = state.tasks.filter(w => permitted(ctx,w,'view') && !w.hidden && !isPrivatePlan(w) &&
-        w.scope?.spec === scope.spec && w.scope.version === scope.version && w.scope.path === scope.path &&
-        w.stage !== '已结束' && w.scope.clauses.some(c => scope.clauses.includes(c)))
-      const first = existing[0]
-      if (a.startSelf && existing.length === 1 && first.owner === actor && !impact(ctx,first.scope).blocked &&
-          scope.clauses.every(c => first.scope!.clauses.includes(c))) {
-        state.receipts.push({ key:cmd.key, actor, digest, task:first.id })
-        return first.id
-      }
-      if (existing.some(w => a.startSelf || scope.clauses.every(c => w.scope!.clauses.includes(c))))
-        conflict('已有相关工作，请刷新并核对范围，或选择独立复验。')
+    const existing = claimScope(ctx, state, a, scope, cmd.key)
+    if (existing) {
+      state.receipts.push({ key: cmd.key, actor, digest, task: existing.id })
+      return existing.id
     }
-    if (scope && !isPrivatePlan(a) && state.tasks.some(w => w.scope?.spec === scope.spec &&
-        w.scope.version === scope.version && w.scope.path === scope.path &&
-        w.delivery?.some(d => d.status === 'running' && scope.clauses.includes(d.clause))))
-      conflict('所选条款正在由 Bot 推进，请查看原任务。')
     t = {
       ...(a.dispatchRequest ? {dispatchRequest:a.dispatchRequest,dispatchTarget:a.dispatchTarget} : {}),
       ...(a.completion ? {completion:a.completion} : {}),
@@ -352,6 +342,13 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       !['stage', 'resumeSelf', 'submit', 'share', 'correct', 'evidence', 'adopt', 'remind', 'move'].includes(a.kind)
     )
       conflict('请先明确续办原目标。')
+    // Existing receipts may still arrive while resolving a legacy overlap.
+    // Only taking on new work or reviving a finished inspection needs a slot.
+    const claim = a.kind === 'resumeSelf' || a.kind === 'assign' || a.kind === 'attachBot' ||
+      (a.kind === 'stage' && (a.stage === '待开始' || a.stage === '进行中')) ||
+      (a.kind === 'attempt' && !t.attempts.some(r => r.job === a.attempt.job)) ||
+      ((a.kind === 'submit' || a.kind === 'ask') && (ended || isDeliveryHistory(ctx, state, t)))
+    if (claim && !available(ctx, state, t)) conflict(overlapReason)
     for (const d of t.decisions) {
       if (a.kind === 'owner') continue
       if (!d.reuseAfterExit) continue
@@ -415,6 +412,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         const proposed = state.tasks.map(w=> changes.has(w) ? {...w,scope:changes.get(w)} : w)
         for(const [original,value] of changes) {
           const next={...original,scope:value}
+          if (!available(ctx, { ...state, tasks: proposed }, next)) conflict(overlapReason)
           if(original.signoffs) validateScope(original.signoffs,value)
           checkParent(ctx,proposed,next,next.parent)
           if(proposed.some(c=>c.parent===next.id && !contains(next,c))) conflict('新范围不能承接已有子项。')

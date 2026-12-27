@@ -324,7 +324,7 @@ export async function startServer(
   registerBotTraceDiagnosisRoutes(app, ctx)
   registerTeamRoutes(app, ctx)
   const board=registerAcceptanceBoard(app, ctx)
-  registerBoardProgress(app, ctx)
+  registerBoardProgress(app, ctx, board.reserved)
   lifetime.add('acceptance-board',board.close)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx,board.prepare)

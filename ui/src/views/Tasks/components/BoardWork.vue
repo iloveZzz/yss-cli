@@ -15,10 +15,10 @@ import { isPrivatePlan, awaitingBotStart, boardPrompt, workStatus, attemptFinish
 import { readSpec, type Reader } from '@/services/spec-reader'
 import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
-import { currentReceipt, phaseNames, selectedScope, takeover, type ProgressIntent } from '../schemas/delivery'
+import { currentReceipt, phaseNames, takeover, type ProgressIntent } from '../schemas/delivery'
 import type { ProgressRun } from '@yss/protocol/board-progress'
 import { person, executor, choices, fromEvidence } from '../schemas/board'
-const props = defineProps<{ selected:string[]; prepared?:string[]; runs?: ProgressRun[]; canAdvance:boolean; progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
+const props = defineProps<{ selected:string[]; runs?: ProgressRun[]; canAdvance:boolean; progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
 const emit = defineEmits<{
   progress:[intent:ProgressIntent]
   configureChannel: []
@@ -85,8 +85,7 @@ const managed = computed(() => !!t.value.delivery?.length)
 const partial = computed(() => !!t.value.delivery?.some(d => d.partial))
 const delivering = computed(() => t.value.delivery?.some(d => d.status==='running'))
 const remaining = computed(() => t.value.scope?.clauses.filter(c => !t.value.delivery?.some(d => d.clause===c)) ?? [])
-const awaitingSetup = computed(() => props.canAdvance && remaining.value.some(id => props.prepared?.includes(id)))
-const unassigned = computed(() => remaining.value.filter(id => !props.prepared?.includes(id) && !props.runs?.some(r => r.clause===id)))
+const unassigned = computed(() => remaining.value.filter(id => !props.runs?.some(r => r.clause===id)))
 const stateNames = { running:'推进中', passed:'曾通过，待核实当前证据', blocked:'受阻', failed:'未通过', paused:'已暂停' }
 const currentDelivery = computed(() => t.value.delivery?.map(item => {
   const run = props.runs?.find(r => r.id === item.run)
@@ -174,10 +173,10 @@ const history = ref<HTMLDetailsElement>()
 const childButton = ref<HTMLElement>()
 const pending = computed(() => t.value.decisions.find(d => actionable(t.value,d,props.board)))
 const offerBot = computed(() => props.canAdvance && manage.value && !isPrivatePlan(t.value) &&
-  !ended.value && (awaitingSetup.value || unassigned.value.length > 0) && !t.value.blocked && !activeAttempt.value && !pending.value &&
+  !ended.value && !t.value.deliveryHistory && unassigned.value.length > 0 && !t.value.blocked && !activeAttempt.value && !pending.value &&
   !t.value.needsAcceptance && !t.value.completion && !t.value.parent && !t.value.dispatchRequest)
 const primaryAction = computed(() => {
-  if (delivering.value || ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
+  if (delivering.value || t.value.deliveryHistory || ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
   if (pendingBot.value || (!t.value.personal && !t.value.executor && t.value.stage === '待开始')) return ''
   if (t.value.stage === '等待中') return '解除等待'
   if (t.value.stage === '待开始') return t.value.personal ? '开始跟进' : '开始处理'
@@ -372,7 +371,8 @@ function sendReview() {
       {{ executor(t, board) }}</small
     >
     <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
-    <BoardStatus :task="t">
+    <small v-if="t.deliveryHistory">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
+    <BoardStatus v-else :task="t">
       <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
       <small v-if="t.completion">本轮完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}</small>
       <span v-if="t.comparison">{{ t.comparison }}</span>
@@ -399,10 +399,8 @@ function sendReview() {
     <fieldset :disabled="busy || stale">
       <div class="acb-line work-primary">
         <Button v-if="offerBot && unassigned.length" @click="emit('progress',takeover(unassigned,selected))">
-          <Bot />{{ managed || awaitingSetup ? '核对剩余 '+unassigned.length+' 条' : '让 Bot 接手续办' }}
+          <Bot />{{ managed ? '验收剩余 '+unassigned.length+' 条' : '交给助手验收' }}
         </Button>
-        <Button v-if="offerBot && awaitingSetup && prepared" :variant="unassigned.length ? 'outline' : 'default'"
-          @click="emit('progress',{action:'prepare',scope:selectedScope(prepared)})"><ListChecks />查看准备清单</Button>
         <Button v-if="!pending && manage && !ended && !t.personal && !t.executor && !t.blocked && !activeAttempt" :variant="offerBot ? 'outline' : 'default'" @click="reveal(handoffPanel)">配置助手或人工接管</Button>
         <Button v-if="pending" @click="focusPending">{{ pending.review ? '查看成果并验收' : '直接答复' }}</Button>
         <Button v-if="primaryAction" :variant="offerBot ? 'outline' : 'default'" @click="updateStage(t.stage === '待确认' ? '待确认' : '进行中')">{{ primaryAction }}</Button>

@@ -9,6 +9,7 @@ import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
 export type TeamForgeRecordKind =
   | 'acceptanceBoard'
+  | 'acceptanceObservation'
   | 'mrTriageBinding'
   | 'mrTriageItem'
   | 'mrTriageDraft'
@@ -19,7 +20,7 @@ const looseObjectSchema = z.record(z.string(), z.unknown()) as z.ZodType<ModelRo
 const identifiedObjectSchema = z.object({ id: z.string().min(1) }).passthrough() as unknown as z.ZodType<ModelRow>
 
 /**
- * Single-writer strongly-typed repository & Forge sources facade for `team-forge` (6 extension record kinds).
+ * Single-writer strongly-typed repository & Forge sources facade for `team-forge` (7 extension record kinds).
  * Enforces Write-Strict Zod validation + Read-Tolerant list quarantine + Fail-Closed RMW (`findForWrite`).
  */
 export class TeamForgeRepository {
@@ -32,6 +33,7 @@ export class TeamForgeRepository {
   ) {
     const kinds: TeamForgeRecordKind[] = [
       'acceptanceBoard',
+      'acceptanceObservation',
       'mrTriageBinding',
       'mrTriageItem',
       'mrTriageDraft',

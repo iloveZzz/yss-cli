@@ -2,10 +2,14 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { normalizeRelativePath } from '../../../kernel/paths.js'
 import { digest, identifier, sha256, WorkbenchError } from '../../../protocol.js'
+import type { TreeChange } from '../worktree/delegation-worktree.js'
 
 /** Workbench-owned text blobs only. Callers cannot supply filesystem roots, links or commands. */
 export interface VerificationInputs {
   digest: string
+  /** Local-only material for the detached verifier checkout. Never serialized
+   * into the upstream manifest, sent to a Bot, or applied to the user's tree. */
+  trialOverlay?: { projectId: string; baseline: string; changes: TreeChange[] }
   manifest?: {
     specDigest: string
     candidates: { projectId: string; snapshot: string; baseline: string; changes: { path: string; deleted: boolean; executable: boolean }[] }[]

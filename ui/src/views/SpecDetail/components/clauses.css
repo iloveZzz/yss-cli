@@ -35,12 +35,10 @@
   .clause-support > section + section { border:0; padding:0 }
   .reader-actions { width:100% }
 }
-@container reader (max-width:719px) {
-  .clause-panel { grid-template-columns:minmax(0,1fr) }
-  .clause-aside { border:none }
-  .clause-title { gap:11px }
-  .clause-title img { width:44px }
-}
+.clause-panel.narrow { grid-template-columns:minmax(0,1fr) }
+.clause-panel.narrow .clause-aside { border:none }
+.clause-panel.narrow .clause-title { gap:11px }
+.clause-panel.narrow .clause-title img { width:44px }
 
 .clause-field :deep(.md-toggle) { display:none }
 .clause-field :deep(p) { margin:0 }

@@ -10,16 +10,31 @@ const runtimeRoots = ['/usr', '/bin', '/sbin', '/System', '/Library/Apple', '/Li
 const supervisedCommand = `
   const {spawn} = require('node:child_process');
   const [program, ...argv] = process.argv.slice(1);
+  const cleanup = process.env.YSS_TEST_CLEANUP === '1';
+  if (cleanup) process.on('SIGTERM', () => {});
+  delete process.env.YSS_TEST_CLEANUP;
   const stop = () => { try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(1); } };
-  process.stdin.on('end', stop).on('error', stop).resume();
+  let closing = false;
+  const disconnected = () => {
+    if (closing) return;
+    closing = true;
+    if (!cleanup) return stop();
+    // Let the approved wrapper reach its finally block even if the desktop
+    // application itself was closed and only the pipe reports the shutdown.
+    try { process.kill(-process.pid, 'SIGTERM'); } catch { return stop(); }
+    setTimeout(stop, 10000);
+  };
+  process.stdin.on('end', disconnected).on('error', disconnected).resume();
   const child = spawn(program, argv, {stdio:['ignore','inherit','inherit']});
   child.once('error', error => { process.stderr.write(error.message + '\\n'); process.exit(127); });
   child.once('exit', (code, signal) => {
-    if (signal) process.kill(process.pid, signal);
+    if (signal && !cleanup) process.kill(process.pid, signal);
     else process.exit(code ?? 1);
   });
 `;
 const runtimePath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
+export const runnerPath = (required:boolean) => required ? runtimePath :
+  [...new Set([...(process.env.PATH ?? '').split(delimiter).filter(Boolean), ...runtimePath])]
 
 export function homeCommandAvailable(sandboxMode: 'off' | 'required' = 'off') {
   if (sandboxMode === 'required') {
@@ -33,14 +48,15 @@ export async function runHomeCommand(
   argv: readonly string[],
   signal: AbortSignal,
   authorize: () => Promise<void>,
-  options: { onStarted?: () => void, timeoutMs?: number, sandboxMode?: 'off' | 'required' } = {},
+  options: { onStarted?: () => void, timeoutMs?: number, sandboxMode?: 'off' | 'required',
+    testRunner?: boolean; excludeRoots?:string[]; cleanup?:boolean; loopback?:boolean } = {},
 ) {
   const useSandbox = options.sandboxMode === 'required'
   if (useSandbox && !homeCommandAvailable('required')) {
     throw new WorkbenchError('NOT_READY', '当前宿主缺少特别指定的 Home 命令沙箱隔离能力。', 503)
   }
   const executable = argv[0]
-  if (!executable || !/^[A-Za-z0-9_.+-]+$/.test(executable)) {
+  if (!executable || (!/^[A-Za-z0-9_.+-]+$/.test(executable) && !(options.testRunner && executable === './mvnw'))) {
     throw new WorkbenchError('INVALID_INPUT', '请用程序名和独立参数指定命令。', 400)
   }
   // Remote actions belong to the user's explicitly authorized Git, deployment or publication entry.
@@ -62,7 +78,10 @@ export async function runHomeCommand(
   const executableNode = realpathSync(process.execPath)
   const scratch = useSandbox ? realpathSync(mkdtempSync(join(tmpdir(), 'yss-home-command-'))) : null
   try {
-    const spawnCmd = useSandbox ? sandbox : executableNode
+    // For a standalone observation, deny access to every other member at
+    // the OS boundary. Never relax a channel that already requires confinement.
+    const fence = !useSandbox && options.testRunner && options.excludeRoots
+    const spawnCmd = useSandbox || fence ? sandbox : executableNode
     const spawnArgs = useSandbox
       ? [
           '-D', 'ROOT=' + root, '-D', 'SCRATCH=' + scratch!, '-D', 'NODE=' + executableNode,
@@ -88,8 +107,23 @@ export async function runHomeCommand(
           ].join('\n'),
           executableNode, '-e', supervisedCommand, '--', ...command,
         ]
-      : ['-e', supervisedCommand, '--', ...command]
-    const directPath = [...new Set([...(process.env.PATH ? process.env.PATH.split(delimiter).filter(Boolean) : []), ...runtimePath])].join(delimiter)
+      : fence ? [
+        ...fence.flatMap((path,i)=>['-D','PEER'+i+'='+path]),
+        '-D','ROOT='+root,
+        '-p',[
+          '(version 1)', '(allow default)',
+          ...fence.map((_,i)=>'(deny file-read* file-write* (subpath (param "PEER'+i+'")))' ),
+          '(deny network-outbound (remote tcp "*:*") (remote udp "*:*"))',
+          ...(options.loopback ? ['(allow network-outbound (remote tcp "localhost:*"))'] : []),
+          '(deny file-write* (subpath (param "ROOT")))',
+          '(allow file-write* (require-all (subpath (param "ROOT")) (regex #"/(target|node_modules/[.]vite[^/]*)(/|$)")))',
+          '(deny file-write* (regex #"/[.]git(/|$)"))',
+        ].join('\n'), executableNode,'-e',supervisedCommand,'--',...command,
+      ] : ['-e', supervisedCommand, '--', ...command]
+    const directPath = runnerPath(false).join(delimiter)
+    // Native tests need local runtimes and caches, never the desktop server's
+    // model credentials, proxy tokens, Node preload flags or inherited agents.
+    const testEnv = /^(?:HOME|USER|LOGNAME|TMPDIR|TEMP|TMP|LANG|SystemRoot|ComSpec|USERPROFILE|APPDATA|LOCALAPPDATA|JAVA_HOME|MAVEN_USER_HOME|XDG_CACHE_HOME|PLAYWRIGHT_BROWSERS_PATH|ELECTRON_RUN_AS_NODE)$/i
     const spawnEnv = useSandbox
       ? {
           PATH: runtimePath.join(delimiter),
@@ -101,13 +135,16 @@ export async function runHomeCommand(
           CI: '1',
         }
       : {
-          ...process.env,
+          ...(options.testRunner
+            ? Object.fromEntries(Object.entries(process.env).filter(([name])=>testEnv.test(name)))
+            : process.env),
+          ...(options.cleanup ? { YSS_TEST_CLEANUP:'1' } : {}),
           PATH: directPath,
           LC_ALL: 'en_US.UTF-8',
           GIT_TERMINAL_PROMPT: '0',
           CI: '1',
         }
-    return await new Promise<{ code: number | null, signal: NodeJS.Signals | null, output: string, reason?: string }>((resolve, reject) => {
+    return await new Promise<{ code: number | null, signal: NodeJS.Signals | null, output: string, truncated?: boolean, reason?: string }>((resolve, reject) => {
       const child = spawn(spawnCmd, spawnArgs, {
         cwd: root,
         env: spawnEnv,
@@ -130,10 +167,15 @@ export async function runHomeCommand(
         if (ended || reason) return
         reason = cause
         kill('SIGTERM')
-        killTimer = setTimeout(() => kill('SIGKILL'), 1500)
+        killTimer = setTimeout(() => kill('SIGKILL'), options.cleanup ? 10000 : 1500)
       }
       const abort = () => stop('命令已取消。')
-      const append = (data: string) => { output = (output + data).slice(-24000) }
+      let truncated = false
+      const cap = options.testRunner ? 3_000_000 : 24000
+      const append = (data: string) => {
+        truncated ||= output.length + data.length > cap
+        output = (output + data).slice(-cap)
+      }
       child.stdout.setEncoding('utf8').on('data', append)
       child.stderr.setEncoding('utf8').on('data', append)
       const limit = setTimeout(() => stop('命令超时。'), options.timeoutMs ?? 240000)
@@ -155,7 +197,7 @@ export async function runHomeCommand(
       child.once('error', error => { clean(); reject(error) })
       child.once('close', (code, childSignal) => {
         clean()
-        resolve({ code, signal: childSignal, output, ...(reason ? { reason } : {}) })
+        resolve({ code, signal: childSignal, output, ...(truncated ? {truncated} : {}), ...(reason ? { reason } : {}) })
       })
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()

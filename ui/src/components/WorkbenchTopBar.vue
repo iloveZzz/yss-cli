@@ -172,10 +172,10 @@ function onHeaderDoubleClick(event: MouseEvent) {
       <div v-else class="topbar-ordinary-center">
         <nav class="topbar-crumbs topbar-no-drag" aria-label="当前位置">
           <template v-for="(crumb, index) in breadcrumbs" :key="`${crumb.label}-${index}`">
-            <RouterLink v-if="crumb.to" :to="crumb.to" class="topbar-crumb-link truncate">
+            <RouterLink v-if="crumb.to" :to="crumb.to" :title="crumb.label" class="topbar-crumb-link truncate">
               {{ crumb.label }}
             </RouterLink>
-            <span v-else class="topbar-crumb-text truncate">{{ crumb.label }}</span>
+            <span v-else class="topbar-crumb-text truncate" :title="crumb.label">{{ crumb.label }}</span>
             <span class="topbar-crumb-sep" aria-hidden="true">/</span>
           </template>
           <span class="topbar-crumb-current truncate" :title="currentTitle">{{ currentTitle }}</span>
@@ -379,6 +379,12 @@ function onHeaderDoubleClick(event: MouseEvent) {
   line-height: 1.3;
 }
 .topbar-crumb-link,
+.topbar-crumb-text,
+.topbar-crumb-current {
+  flex: 1 1 0;
+  max-inline-size: max-content;
+}
+.topbar-crumb-link,
 .topbar-crumb-text {
   color: var(--brand-color-text-secondary);
   font-weight: 500;
@@ -500,6 +506,7 @@ function onHeaderDoubleClick(event: MouseEvent) {
 
 @media (width < 880px) {
   .topbar-search-pill {
+    flex: none;
     inline-size: auto;
     padding-inline: 7px;
   }

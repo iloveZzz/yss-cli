@@ -124,6 +124,7 @@ export type BoardDelivery = {
 }
 
 export type Work = {
+  deliveryHistory?: boolean
   signoffs?: Signoff[]
   // Computed on read against evidence accessible to this viewer.
   confirmed?: string[]

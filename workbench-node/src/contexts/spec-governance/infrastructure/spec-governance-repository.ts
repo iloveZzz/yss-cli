@@ -1,5 +1,7 @@
 import { mergeInteractions } from '../../../protocol/bot-interactions.js'
 import { defaultAppearance, storedAppearance, type AppearanceChange, type AppearanceEntry } from '../../../protocol/appearance.js'
+import { taskHome } from './task-home.js'
+import { channelHomeBindings } from './channel-home-bindings.js'
 import { discussion } from './spec-discussion.js'
 import type { z } from 'zod'
 import { receiptHistory } from '../../../kernel/storage/history.js'
@@ -126,6 +128,14 @@ export class SpecGovernanceRepository {
 
   recordedHomes() {
     return recordedHomes(this.store)
+  }
+
+  taskHome(source: string, allowed: Set<string>) {
+    return taskHome(this.workbench, source, allowed)
+  }
+
+  channelHomeBindings(main: string, pinnedHomeId?: string) {
+    return channelHomeBindings(this.workbench, main, pinnedHomeId)
   }
 
   bindHome(body: unknown) {

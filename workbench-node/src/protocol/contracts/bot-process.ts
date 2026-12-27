@@ -31,6 +31,10 @@ export function confirmationTool(operation?: string) {
 export function processAction(row: ProcessRow) {
   const op = row.operation?.replace(/^mcp__yss__/, '')
   if (op === 'channel_home' || op === 'home_workspace') {
+    if (op === 'channel_home') {
+      const action = /^(?:action=)?(run|edit|write)(?:\s|$)/.exec(row.text)?.[1]
+      if (action) return action === 'run' ? 'command' : action
+    }
     if (op === 'home_workspace') {
       const labels: Record<string, string> = { 读文件: 'read', 列目录: 'list', 写文件: 'write', 编辑文件: 'edit', 运行命令: 'command' }
       const label = row.text.split(' · ', 1)[0]

@@ -1,7 +1,7 @@
-import { sha256 } from '../../../protocol.js'
-import type { ProgressConfig, ProgressJob, ProgressRun, ProgressScope } from '../../../protocol/board-progress.js'
+import { sha256, WorkbenchError } from '../../../protocol.js'
+import type { ProgressRequest, ProgressConfig, ProgressJob, ProgressRun, ProgressScope } from '../../../protocol/board-progress.js'
 import type { SpecReader } from '../../../protocol/spec-reader.js'
-import { conflict, removedBoardClause } from '../../../contexts/team-forge/index.js'
+import { conflict, inaccessible, removedBoardClause } from '../../../contexts/team-forge/index.js'
 import type { DeliveryRoutesContext } from '../context.js'
 import type { Context, load } from './acceptance-board-source.js'
 
@@ -10,8 +10,12 @@ export type Board = ReturnType<typeof load>
 export type Target = ProgressConfig['targets'][number]
 export type Seat = { channel: string; conversation: string; bot: string; tag: string; project: string }
 export type Binding = {
+  home?: { id: string; revision: string; members: { project: string; entry: string; role: string; writable: boolean }[]
+    developer?: Seat; command: boolean; permission: string; accessRevision: string }
+  inputs?: ProgressConfig['inputs']
   host?: Seat
   worktrees?: string[]
+  locations?: Record<string, string>
   review: Seat
   joint: string
   checkouts: Record<string, string>
@@ -25,10 +29,13 @@ export type Candidate = {
   written?: WriteReceipt
   pending?: boolean
 }
-export type Dispatch = ProgressJob & { request: string; key: string; promptDigest: string; channel: string }
+export type Dispatch = ProgressJob & { request: string; key: string; promptDigest: string; channel: string; homeProjects?: string[] }
+export type TestCommand = (input: { project:string; argv:string[]; root:string; signal:AbortSignal
+  sandboxMode?:'required'|'off'; prepare?:'scripts'|'build'|'all'; verifyScope?:()=>Promise<void> }) => Promise<string>
 export type Step = 'current' | 'develop' | 'candidate' | 'write' | 'actual'
 export type State = Omit<ProgressRun, 'jobs'> & {
   jobs: Dispatch[]
+  owner?: { channel: string; bot: string }
   spec: string
   version: string
   binding: string
@@ -38,6 +45,11 @@ export type State = Omit<ProgressRun, 'jobs'> & {
   checks?: string[]
   failures?: string[]
   diagnosis?: string
+  checkedInput?:string
+  homeScope?:string
+  counterexamples?:{project:string; path:string; name:string; index:number; assertion?:string}[]
+  homeProof?: import('./board-progress-home-run.js').Proof
+  failureChecks?: Record<string, string[]>
   baseline?: string
   validated?: string
   pendingCheck?: { combination: string; at: string; receipt?: string; source?: 'direct' | 'batch' }
@@ -45,7 +57,7 @@ export type State = Omit<ProgressRun, 'jobs'> & {
   // Keep the last proven write per repository even when only one side is repaired.
   previous: Record<string, Candidate>
 }
-export type Book = { spec: string; version: string; config: ProgressConfig; binding: string; runs: State[] }
+export type Book = { temporary?: boolean; spec: string; version: string; config: ProgressConfig; binding: string; runs: State[] }
 export const hash = (data: unknown) => sha256(JSON.stringify(data))
 export const active = (run: ProgressRun) => !['passed', 'paused', 'blocked', 'failed', 'stopped'].includes(run.phase)
 export function scopeRows(reader: SpecReader, scope: ProgressScope) {
@@ -63,9 +75,50 @@ export function scopeRows(reader: SpecReader, scope: ProgressScope) {
   return [...new Map(items.map((c) => [c.id, c])).values()]
 }
 
+// Stable while this assignment is in flight. A heartbeat or receipt must not
+// race a pause. A subsequent continuation always gets a different event.
+export const pauseToken = (run:State) =>
+  hash(['pause',run.id,run.binding,run.task,run.batch,run.issued,run.events?.at(-1)])
+
+// A commit is a test input, not a new identity or a new write permission.
+// Keep the original actor, worktrees, branches, Home membership and seats pinned.
+export function verificationScope(s:Session) {
+  const {binding,config}=s
+  if (!binding.home?.command || !binding.locations || !config.automatic || !config.verificationOnly ||
+      binding.home.developer || config.targets.length || binding.home.permission!=='fullAccess') return
+  return hash([s.identity,s.spec,s.version,config,{...binding,checkouts:binding.locations}])
+}
+
+// Old records do not carry that narrower scope. Never infer a grant from a
+// digest mismatch. Offer a fresh, explicit, read-only action for exactly the
+// same visible projects, reviewer, and channel, tied to the current preview.
+export function currentTarget(r:State,s:Session) {
+  if (r.homeScope || !verificationScope(s) || hash(r.config ?? null)!==hash(s.config) ||
+      r.phase==='stopped' || r.phase==='passed' || r.needsDecision || r.step!=='current' ||
+      hash([...r.projects].sort())!==hash(Object.keys(s.binding.checkouts).sort()) ||
+      r.jobs.some(j=>j.channel!==s.binding.review.channel || j.bot!==s.binding.review.bot ||
+        j.conversation!==s.binding.review.conversation || j.stage!=='Home 验收')) return
+  return hash(['verify-current',hash(r),s.identity,s.spec,s.version,s.binding,verificationScope(s)])
+}
+
+export function canInspectCurrent(r:State,s:Session,command:ProgressRequest) {
+  if (command.action!=='resume') return false
+  if (r.homeScope) return r.homeScope===verificationScope(s)
+  const token=command.currentTargets?.[r.id]
+  return !!token && token===currentTarget(r,s)
+}
+
+export function recordControl(run:State, action:NonNullable<State['events']>[number]['action'], at:string, batch:string) {
+  const events = run.events ??= []
+  if (!events.length && run.issued && action!=='start')
+    events.push({action:'start',at:run.issued,batch:run.batch ?? run.issued})
+  events.push({at,action,batch})
+}
+
 export function projectRun(run: State): ProgressRun {
   const { id, clause, task, phase, reason, round, updated, projects, evidence } = run
-  const jobs = run.jobs.map(({ project, bot, job, conversation, stage, status }) => ({
+  const jobs = run.jobs.map(({ project, bot, job, conversation, stage, status, channel }) => ({
+    channel,
     project,
     bot,
     job,
@@ -73,13 +126,24 @@ export function projectRun(run: State): ProgressRun {
     stage,
     status,
   }))
-  return { id, clause, task, phase, reason, round, updated, projects, evidence, jobs,
-    config: run.config, batch: run.batch, issued: run.issued, token: hash(run) }
+  // Older books have no classification. Only recover a change from a known
+  // runner diagnostic, never from an arbitrary match in a reviewer's text.
+  const legacyChange = run.config?.automatic && !run.needsDecision &&
+    reason === '核验期间受测内容发生变化，已保留原检查记录。' &&
+    !run.evidence.some(ev => ev.detail === reason)
+  const interrupted=run.config?.automatic && !run.needsDecision && jobs.at(-1)?.status==='failed' &&
+    reason==='原作业未完成，请查看执行回执并核实退出状态。'
+  const blocker = phase === 'blocked' ? run.blocker ?? (legacyChange ? 'changed' : interrupted ? 'interrupted' :
+    run.config?.automatic && !run.needsDecision && run.evidence.at(-1)?.detail === reason &&
+    run.evidence.at(-1)?.result === 'unverified' ? 'evidence' : undefined) : undefined
+  return { id, clause, task, phase, reason, round, updated, projects, evidence, jobs, blocker, needsDecision: run.needsDecision,
+    config:run.config, batch:run.batch, issued:run.issued, token:hash(run), gap:run.gap ?? (blocker==='evidence' && /真实.{0,5}服务|服务.{0,5}实测|联调环境/.test(reason) ? 'service' : undefined), events:run.events,
+    pauseToken:active(run) ? pauseToken(run) : undefined }
 }
 export type Session = {
   // An interactive command can cover multiple clauses. Neither this cache nor
   // the selected set survives a new command, restart, or revoked authorization.
-  batch?: { selected: Set<string>; observations: Map<string, string> }
+  batch?: { selected: Set<string>; observations: Map<string, string>; sessions?: Map<string, Session>; followed?:Set<string> }
   ctx: Services
   identity: string
   allowed: Set<string>
@@ -97,3 +161,18 @@ export interface Execution extends Session {
   save: () => void
   reader: () => SpecReader
 }
+
+export function validateRuns(runs: State[], command: ProgressRequest, allowed: Set<string>) {
+  const ids = new Set(command.runs)
+  const selected = runs.filter((r) => ids.has(r.id))
+  if (selected.length !== ids.size || selected.some((r) => !r.projects.every((p) => allowed.has(p)))) inaccessible()
+  if (selected.some((r) => command.tokens?.[r.id] !== hash(r) &&
+      (command.action!=='pause' || command.tokens?.[r.id]!==pauseToken(r)))) conflict('执行状态已变化，请核对最新进度后再操作。')
+  if (command.action==='resume' && selected.some(r=>r.phase==='stopped')) conflict('此委托已撤销，不能继续。')
+  if (command.currentTargets && selected.some(r=>!r.config?.automatic || !r.config.verificationOnly))
+    conflict('按当前 Home 验收只适用于原仅验收委托。')
+  return selected
+}
+
+export const progressMessage = (err: unknown) =>
+  err instanceof WorkbenchError ? err.message.slice(0, 400) : '无法核实本次执行。请检查原任务和工程设置。'

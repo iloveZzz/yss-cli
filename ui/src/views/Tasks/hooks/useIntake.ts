@@ -52,6 +52,7 @@ export type IntakeProps = {
   parent?: Work
   showScope?: boolean
   inline?: boolean
+  automatic?: boolean
   origin?: string
   resume?: IntakeView
   mode: string

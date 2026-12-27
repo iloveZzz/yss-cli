@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { ArrowUpRight, Bot, ChevronRight, CircleCheck, CircleDashed, CircleX, FolderGit2, Pause, Play, Settings2, Square } from '@lucide/vue'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { progressLabel } from '../schemas/acceptance'
 import { Button } from '@/components/ui/button'
-import type { ProgressEvidence, ProgressJob, ProgressView } from '@yss/protocol/board-progress'
+import type { ProgressEvidence, ProgressJob, ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import type { BoardSnapshot } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
 import { jobStatusLabels } from '@/services/workbench-platform'
 import { localTime } from '@/features/acceptance-board'
 import { progress } from '../schemas/board'
-import { canResume, inScope, isActive, latestRuns, linkedWork, memberName, needsDecision, outcomeRows, phaseNames, projectName, recordLabel, type ProgressOperation,
+import { actualChannel } from '../schemas/collaboration'
+import { canResume, inScope, isActive, latestRuns, linkedWork, memberName, needsDecision, outcomeRows, projectName, recordLabel, type ProgressOperation,
   type ProgressIntent, type ProgressPanel } from '../schemas/delivery'
+import TrialCases from './TrialCases.vue'
 import ProgressPlan from './ProgressPlan.vue'
 import ProgressList from './ProgressList.vue'
 
@@ -21,14 +25,24 @@ const emit = defineEmits<{
   job:[job:ProgressJob, task:string]; channel:[project:string]; verifier:[project:string, acceptance:boolean]
 }>()
 const plan = useTemplateRef<InstanceType<typeof ProgressPlan>>('plan')
+function activity(run:ProgressRun) {
+  const byProject = new Map<string, ProgressJob[]>()
+  for (const job of run.jobs.slice().reverse()) {
+    if (!job.job) continue
+    const group = byProject.get(job.project) ?? []
+    group.push(job)
+    byProject.set(job.project,group)
+  }
+  return [...byProject].map(([id,jobs]) => ({id, jobs, latest:jobs[0]}))
+}
 function jobState(job: ProgressJob) {
-  if (!job.job) return '待核对作业编号'
   if (job.status === 'stopped') return '已停止'
   if (job.status === 'stopping') return '正在停止'
   if (job.status === 'suspended') return '已挂起'
   return jobStatusLabels[job.status] ?? '等待核实'
 }
 function brief(item: ProgressEvidence) {
+  if (item.check) return item.check.expected
   if (item.stage === '自动写回' && item.result === 'passed') return projectName(props.view, item.detail.split(' · ')[0]) + ' 已写回本地工程'
   if (item.stage === '独立验收' || item.result === 'unverified') return item.detail
   const checks = item.detail.split('\n').filter(line => /^(通过|失败) · /.test(line))
@@ -66,31 +80,67 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
       <section v-for="run in runs" :key="run.id" class="run-detail">
         <h3>{{ run.clause }}　{{ reader?.acs.find(c=>c.id===run.clause)?.title || linkedWork(run,board.tasks)?.title }}</h3>
         <div class="acb-line">
-          <span class="acb-badge" :data-stage="phaseNames[run.phase]">{{ phaseNames[run.phase] }}</span>
+          <span class="acb-badge" :data-stage="progressLabel(run)">{{ progressLabel(run) }}</span>
           <small>{{localTime(run.updated)}}</small>
-          <small v-if="run.round || run.config?.targets.length">写后返修 {{run.round}}/3</small>
+          <small v-if="run.round || run.config?.targets.length">返修 {{run.round}}/{{run.config?.automatic ? 2 : 3}}</small>
           <button v-if="linkedWork(run,board.tasks)" class="accent" @click="emit('open',run.task)">
             任务 #{{linkedWork(run,board.tasks)?.number}}
           </button>
         </div>
-        <small><FolderGit2 aria-hidden="true" /> {{run.projects.map(p=>projectName(view,p)).join('、') || '工程待核对'}}</small>
-        <p v-if="run.reason" class="run-reason" :class="{attention:needsDecision(run)}">{{run.reason}}</p>
-        <small v-if="run.round && canResume(run)">继续复验保留原返修次数。</small>
+        <small v-if="run.config?.automatic">{{memberName(view,run.config.reviewer)}} · {{ run.config.verificationOnly ? '仅验收' : '研发与验收' }}</small>
+        <Collapsible v-if="run.reason.length>110" class="run-reason" :class="{attention:needsDecision(run)}">
+          <CollapsibleTrigger class="reason-toggle">查看完整原因<ChevronRight class="disclosure" /></CollapsibleTrigger>
+          <p class="excerpt">{{run.reason}}</p>
+          <CollapsibleContent><p>{{run.reason}}</p></CollapsibleContent>
+        </Collapsible>
+        <p v-else-if="run.reason" class="run-reason" :class="{attention:needsDecision(run)}">{{run.reason}}</p>
+        <small v-if="!run.config?.automatic && run.round && canResume(run)">继续复验保留原返修次数。</small>
         <div v-if="canWrite && lastRuns.get(run.clause)?.id === run.id" class="acb-line">
-          <Button v-if="isActive(run) || run.phase==='waiting'" variant="outline" :disabled="busy" @click="emit('progress',{action:'pause',runs:[run.id]})"><Pause />暂停</Button>
-          <Button v-else-if="canResume(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
-            <Play />{{run.phase === 'failed' ? '核对反例并复验' : run.phase === 'stopped' ? '核对并恢复' : view.authorizedClauses?.includes(run.clause) ? '继续推进' : '重新授权并继续' }}
+          <Button v-if="!run.config?.automatic && (isActive(run) || run.phase==='waiting')" variant="outline" :disabled="busy" @click="emit('progress',{action:'pause',runs:[run.id]})"><Pause />暂停</Button>
+          <Button v-else-if="!run.config?.automatic && canResume(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
+            <Play />{{run.phase==='failed' ? '核对反例并复验' : view.authorizedClauses?.includes(run.clause) ? '继续推进' : '重新授权并继续'}}
           </Button>
           <Button v-if="!['stopped','passed'].includes(run.phase)" variant="outline" :disabled="busy"
-            @click="emit('progress',{action:'stop',runs:[run.id]})"><Square />停止推进</Button>
-          <button class="accent" @click="emit('progress',{action:'configure',scope:panel.scope})"><Settings2 /> 执行设置</button>
+            @click="emit('progress',{action:'stop',runs:[run.id]})"><Square />撤销此项委托</Button>
+        </div>
+        <Collapsible class="source-detail">
+          <CollapsibleTrigger class="reason-toggle"><FolderGit2 />工程与分工 · {{ run.projects.length }}<ChevronRight class="disclosure" /></CollapsibleTrigger>
+          <CollapsibleContent>
+        <small>{{run.projects.map(p=>projectName(view,p)).join('、') || '工程待核对'}}</small>
+        <small v-if="!run.config?.automatic && run.config && !run.config.targets.length">只读验收 · {{run.config.inputs?.some(i=>i.files?.length) ? '含本次确认的本机快照' : '仅已提交版本，已排除人工改动'}}</small>
+        <div v-for="input in run.config?.inputs" :key="input.project" class="tested">
+          <b>{{projectName(view,input.project)}}</b>
+          <small> · {{run.config?.automatic ? '关联工程' : input.files?.length ? '选入本机改动' : '只读受测'}}{{input.head ? ' · '+input.head.slice(0,12) : ''}}</small>
+          <small v-for="file in input.files" :key="file.path">{{file.path}} · {{ file.digest.slice(0,12) }}</small>
+        </div>
+        <button v-if="canWrite && !run.config?.automatic && lastRuns.get(run.clause)?.id===run.id" class="accent" @click="emit('progress',{action:'configure',scope:panel.scope})"><Settings2 /> 验收偏好</button>
+          </CollapsibleContent>
+        </Collapsible>
+        <div v-if="run.jobs.some(j=>j.job)" class="job-list">
+          <b><Bot /> 执行作业 · {{run.jobs.filter(j=>j.job).length}}</b>
+          <Collapsible v-for="{id,jobs,latest} in activity(run)" :key="id">
+            <CollapsibleTrigger class="detail-toggle">
+              <b>{{ projectName(view,id) }} · {{latest.stage}}</b>
+              <small>{{jobState(latest)}}</small>
+              <ChevronRight class="disclosure" />
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+            <div v-for="(job,index) in jobs" :key="job.job || index" class="acb-line">
+              <div class="grow">
+                <b>{{actualChannel(board,view,job)}} · {{memberName(view,job.bot)}}</b>
+                <small>{{job.stage}} · {{jobState(job)}}</small>
+              </div>
+              <button v-if="job.conversation && job.job" class="accent" :title="job.job"
+                @click="emit('job',job,run.task)">原作业 {{job.job.slice(0,8)}} <ArrowUpRight /></button>
+            </div>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
         <b v-if="run.evidence.length">验收依据与回执 · {{run.evidence.length}}</b>
         <small v-else><CircleDashed /> 暂无验收依据</small>
         <div v-if="run.evidence.length" class="proof-list">
-          <details v-for="(item,index) in [...run.evidence].reverse()" :key="item.receipt || item.stage+item.at"
-            :open="index===0 && run.phase!=='passed' && item.result!=='passed'" class="proof">
-            <summary>
+          <Collapsible v-for="item in [...run.evidence].reverse()" :key="(item.receipt || item.stage)+item.at" class="proof">
+            <CollapsibleTrigger class="detail-toggle">
               <span class="acb-line">
                 <b :data-result="item.result">
                   <CircleCheck v-if="item.result==='passed'" /><CircleX v-else-if="item.result==='failed'" /><CircleDashed v-else />
@@ -99,32 +149,35 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
                 <small>{{localTime(item.at)}}</small>
               </span>
               <ChevronRight class="disclosure" />
-              <span class="preview">{{brief(item)}}</span>
-            </summary>
+              <span class="proof-preview">{{brief(item)}}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+            <p v-if="item.check">预期 {{item.check.index}} · {{item.check.expected}}</p>
             <p>{{item.detail}}</p>
+            <TrialCases v-if="item.check?.caseKey && item.receipt && reader?.version" :spec="reader.specId" :version="reader.version"
+              :run="run.id" :receipt="item.check.source" :check="item.receipt" />
+            <small v-if="item.missing?.length">未覆盖的检查项 {{item.missing.join('、')}}</small>
+            <p v-for="(text,index) in item.missingText" :key="index">预期 {{item.missing?.[index]}} · {{text}}</p>
+            <small v-if="item.trial">{{item.trial.scope==='project'?'工程独立观察':'按整个 Home 核对'}} · {{item.trial.reused?'复用已有实测':'本次执行'}}</small>
+            <small v-for="issue in item.trial?.repeatedErrors" :key="issue.code">{{issue.count}} 个用例返回相同错误 · {{issue.code}}，先核对共同前提。</small>
+            <TrialCases v-if="item.trial && item.receipt && reader?.version" :spec="reader.specId" :version="reader.version" :run="run.id" :receipt="item.receipt" />
             <div v-for="repair in item.repairs" :key="repair.project" class="repair">
               <b>建议修复 · {{projectName(view,repair.project)}}</b>
               <code v-for="file in repair.files" :key="file">{{file}}</code>
             </div>
-            <small>受测组合 · {{item.combination || '未提供'}}</small>
-            <small v-if="item.receipt">回执 · {{item.receipt}}</small>
-          </details>
+            <details v-if="item.combination || item.receipt || item.versions?.length" class="provenance">
+              <summary>版本与回执编号</summary>
+              <small v-if="item.check">第 {{item.check.line}} 行 · 断言 {{item.check.assertion}} · 来源 {{item.check.source}}</small>
+              <small v-if="item.trial?.plan">检查 {{item.trial.plan}} · 环境 {{item.trial.environment}}</small>
+              <small v-for="version in item.versions" :key="version.project">
+                {{projectName(view,version.project)}} · 提交 {{version.head}} · 快照 {{version.snapshot}}
+              </small>
+              <small v-if="item.combination">受测组合 · {{item.combination}}</small>
+              <small v-if="item.receipt">回执 · {{item.receipt}}</small>
+            </details>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
-        <details v-if="run.jobs.length" class="job-list">
-          <summary>
-            <b><Bot />Bot 作业 · {{run.jobs.length}}</b>
-            <small>{{jobState(run.jobs[run.jobs.length-1])}}</small>
-            <ChevronRight class="disclosure" />
-          </summary>
-          <div v-for="(job,index) in [...run.jobs].reverse()" :key="job.job || index" class="acb-line">
-            <div class="grow">
-              <b>{{memberName(view,job.bot)}} · {{projectName(view,job.project)}}</b>
-              <small>{{job.stage}} · {{jobState(job)}}</small>
-            </div>
-            <button v-if="job.conversation && job.job" class="accent" :title="job.job"
-              @click="emit('job',job,run.task)">原作业 {{job.job.slice(0,8)}} <ArrowUpRight /></button>
-          </div>
-        </details>
       </section>
     </template>
     <template v-else-if="tracked">
@@ -149,21 +202,33 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
 .run-reason.attention, .proof [data-result=failed] { color:light-dark(#924800,#ffbc79) }
 .proof-list { border:1px solid var(--acb-line); border-radius:9px; padding-inline:11px }
 .proof + .proof, .job-list .acb-line { border-top:1px solid var(--acb-line) }
-.run-detail summary { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:6px; align-items:center; border:none; padding-block:9px }
-.run-detail summary::-webkit-details-marker { display:none }
-.run-detail summary b { display:flex; align-items:center; gap:5px; font-size:13px }
-.run-detail summary .acb-line { gap:2px 10px; justify-content:space-between }
+.run-detail .detail-toggle { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:6px; align-items:center; border:none; padding-block:9px }
+
+.run-detail .detail-toggle b { display:flex; align-items:center; gap:5px; font-size:13px }
+.run-detail .detail-toggle .acb-line { gap:2px 10px; justify-content:space-between }
 .run-detail .disclosure { color:var(--acb-muted) }
-.run-detail details[open] > summary .disclosure { transform:rotate(90deg) }
+.run-detail button[aria-expanded=true] .disclosure { transform:rotate(90deg) }
 .proof [data-result=passed] { color:var(--acb-accent) }
-.proof .preview { margin-inline-start:20px; font-size:12px; color:var(--acb-muted); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-.proof[open] .preview { display:none }
-.proof[open] { padding-bottom:10px }
+.proof-preview { margin-inline-start:20px; font-size:12px; color:var(--acb-muted); overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.proof[data-state=open] .proof-preview { display:none }
+.proof[data-state=open] { padding-bottom:10px }
 .proof p, .repair { margin-bottom:6px }
 .proof small, .repair code { display:block; overflow-wrap:anywhere; user-select:text }
+.provenance summary { cursor:pointer; color:var(--acb-accent); font-size:12px; line-height:32px }
+@media (pointer:coarse) { .provenance summary { line-height:44px } }
 .repair { background:var(--acb-tint); border-radius:5px; padding:6px 9px; font-size:12px }
-.job-list summary { grid-template-columns:minmax(0,1fr) auto auto }
+.job-list .detail-toggle { grid-template-columns:minmax(0,1fr) auto auto }
+.tested small { user-select:text; }
+.tested small + small { display:block }
 .job-list .acb-line { padding-block:7px; font-size:13px }
 .job-list .grow { min-width:0 }
-@media (pointer:coarse) { .run-detail summary { min-height:44px } }
+button { cursor:pointer; }
+.reason-toggle, .detail-toggle { width:100%; text-align:left; overflow-wrap:anywhere; }
+.reason-toggle { display:flex; align-items:center; gap:6px; font-size:13px; min-height:30px; }
+.reason-toggle .disclosure { margin-left:auto; }
+.reason-toggle[aria-expanded=true] + .excerpt { display:none; }
+.excerpt { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.source-detail { border-block:1px solid var(--acb-line); padding-block:5px; }
+.source-detail small { display:block; }
+@media (width < 720px), (pointer:coarse) { .run-detail button { min-height:44px; } }
 </style>

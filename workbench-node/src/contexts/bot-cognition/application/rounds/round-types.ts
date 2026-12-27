@@ -74,7 +74,7 @@ export interface BotRoundsDeps {
   readonly directoryRepo?: BotDirectoryRepository
   readonly memoryRepo?: BotMemoryRepository
   readonly jobLedger?: RoundJobLedger
-  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes' | 'recordedChannelHomes' | 'confirmationDiff'>
+  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes' | 'recordedChannelHomes' | 'channelHomeBindings' | 'assertProjectPreparation' | 'confirmationDiff'>
   readonly bundleProfiles?: CliBundleProfilePort
   readonly isStalled?: () => boolean
   readonly onUnconsumedSteers?: (items: ReadonlyArray<{
@@ -106,7 +106,18 @@ export interface RoundDelegationContext {
   holdsProjectWriteLock: string | null
 }
 
-export interface RoundInternalOptions {
+// A live server capability for this one dispatch. Never deserialize callback
+// authority from a draft, replay, conversation, model response or channel.
+interface BoardWorkspace {
+  boardProjects?: string[]
+  boardCommands?: (input: {
+    project: string; argv: string[]; signal: AbortSignal; root: string; sandboxMode?: 'required' | 'off'
+    prepare?:'scripts'|'build'|'all'; verifyScope?:()=>Promise<void>
+  }) => Promise<string>
+}
+
+export interface RoundInternalOptions extends BoardWorkspace {
+  readonlyTaskProjects?: string[]
   readonly localHandoffSend?: boolean
   taskAccess?: TaskAccess
   singleWaitingMember?: boolean
@@ -158,7 +169,8 @@ export interface ActiveRun {
   waiters: Map<string, RoundWaiter>
 }
 
-export interface ExecuteRoundParams {
+export interface ExecuteRoundParams extends BoardWorkspace {
+  secondaryOnly?: boolean
   taskAccess: TaskAccess
   channelReaders?: string[]
   approvedSpec?: boolean
@@ -264,7 +276,7 @@ export interface RoundRuntimeContext {
   readonly directoryRepo: BotDirectoryRepository
   readonly memoryRepo: BotMemoryRepository
   readonly jobLedger: RoundJobLedger
-  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes' | 'recordedChannelHomes' | 'confirmationDiff'>
+  readonly specGovernance?: Pick<SpecGovernanceRepository, 'listHomes' | 'recordedChannelHomes' | 'channelHomeBindings' | 'assertProjectPreparation' | 'confirmationDiff'>
   readonly pendingAccepts: Map<string, string>
   readonly activeJobs: Map<string, ActiveRun>
   readonly autoTitle: BotAutoTitleService

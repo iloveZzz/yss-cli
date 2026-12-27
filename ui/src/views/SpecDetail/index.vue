@@ -9,6 +9,7 @@ import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { SourcePreview, ResourceViewer } from '@/features/document-viewer'
+import { CurrentVerification } from '@/features/acceptance-board'
 import { projectAppearance } from '@/lib/project-icons'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import MentionPreview from './components/MentionPreview.vue'
@@ -210,6 +211,8 @@ watch(tab, async (next, before) => {
         </Button>
       </div>
       </div>
+      <CurrentVerification v-if="!team && !error && !busy && tab==='overview' && reader?.specId===id && reader?.version && reader.acs.length"
+        :project="reader.projectId" :spec="reader.specId" :version="reader.version" />
       <SpecSyncStatus v-if="reader && syncEnabled" :reader="reader" :stale="!!error" />
     </div>
     <LoadingIndicator :active="busy && !reader" label="正在读取规格" />

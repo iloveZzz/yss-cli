@@ -49,6 +49,7 @@ export type {
 export type { SandboxLeaseRepository } from './infrastructure/sandbox-lease-repository.js'
 export type { CuaToolCallResult } from './infrastructure/cua-client.js'
 export { homeCommandAvailable, runHomeCommand } from './application/home-command.js'
+export { discoverNativeTests, nativeEnvironment, observeNativeTest, type NativePlan, type TestObservation } from './application/home-tests.js'
 export {
   buildBuiltinGuiGuidance,
   checkAppRedline,
@@ -110,6 +111,7 @@ export type {
 export { formatCompactBrowserState } from './application/gui-control/gui-tool-pack.js'
 
 export * as delegationTree from './worktree/delegation-worktree.js'
+export * as verificationSources from './worktree/verification-sources.js'
 
 export { boundGit } from './worktree/bound-git.js'
 

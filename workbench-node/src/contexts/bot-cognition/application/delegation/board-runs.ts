@@ -26,6 +26,7 @@ export class BoardRuns {
   }
 
   candidateFiles(request:DeliveryRequest) { return this.delivery.candidateFiles(request) }
+  previousFiles(request:DeliveryRequest, prior:PreviousWrite) { return this.delivery.previousFiles(request,prior) }
   checkWritten(request:DeliveryRequest & {id:string}) { return this.delivery.checkWritten(request) }
   writeVerified(request:DeliveryRequest) { return this.delivery.writeVerified(request) }
 

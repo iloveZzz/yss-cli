@@ -365,6 +365,10 @@
     overflow: visible;
     flex: none;
   }
+  /* In compact appearance settings the main pane owns vertical scrolling. */
+  & .workbench-view > .loading-region > .loading-region-scroll {
+    overflow: visible;
+  }
   & .page-heading {
     margin-bottom: 8px;
     gap: 4px;

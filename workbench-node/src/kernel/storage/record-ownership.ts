@@ -152,11 +152,12 @@ export const BOT_COGNITION_RECORD_KINDS = [
 export const TEAM_FORGE_RECORD_KINDS = [
   'mergeRequestSources',
   'acceptanceBoard',
+  'acceptanceObservation',
   'mrTriageBinding',
   'mrTriageDraft',
   'mrTriageItem',
   'teamPendingReport',
-] as const // 6
+] as const // 7
 
 export const EXECUTION_SANDBOX_RECORD_KINDS = [
   'activeProcessLease',

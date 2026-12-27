@@ -24,6 +24,7 @@ export function roundEntry(ctx: BotsRoutesContext, request: Request) {
 
 export type BoardDispatch = (request: Request) => Promise<undefined | {
   preview: boolean
+  readonlyTaskProjects?: string[]
   repair: boolean
   release: () => boolean
   record: (job: string) => void

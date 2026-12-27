@@ -611,6 +611,7 @@ function registerBoardOrigin(ctx: Context) {
     const pilot = /^【隔离研发 ([\w.:-]+) ([\w.:-]+) (\d+) ([\w.:-]+)】/.exec(prompt)
     if (!pilot && prompt.startsWith('【隔离研发')) conflict('隔离研发范围已变化，请重新准备。')
     let bind: ((job: string) => void) | undefined
+    let readonlyTaskProjects: string[] | undefined
     const tag = pilot ?? repair ?? /^【只读交办 ([a-zA-Z0-9_.:-]+) ([a-zA-Z0-9_.:-]+) (\d+)】/.exec(prompt)
     const direct = /^(?:请)?(?:交办|交付任务)[：:]\s*([^\n]{1,240})\n(?:成果|交接)[：:]\s*([^\n]{1,240})$/.exec(prompt)
     if (!tag && /^【(?:只读交办|隔离研发|持续研发)/.test(prompt)) conflict('交办标记已改变，请重新准备草稿。')
@@ -619,10 +620,7 @@ function registerBoardOrigin(ctx: Context) {
     const conversation = String(req.params.id)
     const actor = text(req.body.assistantId)
     const channel = String(ctx.bots.conversation(conversation).conversation.ownerId)
-    if (!ctx.bots.isChannelOwner(channel)) {
-      if (tag) inaccessible()
-      return
-    }
+    if (!ctx.bots.isChannelOwner(channel)) return tag ? inaccessible() : undefined
     const initial = load(ctx, identity)
     const rule = initial.rules.find((r) => r.channel === channel && r.sync)
     const group = tag ? (tag[1] === 'local' ? '' : tag[1]) : (rule?.team ?? '')
@@ -736,6 +734,7 @@ function registerBoardOrigin(ctx: Context) {
         reservations.has(reservation)
       )
         conflict('目标、权限、执行者或版本已变化，请回到任务核对。')
+      if (!pilot && !repair) readonlyTaskProjects = group ? [project] : task.projects.filter(p => allowed.has(p))
       reservations.add(reservation)
     }
     if (identity !== authorize(ctx, req)) {
@@ -743,7 +742,7 @@ function registerBoardOrigin(ctx: Context) {
       inaccessible()
     }
     return {
-      preview: !!tag && !repair && !pilot,
+      preview: !!readonlyTaskProjects, readonlyTaskProjects,
       repair: !!repair,
       release: () => reservations.delete(reservation),
       record: (job: string) => {
@@ -795,5 +794,5 @@ function registerBoardOrigin(ctx: Context) {
       },
     }
   }
-  return { prepare, close: () => clearInterval(timer) }
+  return { prepare, reserved: (id: string) => reservations.has(':' + id), close: () => clearInterval(timer) }
 }

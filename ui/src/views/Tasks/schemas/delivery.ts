@@ -1,16 +1,19 @@
 import type { ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
 import type { Work } from '@/services/acceptance-board'
+import {activeRun as isActive, currentRuns as latestRuns, exitingRun as exiting} from '@/features/acceptance-board'
+export {isActive,latestRuns,exiting}
 import { removed, type progress } from './board'
 
 export const outcomes = ['已通过', '未通过', '未验证', '受阻', '待核实归属', '本期移出']
 export const phaseNames: Record<ProgressPhase, string> = {
-  waiting: '等待验收环境', queued: '待派发', checking: '现状核验', developing: '隔离研发', validating: '候选联调',
+  waiting: '等待验收环境', queued: '待派发', checking: '现状核验', developing: '研发中', validating: '联调验证',
   writing: '自动写回', retesting: '写回复验', repairing: '返修中', passed: '验收通过',
-  blocked: '受阻', failed: '未通过', paused: '已暂停', stopped: '已停止',
+  blocked: '受阻', failed: '未通过', paused: '已暂停', stopped: '已撤销',
 }
-export const isActive = (r: ProgressRun) => !['waiting','passed','blocked','failed','paused','stopped'].includes(r.phase)
-export const needsDecision = (r: ProgressRun) => r.phase === 'blocked' || r.phase === 'failed'
-export const canResume = (r: ProgressRun) => r.phase === 'paused' || r.phase === 'stopped' || needsDecision(r)
+export const needsDecision = (r: ProgressRun) => !!r.needsDecision && (r.phase === 'blocked' || r.phase === 'failed')
+export const canAdvance = (r?: ProgressRun) => !r || (!exiting(r) && ['failed','blocked'].includes(r.phase))
+export const canResume = (r: ProgressRun) => !exiting(r) && r.blocker!=='receipt' && r.blocker!=='access' &&
+  (r.phase === 'paused' || canAdvance(r))
 // Merge only an identical, known blocker. Failed checks still require individual review.
 export function blockerGroups<T>(rows:T[], key:(row:T)=>string | undefined) {
   const groups = new Map<string, T[]>()
@@ -47,15 +50,6 @@ export function memberName(view: ProgressView, id: string) {
   }
   return id
 }
-export function latestRuns(runs: ProgressRun[]) {
-  const index = new Map<string, ProgressRun>()
-  for (const run of runs) {
-    const prior = index.get(run.clause)
-    if (!prior || Date.parse(run.updated) >= Date.parse(prior.updated)) index.set(run.clause, run)
-  }
-  return index
-}
-
 export type ClauseRow = ReturnType<typeof progress>[number]
 export function inScope(row: ClauseRow, scope: ProgressScope) {
   if (scope.kind === 'requirement') return !!scope.requirement && row.c.frRefs?.includes(scope.requirement)
@@ -64,12 +58,14 @@ export function inScope(row: ClauseRow, scope: ProgressScope) {
 }
 
 export function resultRow(row: ClauseRow, run?: ProgressRun) {
-  const {work, c} = row
-  const observed = run?.evidence.findLast(item => !!item.receipt && item.stage !== '自动写回' && item.stage !== '独立验收')
+  const { c } = row
+  const work = row.work.filter(w => !w.deliveryHistory)
+  const observed = run?.evidence.findLast(item => !!item.receipt && !item.trial && item.result!=='unverified' &&
+    item.stage !== '自动写回' && item.stage !== '独立验收')
   // A finished assignment, a candidate receipt or a single observation is never full coverage.
   const outcome = !row.valid ? row.status : run?.phase === 'passed' ? '已通过'
     : run?.phase === 'failed' || observed?.result === 'failed' ? '未通过'
-      : !run && work.some(w => w.blocked) ? '受阻' : '未验证'
+      : run?.phase === 'blocked' || (!run && work.some(w => w.blocked)) ? '受阻' : '未验证'
   const manual = work.find(w => w.stage !== '已结束' && (w.responsibility === '本人处理' || w.executor === 'human'))
   const history = work.find(w => w.stage !== '已结束') || work[0]
   const step = run ? phaseNames[run.phase] : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
@@ -110,11 +106,13 @@ export function currentReceipt(task: Work, version: string, reader?: {specId:str
 // An empty intersection deliberately opens an unchecked preview.
 export function takeover(ids:string[], selected:string[]): ProgressIntent {
   const unique = [...new Set(ids)]
-  return {action:'inspect', scope:selectedScope(unique), initial:selected.length ? unique.filter(id => selected.includes(id)) : unique}
+  const chosen = selected.length ? unique.filter(id => selected.includes(id)) : unique
+  return chosen.length ? {action:'auto', scope:selectedScope(chosen), verificationOnly:true} : {action:'inspect', scope:selectedScope(unique), initial:[]}
 }
 
 export type ProgressIntent =
-  | { action: 'inspect' | 'start' | 'configure' | 'prepare'; scope: ProgressScope; initial?: string[]; outside?: string[]; verificationKey?: string }
+  | { action:'auto'; scope:ProgressScope; verificationOnly?:boolean }
+  | { action: 'inspect' | 'configure' | 'prepare'; scope: ProgressScope; initial?: string[]; outside?: string[] }
   | { action:'otherPreparation'; spec:string; version:string }
   | { action: 'original'; task: string; run:string; group?:string[] }
   | { action: 'history' | 'pause' | 'stop' | 'resume'; runs: string[] }

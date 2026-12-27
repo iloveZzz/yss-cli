@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { CurrentVerification } from '@/features/acceptance-board'
 import SpecSyncStatus from '@/components/SpecSyncStatus.vue'
 import { provideSpecSync } from '@/hooks/useSpecSync'
 import { computed, shallowRef, watch } from 'vue'
@@ -222,8 +223,9 @@ const pageActionsInToolbar = useDshPageActions(() => [
                 <span class="home-panel-icon"><ListChecks :size="17" aria-hidden="true" /></span>
                 <h2 id="specs-heading">最近更新的规格</h2>
               </div>
-              <RouterLink class="home-panel-link" :to="specList({ view: 'clauses' })">需求与验收</RouterLink>
+              <RouterLink class="home-panel-link" :to="{path:'/tasks',query:{view:'scope',project:projectId}}">需求与验收</RouterLink>
             </div>
+            <CurrentVerification :project="projectId" />
             <WorkItemRows v-if="latest.length" :items="latest" caption="最近更新的规格" :refreshing="loading" bounded />
             <Empty v-else class="quiet-empty">
               <EmptyHeader>

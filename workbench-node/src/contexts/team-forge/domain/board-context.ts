@@ -28,7 +28,7 @@ export const active = (t: Work) => delivering(t) || t.attempts.some((a) => !atte
 
 // A user's original task can stay visible after a delegated checkout is revoked.
 // Apply the same per-clause permissions to its latest receipt and its history.
-function canReadDelivery(ctx: BoardContext, row: BoardDelivery) {
+export function canReadDelivery(ctx: BoardContext, row: BoardDelivery) {
   return !row.partial || (!!row.projects?.length && row.projects.every((p) => ctx.can(ctx.actor, p, 'view')))
 }
 
@@ -40,5 +40,8 @@ export function deliveryProjection(ctx: BoardContext, task: Work, manage: boolea
 }
 
 export function canFinishManually(ctx: BoardContext, task: Work) {
-  return !task.delivery?.some((d) => !d.partial || d.status !== 'passed' || !canReadDelivery(ctx, d))
+  if (!task.delivery?.length) return true
+  if (task.delivery.some(d => !d.partial || d.status !== 'passed' || !d.evidence.length || !canReadDelivery(ctx, d)))
+    return false
+  return !!task.scope?.clauses.every(id => task.delivery!.some(d => d.version === task.scope!.version && d.clause === id))
 }

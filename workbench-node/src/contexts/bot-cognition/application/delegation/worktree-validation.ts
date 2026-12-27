@@ -16,7 +16,7 @@ export class WorktreeValidation {
 
   async verifyHome(input: { action:'list'|'run'|'stop'; conversationId:string; projectId:string; homeId:string
     verifierId?:string; checkout?:string; configDigest?:string }, recheck: () => Promise<string>,
-    combination?: { upstream?: import('../../../execution-sandbox/index.js').VerificationInputs; signal: AbortSignal
+    combination?: { readOnlyHead?: boolean; upstream?: import('../../../execution-sandbox/index.js').VerificationInputs; signal: AbortSignal
       notStarted: () => void; confirm: (id: string) => void }) {
     const project = input.projectId
     const key = digest(['home',input.conversationId,input.homeId,project])
@@ -32,7 +32,7 @@ export class WorktreeValidation {
     const resolve = async () => {
       const path = await recheck()
       const checkout = await this.state.admin.checkout(project)
-      if (path !== checkout.path || (input.action === 'run' && input.checkout !== checkout.identity))
+      if (path !== checkout.path || (input.action === 'run' && input.checkout !== (combination?.readOnlyHead ? checkout.managedIdentity : checkout.identity)))
         return git.refuse('工程或检出已变化，请重新选择验证器。')
       const items = service.listMatterVerifiers(project,!!combination).items.filter(v => v.enabled && !v.localBrowser)
       return { checkout, items }
@@ -72,7 +72,10 @@ export class WorktreeValidation {
       const binding = await git.addTree(this.directory,id,checkout.path,checkout.head)
       trial = { id, digest:key, tasks:[], binding, source:'', stamp:'', busy:true }
       this.save(trial)
-      const material = await background('materialize',[binding,this.directory,[]])
+      const overlay = combination?.upstream?.trialOverlay
+      if (overlay && (overlay.projectId!==project || overlay.baseline!==binding.base))
+        return git.refuse('受测文件与隔离工程版本不符。')
+      const material = await background('materialize',[binding,this.directory,overlay?.changes ?? []])
       trial = { ...trial, ...material }
       this.save(trial)
       await approve()

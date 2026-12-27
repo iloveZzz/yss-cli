@@ -1,3 +1,4 @@
+import { dispatchInstructions } from './operation-intent.js'
 import { scaffoldRequest } from '../../../../protocol/contracts/bot-scaffold.js'
 import { channelMessage, channelWriteTargets, replyTarget, type ProfessionalIntent } from '../../../../protocol/contracts/bot-professional-routing.js'
 import type { z } from 'zod'
@@ -71,7 +72,7 @@ export async function routeMessage(ctx: RoundRuntimeContext, conv: ModelRow, cha
   const resolve = () => {
     const current = runtime.context(cid)
     if (ids.some(id => !current.memberIds.includes(id))) conflict('频道成员已变化。')
-    const route = channelMessage(req.prompt, ids, current.roles ?? {}, current.capability, {
+    const route = channelMessage(dispatchInstructions(req.prompt, !!internal?.boardProjects && !!internal.queuedDraft), ids, current.roles ?? {}, current.capability, {
       routing: current.routing, hostId: current.hostId, defaultId: current.defaultAssistantId,
       follow: replyTarget(rounds, conv.contextStart, asObject(draft.reference), current.capability),
       images: !!req.images?.length,

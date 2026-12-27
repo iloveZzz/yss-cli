@@ -11,7 +11,7 @@ const router = useRouter()
 const tabs = [
   { value: 'scope', label: '需求与验收', compact:'需求', icon: ListChecks },
   { value: 'team', label: '执行记录', compact:'执行', icon: History },
-  { value: 'inbox', label: '需要我决定', compact:'待决定', icon: Inbox },
+  { value: 'inbox', label: '我的事项', compact:'事项', icon: Inbox },
 ] as const
 const view = computed(() => tabs.find(t => t.value === route.query.view)?.value ?? (route.query.work ? 'team' : 'scope'))
 
@@ -27,9 +27,9 @@ function selectView(value: string | number) {
     <AcceptanceBoard active :view="view" v-slot="{ totals, placeholder }">
       <div class="task-nav">
         <TabsList class="task-tabs" aria-label="任务视图" moving-indicator>
-          <TabsTrigger v-for="tab in tabs" :key="tab.value" :value="tab.value" :aria-label="tab.label + (tab.value==='team' ? '' : ' ' + (totals?.[tab.value] ?? placeholder))">
-            <component :is="tab.icon" /><span class="normal">{{ tab.label }}</span><span class="compact">{{tab.compact}}</span>
-            <span v-if="tab.value !== 'team'" class="total" :title="tab.value === 'inbox' ? '待我决定的事项，不含个人提醒与人工跟进' : '当前规格的需求数'">
+          <TabsTrigger v-for="tab in tabs.filter(t=>t.value!=='inbox' || view==='inbox' || !!totals?.inbox)" :key="tab.value" :value="tab.value" :aria-label="(tab.value==='inbox' && totals?.inbox ? '需要我决定' : tab.label) + (tab.value==='team' || (tab.value==='inbox' && !totals?.inbox) ? '' : ' ' + (totals?.[tab.value] ?? placeholder))">
+            <component :is="tab.icon" /><span class="normal">{{ tab.value==='inbox' && totals?.inbox ? '需要我决定' : tab.label }}</span><span class="compact">{{ tab.value==='inbox' && totals?.inbox ? '待决定' : tab.compact }}</span>
+            <span v-if="tab.value==='scope' || (tab.value==='inbox' && totals?.inbox)" class="total" :title="tab.value === 'inbox' ? '待我决定的事项，不含个人提醒与人工跟进' : '当前规格的需求数'">
               {{ totals?.[tab.value] ?? placeholder }}
             </span>
           </TabsTrigger>

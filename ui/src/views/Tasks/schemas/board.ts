@@ -40,7 +40,7 @@ export function progress(tasks: Work[], reader: Reader) {
       ? coverage[3]
       : !valid ? '待核实归属' : !work.length
         ? coverage[1]
-        : work.some((t) => t.stage !== '已结束')
+        : work.some((t) => !t.deliveryHistory && t.stage !== '已结束')
           ? coverage[0]
           : coverage[2]
     const fr = work.find((t) => c.frRefs?.includes(t.scope!.primary))?.scope?.primary ?? c.frRefs?.[0] ?? ''
@@ -65,7 +65,7 @@ export function inbox(board: BoardSnapshot) {
     for (const d of t.decisions)
       if (d.answer ? assigned(d, board) : actionable(t, d, board))
         out.push({ task: t, label: d.question, kind: d.review ? '业务验收' : '答复', done: !!d.answer, request: d })
-    if (t.delivery?.length) continue
+    if (t.delivery?.length || t.deliveryHistory) continue
     const pending = hasPendingRequest(t)
     const actualOwner = t.owner === board.actor
     const manager = board.members.some((m) => m.id === board.actor && m.roles.includes('manage'))
@@ -125,7 +125,7 @@ export function agenda(board:BoardSnapshot, todos:Todo[]) {
     seen.add(item.task.id)
   }
   for (const task of board.tasks) {
-    if (seen.has(task.id) || task.hidden || task.unsynced || !isMyWork(task, board)) continue
+    if (seen.has(task.id) || task.deliveryHistory || task.hidden || task.unsynced || !isMyWork(task, board)) continue
     const group = task.stage === '已结束' ? 3 :
       task.blocked || task.stage === '等待中' || task.owner !== board.actor ||
       (!task.personal && task.executor !== 'human') ? 2 : 1

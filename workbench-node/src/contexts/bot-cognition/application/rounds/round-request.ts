@@ -13,6 +13,29 @@ import { draftFor, matterRequest } from './channel-message.js'
 import { originalMaterials } from './channel-consultations.js'
 import { BOT_CATALOG_KIND, BOT_CONVERSATION_KIND, selectionKey, type ExecuteRoundParams, type RoundInternalOptions, type RoundRuntimeContext } from './round-types.js'
 
+// A legacy board preview carries its original local project set from the
+// authenticated route. Restrict *every* consumer of the live access callback,
+// including context assembly, before resolving the channel checkout.
+export function restrictTaskPreview(ctx: RoundRuntimeContext, conversationId: string,
+  parsed: ReturnType<typeof sendSchema.parse>, internal?: RoundInternalOptions): RoundInternalOptions | undefined {
+  if (!internal?.readonlyTaskProjects) return internal
+  const access = internal.workspaceAccess
+  const allowed = new Set(internal.readonlyTaskProjects)
+  const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, conversationId)
+  const main = String(asObject(conv?.checkout).projectId ?? '')
+  const assigned = ctx.matters?.projectFor(parsed.assistantId, main, conversationId)
+  if (!access || !main || !assigned || !allowed.has(assigned) || parsed.turnPolicy?.action !== 'preview' ||
+      parsed.recipientIds?.length !== 1 || parsed.recipientIds[0] !== parsed.assistantId ||
+      parsed.channelProject && parsed.channelProject !== assigned || internal.boardCommands || internal.boardProjects)
+    throw new WorkbenchError('FORBIDDEN', '只读交办的工程、接收人或权限范围已变化。', 403)
+  return { ...internal, workspaceAccess: async (project, mode) => {
+    if (mode !== 'read' || project !== undefined && !allowed.has(project) ||
+        ctx.matters?.projectFor(parsed.assistantId, main, conversationId) !== assigned)
+      throw new WorkbenchError('FORBIDDEN', '该操作超出只读交办的工程范围。', 403)
+    await access(project, mode)
+  } }
+}
+
 // Both the initial lookup and the check inside the conversation lock must
 // compare the same original request, including its device and attachment digest.
 export function prepareRoundRequest(
@@ -96,6 +119,7 @@ export function prepareRoundRequest(
       bot.conversationId === convId &&
       bot.assistantId === parsed.assistantId &&
       bot.retryOf === parsed.retryRoundId &&
+      JSON.stringify(bot.boardProjects) === JSON.stringify(internal?.boardProjects) &&
       JSON.stringify(bot.turnPolicy) === JSON.stringify(parsed.turnPolicy) &&
       (!parsed.expectedRuntime ||
         (requested.host === parsed.expectedRuntime.host &&
@@ -323,6 +347,20 @@ export async function resolveRoundProject(ctx: RoundRuntimeContext, convId: stri
   return { target, unassigned, materialOnly, verifyProject, directAccess }
 }
 
+// A board command is scoped to a single local, assigned recipient. Only the
+// server-side dispatch may supply a project cap or a validation capability.
+export function resolveBoardProjects(convId: string, parsed: ReturnType<typeof sendSchema.parse>,
+  internal: RoundInternalOptions | undefined, main: string, target: string, direct: boolean) {
+  const projects = internal?.boardProjects?.slice()
+  if (!projects && !internal?.boardCommands) return
+  if (!projects?.length || !projects.includes(target) || !projects.includes(main) ||
+      !direct || !internal?.homeOwner || !internal.queuedDraft || internal.taskAccess?.conversationId !== convId ||
+      internal.matterId || internal.mobileDeviceId || parsed.channelProject ||
+      parsed.recipientIds?.length !== 1 || parsed.recipientIds[0] !== parsed.assistantId)
+    throw new WorkbenchError('FORBIDDEN', '需求任务的频道接手人、工程或授权范围已变化。', 403)
+  return projects
+}
+
 // A one-turn project selection never substitutes for a member's live assignment.
 export function verifyDirectAssignment(ctx: RoundRuntimeContext, params: ExecuteRoundParams,
   writing: boolean) {
@@ -381,4 +419,24 @@ export async function verifySpecDispatch(ctx: RoundRuntimeContext, input: Return
     throw new WorkbenchError('FORBIDDEN', '原规格已不在可编辑目录，已保留草稿。', 403)
   if (ctx.workbench.source(target.specId).digest !== target.sourceDigest)
     throw new WorkbenchError('CONCURRENT_CHANGE', '规格正文已变化，请核对原会话草稿。', 409)
+}
+
+// A read-only assigned checkout cannot be the target of a write claim. A
+// developer may still repair a separate Home member with independent access.
+export async function checkAssignedAccess(ctx: RoundRuntimeContext, access: RoundInternalOptions['workspaceAccess'],
+  target: string, mode: ExecuteRoundParams['accessMode'], board?: string[]) {
+  if (!access || mode === 'readOnly') return false
+  if (board) {
+    await access(target, 'read')
+    const home = await ctx.specGovernance?.channelHomeBindings(target)
+    if (home?.projects.find(p => p.projectId === target)?.readOnly) {
+      for (const member of home.projects) {
+        if (member.readOnly || !board.includes(member.projectId)) continue
+        try { await access(member.projectId, 'write'); return true } catch { /* Skip inaccessible members. */ }
+      }
+      throw new WorkbenchError('FORBIDDEN', '当前 Home 没有获准修复的实现工程。', 403)
+    }
+  }
+  await access(target, 'write')
+  return false
 }

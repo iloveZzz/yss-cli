@@ -64,7 +64,7 @@ const name = (id: string) => catalog.value?.projects.find(p => p.id === id)?.nam
     </button>
   </span>
   <Dialog v-model:open="open">
-    <DialogContent class="h-[420px] grid-rows-[auto_minmax(0,1fr)_auto]">
+    <DialogContent class="max-h-[min(420px,calc(100dvh-2rem))] grid-rows-[auto_minmax(2rem,1fr)]">
       <DialogHeader>
         <DialogTitle>规格同步详情</DialogTitle>
         <DialogDescription>保存后自动核对关联文件，每 5 分钟补查一次。手动同步只核对当前范围。</DialogDescription>

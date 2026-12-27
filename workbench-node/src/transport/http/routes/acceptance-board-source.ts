@@ -45,6 +45,7 @@ type Origin = {
 }
 type LocalBoard = BoardState & {
   preparations?: (import("../../../protocol/board-progress.js").Preparation & {spec: string; version: string})[]
+  productDefaults?: import("./board-progress-preferences.js").ProductPreference[]
   progress?: import("./board-progress-model.js").Book[]
   reminders?: { team:string; actor:string; task:string; done:boolean; request:string; revision?:number }[]
   plans?: { team: string; state: BoardState }[]

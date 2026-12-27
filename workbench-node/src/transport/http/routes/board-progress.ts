@@ -1,7 +1,7 @@
 import type { Express, Request } from 'express'
 import { digest, sha256, WorkbenchError } from '../../../protocol.js'
 import { conflict, finishDelivery, id, inaccessible, inspectDelivery, startDelivery } from '../../../contexts/team-forge/index.js'
-import type { ProgressConfig, ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
+import type { ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
 import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { attemptFinished } from '../../../protocol/acceptance-board.js'
 import { interactiveWorkspaceAccess } from '../project-access.js'
@@ -9,8 +9,13 @@ import { readableProjects } from './spec-reader.js'
 import { authorize, load, save, localContext, now } from './acceptance-board-source.js'
 import {
   active,
+  canInspectCurrent,
+  verificationScope,
   hash,
   projectRun,
+  validateRuns,
+  recordControl,
+  progressMessage as message,
   scopeRows,
   type Board,
   type Execution,
@@ -18,28 +23,35 @@ import {
   type Session,
   type State,
 } from './board-progress-model.js'
-import { assignments, bind, options, progressRequest, recommend } from './board-progress-config.js'
+import { assignments, bind, progressRequest } from './board-progress-config.js'
+import { assertAutomatic, resolveAutomatic } from './board-progress-autonomy.js'
+import { projectStatus, registerProgressDetails, verifyBindings } from './board-progress-detail.js'
+import { advanceHome, attestHome, homeVersion } from './board-progress-home-run.js'
+import { followUp } from './board-progress-observations.js'
+import { checkKey, savePreference, setup, visible } from './board-progress-preferences.js'
+import { progressHome, applyProgressHome } from './board-progress-home.js'
 import { changePreparation, checkPreparation, finishPreparation, preparationView } from './board-progress-preparation.js'
 import { advance, attest, runId } from './board-progress-runner.js'
-import { receiptOf } from './board-progress-bots.js'
+import { reconcile, prepareResume, resetForCheck } from './board-progress-recovery.js'
 import { inputs, unresolved, unresolvedCheck, VerificationUnavailable, waitForVerification } from './board-progress-verification.js'
 
 type Key = Pick<Session, 'spec' | 'version' | 'identity'>
 const find = (b: Board, k: Key) => b.progress?.find((p) => p.spec === k.spec && p.version === k.version)
-// The primary action shows an already confirmed test setup. A click is a
-// new request, restricted to the visible ACs. It cannot reuse a write grant.
-function verificationKey(board: Board, key: Key) {
-  const book = find(board, key)
-  if (!book || book.config.targets.length ||
-      board.preparations?.some(p => p.spec === key.spec && p.version === key.version)) return
-  const work = board.tasks.filter(t => t.scope?.spec === key.spec && t.scope.version === key.version)
-  return hash([key.identity, key.spec, key.version, book.binding, book.config, work.map(t => [t.id, t.revision])])
+function host(s: Session, run: State) {
+  if (s.binding.host) return s.binding.host
+  const hosts = s.binding.targets.map(t => t.host)
+  const pinned = hosts.find(h => h.channel === run.owner?.channel && h.bot === run.owner.bot)
+  if (pinned) return pinned
+  if (run.owner?.channel === s.config.reviewChannel) {
+    const original = assignments(s.ctx, s.identity, s.allowed, { ...s.config, targets: [] }).host
+    if (!original || original.bot !== run.owner.bot) conflict('原任务所在频道的协调人已变化。')
+    return original
+  }
+  return hosts.find(h => h.project === s.source) ?? hosts.find(h => h.project === s.config.jointProject) ??
+    hosts.sort((a, b) => a.project.localeCompare(b.project))[0]
 }
-const host = (s: Session) => s.binding.targets[0]?.host ?? s.binding.host!
-const message = (err: unknown) =>
-  err instanceof WorkbenchError ? err.message.slice(0, 400) : '无法核实本次执行。请检查原任务和工程设置。'
 const projects = (s: Session) => [
-  ...new Set([s.source, s.config.jointProject, ...s.binding.targets.map((t) => t.project)]),
+  ...new Set([s.source, s.config.jointProject, ...(s.config.inputs ?? []).map(i => i.project), ...s.binding.targets.map(t => t.project)]),
 ]
 const target = (s: Session, run: State) => ({
   spec: s.spec,
@@ -47,8 +59,8 @@ const target = (s: Session, run: State) => ({
   clause: run.clause,
   run: run.id,
   projects: projects(s),
-  channel: host(s).channel,
-  bot: host(s).bot,
+  channel: host(s, run).channel,
+  bot: host(s, run).bot,
 })
 const proposal = (s: Session, clause: string): State => ({
   spec: s.spec,
@@ -91,14 +103,15 @@ function validPass(board: Board, s: Session, run: State, combination: string, vi
   const entry = attached(board, run)
   if (
     entry?.status !== 'passed' ||
-    entry.bot !== host(s).bot ||
-    entry.channel !== host(s).channel ||
+    entry.bot !== host(s, run).bot ||
+    entry.channel !== host(s, run).channel ||
     !entry.evidence.length ||
     run.validated !== combination ||
     run.binding !== hash(s.binding)
   )
     return false
   try {
+    if (s.binding.home) return attestHome(s, run, combination, view)
     attest(s, run, combination, false, view)
     return true
   } catch {
@@ -125,82 +138,11 @@ function result(ctx: Services, allowed: Set<string>, board: Board, run: State) {
   })
 }
 
-// Never resubmit an unacknowledged request on a refresh. Only recover receipts
-// that match the original channel, request, actor, workspace and exact prompt.
-function reconcile(ctx: Services, run: State) {
-  for (const item of run.jobs) {
-    if (attemptFinished(item.status)) continue
-    const r = ctx.bots.receipt(item.conversation, item.request)
-    if (r.state === 'accepted' && r.job?.id) {
-      if (item.job && item.job !== r.job.id) conflict('原回执与作业不一致，请核实。')
-      item.job = String(r.job.id)
-      item.status = receiptOf({ ctx }, item).status
-    } else if (item.job || !('unreserved' in r) || !r.unreserved) {
-      conflict('原频道仍在核对接收情况，请稍后继续。')
-    }
-  }
-}
-
-function prepareResume(run: State, s: Session, carry: boolean, combination: string, reauthorized: boolean) {
-  // Keep any request whose original result may become available after answering a
-  // question. Only a known, terminal failure may open another dispatch cycle.
-  const current = run.jobs.filter((j) => j.key === hash([run.id, run.cycle, run.step, run.round, j.project, j.stage]))
-  const settled = current.every((j) => !!j.job && attemptFinished(j.status))
-  reconcile(s.ctx, run)
-  if (run.jobs.some((j) => j.job && !attemptFinished(j.status)))
-    conflict('原作业尚未确认退出，未派发新工作。请在原执行记录核实后继续。')
-  const changed = run.binding !== hash(s.binding)
-  if (changed || carry || run.phase === 'failed') {
-    if (run.step === 'write' ||
-      (run.step === 'actual' && run.phase !== 'failed' && run.phase !== 'passed'))
-      conflict('原核验或写回待核实，请先按原授权范围接续。')
-    if (changed) run.previous = {}
-    resetForCheck(run)
-    return
-  }
-  // Only an explicit resume gets here. Automatic recovery retains the digest
-  // barrier, and a changed baseline requires confirmation before a fresh check.
-  if (run.waitingFor && !run.pendingCheck) {
-    if (!reauthorized && run.step === 'current' && run.waitingFor !== combination)
-      conflict('等待期间受测内容已变更，请核对新版本并重新授权验收。')
-    if (reauthorized || run.step === 'current') delete run.waitingFor
-  }
-  const rejected = current.some((j) => j.job && j.status !== 'completed')
-  if (run.pendingCheck?.receipt && (rejected || (settled && run.phase === 'blocked'))) {
-    run.cycle++
-    delete run.pendingCheck
-  } else if (
-    run.step === 'develop' &&
-    (rejected || (settled && run.phase === 'blocked' && current.some((j) => !run.candidates[j.project])))
-  ) {
-    run.cycle++
-  }
-}
-
-function resetForCheck(run: State) {
-  run.cycle++
-  run.step = 'current'
-  run.candidates = {}
-  delete run.pendingCheck
-  delete run.validated
-  delete run.failures
-  delete run.baseline
-  delete run.waitingFor
-}
-
 type Pending = { session: Session; controller: AbortController; waiting?: boolean; waited?: string }
-
-function validateRuns(runs: State[], command: ProgressRequest, allowed: Set<string>) {
-  const ids = new Set(command.runs)
-  const selected = runs.filter((r) => ids.has(r.id))
-  if (selected.length !== ids.size || selected.some((r) => !r.projects.every((p) => allowed.has(p)))) inaccessible()
-  if (selected.some((r) => command.tokens?.[r.id] !== hash(r))) conflict('执行状态已变化，请核对最新进度后再操作。')
-  return selected
-}
 
 // Local, explicitly launched work only. The persisted book contains no authority.
 // The execution survives closing a view, never a change of local identity.
-export function registerBoardProgress(app: Express, ctx: Services) {
+export function registerBoardProgress(app: Express, ctx: Services, reserved = (_id: string) => false) {
   const grants = new Map<string, string>()
   const pending = new Map<string, Pending>()
   const running = new Map<string, Set<string>>()
@@ -235,7 +177,10 @@ export function registerBoardProgress(app: Express, ctx: Services) {
       live()
       for (const p of projects(s)) await s.access(p, s.config.targets.some((t) => t.project === p) ? 'write' : 'read')
       const { board } = live()
-      if (hash({ ...assignments(ctx, identity, allowed, s.config), checkouts: s.binding.checkouts }) !== run.binding)
+      if (s.binding.home) {
+        assertAutomatic(s)
+        reader()
+      } else if (hash({ ...assignments(ctx, identity, allowed, s.config), checkouts: s.binding.checkouts }) !== run.binding)
         conflict('执行者、频道或验证器有变化，请核对后续办。')
       const local = localContext(ctx, allowed)
       const t = board.tasks.find((t) => t.id === run.task)
@@ -244,8 +189,8 @@ export function registerBoardProgress(app: Express, ctx: Services) {
         !t ||
         entry?.status !== 'running' ||
         (entry.partial ? t.stage === '已结束' : t.stage !== '进行中') ||
-        entry.bot !== host(s).bot ||
-        entry.channel !== host(s).channel
+        entry.bot !== host(s, run).bot ||
+        entry.channel !== host(s, run).channel
       )
         conflict('原任务负责人、状态或范围已变化。')
       const test = startDelivery(local, board, target(s, run))
@@ -264,39 +209,47 @@ export function registerBoardProgress(app: Express, ctx: Services) {
   // A later repair in this batch can invalidate an earlier AC. Put the
   // affected ACs behind the remaining work. Never expand the selected scope.
   function recheckBatch(s: Session, completed: State) {
-    if (!s.batch || completed.step !== 'actual' || completed.phase !== 'passed') return
-    s.batch.observations.clear()
+    if (!s.batch) return
+    const repair=s.binding.home ? !!completed.round : completed.step==='actual' && completed.phase==='passed'
+    if (repair) s.batch.observations.clear()
     const board = load(ctx, s.identity)
     const book = find(board, s)
     if (!book || grants.get(completed.id) !== completed.binding) return
+    const follow=followUp(s,completed,book.runs)
+    if (!repair && !follow.size) return
     const queue: State[] = []
     for (const r of book.runs) {
+      const original = s.batch.sessions?.get(r.binding) ?? s
       if (
-        r.phase !== 'passed' ||
+        (!follow.has(r.id) && (!repair || r.phase!=='passed' || r.validated===completed.validated)) ||
         r.pendingCheck ||
         !s.batch.selected.has(r.id) ||
-        r.validated === completed.validated ||
-        grants.get(r.id) !== completed.binding ||
-        r.binding !== completed.binding ||
+        grants.get(r.id)!==r.binding ||
+        (s.binding.home ? !original.binding.home : grants.get(r.id) !== completed.binding) ||
+        r.binding !== hash(original.binding) ||
         pending.has(r.id) ||
-        attached(board, r)?.status !== 'passed'
+        attached(board, r)?.status !== r.phase
       )
         continue
       r.phase = 'blocked'
-      r.reason = '本批写回改变了受测内容，正在核对其他条款。'
+      r.reason = follow.get(r.id) ?? '本批写回改变了受测内容，正在核对其他条款。'
       result(ctx, s.allowed, board, r)
-      const owned = startDelivery(localContext(ctx, s.allowed), board, target(s, r))
+      const owned = startDelivery(localContext(ctx, s.allowed), board, target(original, r))
       if (owned.action !== 'resume' || owned.task !== r.task) {
         r.reason = owned.reason || '执行范围已变更，请核实。'
         continue
       }
       resetForCheck(r)
+      if (follow.has(r.id)) (s.batch.followed ??= new Set()).add(r.id)
       r.phase = 'queued'
       r.updated = now()
       queue.push(r)
     }
-    save(ctx, board)
-    for (const r of queue) pending.set(r.id, { session: s, controller: new AbortController() })
+    if (queue.length || repair) save(ctx, board)
+    for (const r of queue) {
+      grants.set(r.id, r.binding)
+      pending.set(r.id, { session: s.batch.sessions?.get(r.binding) ?? s, controller: new AbortController() })
+    }
   }
 
   // An unavailable verifier has not started a process. Preserve the original
@@ -331,9 +284,9 @@ export function registerBoardProgress(app: Express, ctx: Services) {
       if (lease.waiting || running.size >= 3 || running.has(key)) continue
       const resources = new Set([
         ...(s.binding.worktrees ?? []),
-        host(s).bot,
-        host(s).channel,
+        ...(s.binding.host ? [s.binding.host.bot, s.binding.host.channel] : []),
         ...s.binding.targets.flatMap((t) => [t.project, t.channel, t.member, t.host.bot]),
+        ...(s.binding.home?.developer ? [s.binding.home.developer.bot] : []),
         s.binding.review.channel,
         s.binding.review.bot,
         s.config.jointProject,
@@ -346,8 +299,8 @@ export function registerBoardProgress(app: Express, ctx: Services) {
         if (!run || !active(run)) return
         const execution = snapshot(s, run, controller)
         try {
-          run.phase = await advance(execution)
-          if (run.phase === 'passed')
+          run.phase = s.binding.home ? await advanceHome(execution) : await advance(execution)
+          if (!s.binding.home && run.phase === 'passed')
             run.reason = run.step === 'actual' ? '已写回本地工程并通过独立复验' : '当前工程已通过独立实测，无需写回'
           execution.save()
           recheckBatch(s, run)
@@ -368,6 +321,11 @@ export function registerBoardProgress(app: Express, ctx: Services) {
           }
           const unknown = unresolved(ctx, run, s.binding)
           run.phase = !unknown && err instanceof VerificationUnavailable ? 'paused' : 'blocked'
+          if (s.binding.home) {
+            run.needsDecision = err instanceof WorkbenchError &&
+              (err.code === 'FORBIDDEN' || /权限|等待答复|需.*授权/.test(err.message))
+            if (run.needsDecision) run.blocker = 'access'
+          }
           run.reason = unknown ? unresolvedCheck : err instanceof VerificationUnavailable
             ? '环境再次不可用，已暂停。环境稳定后可继续原委托。'
             : message(err)
@@ -392,50 +350,57 @@ export function registerBoardProgress(app: Express, ctx: Services) {
     if (!book) inaccessible()
     const stop = command.action === 'stop'
     const selected = validateRuns(book.runs, command, allowed)
-    if (selected.some((r) => r.phase === 'passed' || r.phase === 'stopped' || (!stop && !active(r))))
-      conflict('原轮次已结束或暂停，请核对当前状态。')
-    for (const run of selected) {
-      pending.get(run.id)?.controller.abort()
-      pending.delete(run.id)
-      if (stop) grants.delete(run.id)
-      let uncertain = false
-      try {
-        reconcile(ctx, run)
-        if (stop)
-          for (const job of run.jobs) {
-            if (job.job && !attemptFinished(job.status)) ctx.botRounds.cancelJob(job.job)
-          }
-      } catch {
-        uncertain = true
-      }
+    if (stop && selected.some(r=>r.phase==='passed' || r.phase==='stopped'))
+      conflict('原委托已结束，请核对当前状态。')
+    const at = now()
+    const batch = hash([at,command.action,command.runs])
+    const targets = selected.filter(run => stop || active(run))
+    for (const run of targets) {
       run.phase = stop ? 'stopped' : 'paused'
-      run.updated = now()
-      run.reason = unresolved(ctx, run)
-        ? unresolvedCheck
-        : uncertain || run.jobs.some((j) => j.job && !attemptFinished(j.status))
-          ? '已停止后续操作，原作业退出待核实。'
-          : stop
-            ? '已停止，保留原改动和记录。'
-            : '已暂停，继续时先核对原回执。'
+      run.updated = at
+      run.reason = stop ? '已撤销，保留原改动和记录。' : '已暂停，保留已有证据。'
+      recordControl(run,stop?'stop':'pause',at,batch)
       result(ctx, allowed, board, run)
     }
-    save(ctx, board)
+    // A durable stop always precedes cancellation. Late events cannot pass
+    // snapshot.live(). A concurrent completion wins for that AC alone.
+    if (targets.length) save(ctx,board)
+    for (const run of targets) {
+      pending.get(run.id)?.controller.abort()
+      pending.delete(run.id)
+      grants.delete(run.id)
+      if (!stop && !run.config?.automatic) continue
+      const copy=structuredClone(run)
+      try { reconcile(ctx,copy) } catch { /* The read projection exposes unknown exits. */ }
+      for (const job of copy.jobs) {
+        if (!job.job || attemptFinished(job.status)) continue
+        try { ctx.botRounds.cancelJob(job.job) } catch { /* verify on the next read */ }
+      }
+    }
     pump()
-    return selected.map((r) => r.clause)
+    return targets.map((r) => r.clause)
   }
 
-  async function submit(req: Request, key: Key, allowed: Set<string>, command: ProgressRequest, source: string) {
+  async function submit(req: Request, key: Key, allowed: Set<string>, command: ProgressRequest, source: string, skipped: string[]) {
     const { identity, spec, version } = key
     const { action, scope } = command
     if (action === 'prepare' || action === 'withdraw') return changePreparation(ctx, key, allowed, command)
     if (action === 'pause' || action === 'stop') return suspend(key, allowed, command)
 
+    const access = interactiveWorkspaceAccess(ctx, req)
+    if (!access) inaccessible()
+    if (action === 'associate') {
+      await applyProgressHome(ctx, identity, allowed, source, access, command.associations!, () => {
+        const reader = localContext(ctx, allowed).reader(spec)
+        if (reader?.version !== version || reader.projectId !== source || identity !== authorize(ctx, req))
+          conflict('规格或身份已变化，请刷新后核对。')
+      })
+      return []
+    }
     // Resolve ownership before asking for any execution capability. Pin the
     // selected work revisions while we asynchronously verify the environment.
     const before = load(ctx, identity)
     const previous = find(before, key)
-    if (command.verificationKey && command.verificationKey !== verificationKey(before, key))
-      conflict('验收设置或原任务已变化，请刷新后重新核对。')
     const initial = localContext(ctx, allowed)
     const reader = initial.reader(spec)
     if (!reader || reader.version !== version || reader.projectId !== source) conflict('规格已变化，请重新核对。')
@@ -445,11 +410,15 @@ export function registerBoardProgress(app: Express, ctx: Services) {
       : selected.map((r) => r.clause)
     checkPreparation(before, key, command, requested)
     const references = new Map<string, string>()
-    const skipped: string[] = []
+    const restricted = before.preparations?.find(p => p.spec === spec && p.version === version)?.verificationOnly
+    const choices = new Map<string, Parameters<typeof resolveAutomatic>[1]>()
     for (const clause of requested) {
       const prior = previous?.runs.find((r) => r.clause === clause)
       const plan = inspectDelivery(initial, before, { spec, version, clause, primary: scope?.requirement })
-      if (prior && !prior.projects.every((p) => allowed.has(p))) continue
+      if (prior && !prior.projects.every((p) => allowed.has(p))) {
+        skipped.push(clause + ' · 原执行工程已不可访问。')
+        continue
+      }
       if (prior && (pending.has(prior.id) || running.has(prior.id))) {
         if (action === 'resume') skipped.push(clause + ' · 原作业尚未退出，未重复派发，请稍后继续。')
         continue
@@ -459,16 +428,53 @@ export function registerBoardProgress(app: Express, ctx: Services) {
         continue
       }
       const task = before.tasks.find((t) => t.id === plan.task)
+      if (task && reserved(task.id)) {
+        skipped.push(clause + ' · 原任务正在交办。')
+        continue
+      }
+      if (prior?.phase==='stopped' || (action==='auto' && prior?.phase==='paused')) {
+        if (action!=='auto') skipped.push(clause + ' · 原委托已撤销。')
+        continue
+      }
+      if (prior && action==='auto' && !prior.config?.automatic) {
+        skipped.push(clause+' · 保留原自定义委托。')
+        continue
+      }
+      if (prior?.config?.automatic && (action==='resume' || action==='auto')) {
+        const old=projectRun(prior)
+        if (old.needsDecision || old.blocker==='receipt' ||
+            (!prior.checkedInput && (old.blocker==='evidence' || old.phase==='failed'))) continue
+        if (command.channel && prior.config.reviewChannel!==command.channel) {
+          skipped.push(clause+' · 原委托属于另一频道。')
+          continue
+        }
+      }
       const carry = prior && task?.id === prior.task && !task.delivery?.some((d) => d.run === prior.id)
-      if (carry && !command.config) conflict('原任务已移交，请重新核对并授权本条范围。')
+      if (carry && !command.config) {
+        skipped.push(clause + ' · 原任务已移交，请在原任务核对范围。')
+        continue
+      }
       if (prior && action === 'start' && !carry && prior.phase !== 'passed') continue
       // A server restart may leave a live-looking assignment. Resume may only
       // reconcile that same assignment, never revive it through a fresh start.
-      if (plan.action === 'blocked' && !(prior && plan.run === prior.id && action === 'resume')) {
+      const resume = action === 'resume' || (action === 'auto' && prior?.config?.automatic && active(prior))
+      if (plan.action === 'blocked' && !(prior && plan.run === prior.id && resume)) {
         skipped.push(clause + ' · ' + (plan.reason || '暂不可接续。'))
         continue
       }
       if (plan.action === 'done' && !prior) continue
+      if (action === 'resume' && prior?.config?.automatic && command.config) {
+        skipped.push(clause + ' · 原自动委托不支持更换分工后直接续办。')
+        continue
+      }
+      if (action === 'auto' || (action === 'resume' && prior?.config?.automatic)) {
+        choices.set(clause, {
+          channel: command.channel || task?.channel || prior?.config?.reviewChannel,
+          reviewer: task?.executor && task.executor !== 'human' ? task.executor : prior?.config?.reviewer,
+          verificationOnly: !!(restricted?.includes(clause) || prior?.config?.verificationOnly ||
+            (command.verificationOnly ?? !prior)),
+        })
+      }
       references.set(clause, hash([plan.task, task?.revision, prior]))
     }
     if (!references.size && action !== 'configure') {
@@ -476,21 +482,78 @@ export function registerBoardProgress(app: Express, ctx: Services) {
       return []
     }
 
-    const access = interactiveWorkspaceAccess(ctx, req)
-    if (!access) inaccessible()
-    const config = command.config ?? selected[0]?.config ?? previous?.config
-    if (!config) conflict('已核对条款。请先准备受控实测和独立验收。')
+    // Original channels and verification-only limits belong to individual
+    // clauses. A single restricted AC must not downgrade the rest of the edition.
+    const resolved = new Map<string, Session>()
+    const perClause = new Map<string, Session>()
+    if (choices.size && references.size !== choices.size) conflict('自定义执行与自动执行请分别续办。')
+    for (const [clause, choice] of choices) {
+      const k = hash(choice)
+      try {
+        const candidate = resolved.get(k) ?? await resolveAutomatic({ ...key, ctx, allowed, source, access }, choice)
+        const prior = previous?.runs.find(r => r.clause===clause)
+        // Resuming is consent to the original assignment, never to new Home
+        // members, a different channel, or a replacement with write access.
+        if (prior?.config?.automatic && (prior.binding!==hash(candidate.binding) && !canInspectCurrent(prior,candidate,command) ||
+            !!prior.config.verificationOnly!==!!candidate.config.verificationOnly))
+          conflict('工程、分支或频道授权已变化，请核对原委托。')
+        resolved.set(k, candidate)
+        perClause.set(clause, candidate)
+      } catch (error) {
+        references.delete(clause)
+        skipped.push(clause + ' · ' + message(error))
+      }
+    }
+    if (choices.size && !references.size) conflict(skipped[0])
+    const automatic = perClause.values().next().value
+    const config = automatic?.config ?? command.config ?? selected[0]?.config ?? previous?.config
+    if (!config || (!automatic && config.automatic)) conflict('请从当前版本的自动推进或自定义分工入口继续。')
+    if (action !== 'configure' && config.targets.some(t => !t.files.length))
+      conflict('请核对并明确授权每个研发工程的写回文件。')
+    for (const input of config.inputs ?? []) {
+      if (input.files?.length && (!input.clauses || requested.some(c => !input.clauses!.includes(c))))
+        conflict('验收条款有变化，请重新核对选入的文件版本。')
+    }
     const draft = { ...key, source, ctx, allowed, config, access }
-    const s: Session = { ...draft, binding: await bind(draft) }
+    const s: Session = automatic ?? { ...draft, binding: await bind(draft) }
     const binding = hash(s.binding)
-    if (!command.config && [...references.keys()].some((clause) => grants.get(runId(key, clause)) !== binding))
+    if (!automatic && !command.config && !config.automatic &&
+        [...references.keys()].some((clause) => grants.get(runId(key, clause)) !== binding))
       conflict('所选条款尚未按此范围授权，请核对后继续。')
-    const combination = action === 'configure' ? '' : (await inputs(s)).digest
+    const combinations = new Map<string, string>()
+    const currentHome=new Map<string,string>()
+    let clean: string | undefined
+    for (const clause of references.keys()) {
+      const prior = previous?.runs.find(r => r.clause === clause)
+      // A crash after the physical write can leave a pending receipt and the
+      // previous baseline on disk. The write step reconciles it before retry.
+      if (prior?.step === 'write' && prior.binding === binding) {
+        combinations.set(clause, '')
+        continue
+      }
+      const ownSession=perClause.get(clause) ?? s
+      if (ownSession.binding.home) {
+        let digest=''
+        if (prior && (prior.phase==='passed' || prior.checkedInput && ['failed','blocked'].includes(prior.phase))) {
+          digest=currentHome.get(prior.binding) ?? (await homeVersion(ownSession)).digest
+          currentHome.set(prior.binding,digest)
+          if (prior.phase!=='passed' && prior.binding===hash(ownSession.binding) && digest===prior.checkedInput &&
+              !(action==='resume' && projectRun(prior).blocker==='interrupted')) {
+            references.delete(clause)
+            continue
+          }
+        }
+        combinations.set(clause,digest)
+        continue
+      }
+      const own = prior && config.targets.length && prior.binding === binding
+      combinations.set(clause, own ? (await inputs(s, undefined, prior)).digest : (clean ??= (await inputs(s)).digest))
+    }
+    const home = command.saveProduct || command.verificationKey ? await progressHome(ctx, identity, allowed, source) : undefined
     if (identity !== authorize(ctx, req)) inaccessible()
     const board = load(ctx, identity)
-    const book = find(board, key) ?? { spec, version, binding, config, runs: [] }
-    if (command.verificationKey && (binding !== book.binding || command.verificationKey !== verificationKey(board, key)))
-      conflict('验收工程、人员或原任务已变化，请刷新后重新核对。')
+    const book = find(board, key) ?? { spec, version, binding, config, runs: [], temporary: true }
+    if (command.verificationKey) checkKey(board, s, command.verificationKey, home)
     const local = localContext(ctx, allowed)
     const view = local.reader(spec)
     if (!view || view.version !== version || source !== view.projectId) conflict('规格已变化，请重新核对。')
@@ -501,21 +564,33 @@ export function registerBoardProgress(app: Express, ctx: Services) {
     checkPreparation(board, key, command, requested)
     const issued = now()
     const batch = hash([identity, spec, version, issued, [...references.keys()]])
-    s.batch = { selected: new Set(), observations: new Map() }
+    const common = s
+    common.batch = { selected: new Set(), observations: new Map(),
+      sessions: new Map([...resolved.values()].map(session => [hash(session.binding), session])) }
+    for (const session of resolved.values()) session.batch = common.batch
     const queue: State[] = []
     const revisions = new Map(board.tasks.map((task) => [task.id, task.revision]))
     for (const [clause, reference] of references) {
+      const s = perClause.get(clause) ?? common
+      const config = s.config
+      const binding = hash(s.binding)
       const current = book.runs.find((r) => r.clause === clause)
       if (current && (pending.has(current.id) || running.has(current.id))) continue
       const plan = inspectDelivery(local, board, { spec, version, clause, primary: scope?.requirement })
       // Earlier accepted ACs in this same transaction may have advanced the
       // task revision. Compare against the snapshot captured before the loop.
       const taskRevision = revisions.get(plan.task ?? '')
-      if (reference !== hash([plan.task, taskRevision, current])) {
+      if ((plan.task && reserved(plan.task)) || reference !== hash([plan.task, taskRevision, current])) {
         skipped.push(clause + ' · 原工作状态已变化，请核对后重试。')
         continue
       }
+      const combination = combinations.get(clause)!
       const run = current ? structuredClone(current) : proposal(s, clause)
+      const original = board.tasks.find(t => t.id === plan.task)
+      const existing = s.binding.targets.find(t => t.host.channel === original?.channel &&
+        (!original.executor || original.executor === 'human' || original.executor === t.host.bot))
+      if (existing) run.owner = { channel: existing.host.channel, bot: existing.host.bot }
+      else delete run.owner
       const prior = board.tasks.find(
         (t) => t.delivery?.some((d) => d.run === run.id) || t.log.some((l) => l.delivery?.run === run.id)
       )
@@ -526,9 +601,15 @@ export function registerBoardProgress(app: Express, ctx: Services) {
         // renewal can discard an outstanding check or reopen its delivery.
         if (unresolved(ctx, run, run.binding === binding ? s.binding : undefined)) conflict(unresolvedCheck)
         if ((prior?.id ?? '') !== run.task) conflict('原执行记录与任务不一致，未重新派发。')
+        // Preserve the existing task coordinator even if only a downstream
+        // repository needs a repair. It receives no development file grant.
+        if (!existing && config.targets.length && original?.channel === config.reviewChannel) {
+          const seat = assignments(ctx, identity, allowed, { ...config, targets: [] }).host!
+          run.owner = { channel: seat.channel, bot: seat.bot }
+        }
         if (current && run.phase === 'passed') {
           if (validPass(board, s, run, combination, view)) {
-            s.batch.selected.add(run.id)
+            s.batch!.selected.add(run.id)
             continue
           }
           if (action === 'start' && run.binding !== binding) continue
@@ -537,9 +618,19 @@ export function registerBoardProgress(app: Express, ctx: Services) {
           result(ctx, allowed, board, run)
           resetForCheck(run)
         }
-        if (current) prepareResume(run, s, carry, combination, !!command.config)
+        if (current) {
+          if (config.automatic && run.config?.automatic) {
+            reconcile(ctx, run)
+            if (run.jobs.some(j => j.job && !attemptFinished(j.status))) conflict('原作业仍在运行，未重复派发。')
+            resetForCheck(run)
+            run.round = 0
+            delete run.needsDecision
+          } else prepareResume(run, s, carry, combination, !!command.config)
+        }
         run.binding = binding
         run.config = config
+        run.homeScope = verificationScope(s)
+        if (s.binding.home) delete run.homeProof
         // Never expose an older job or receipt after losing access to its tree.
         run.projects = [...new Set([...run.projects, ...projects(s)])]
         const started = startDelivery(local, board, {
@@ -556,10 +647,11 @@ export function registerBoardProgress(app: Express, ctx: Services) {
           run.batch = batch
           run.issued = issued
         }
+        recordControl(run,current?'resume':'start',issued,batch)
         run.updated = issued
         if (current) book.runs[book.runs.indexOf(current)] = run
         else book.runs.push(run)
-        s.batch.selected.add(run.id)
+        s.batch!.selected.add(run.id)
         queue.push(run)
       } catch (err) {
         // Expiring a stored pass may have reopened its task. An unaccepted
@@ -574,14 +666,20 @@ export function registerBoardProgress(app: Express, ctx: Services) {
     }
     const accepted = queue.map((r) => r.clause)
     finishPreparation(board, key, command, accepted)
+    if (command.saveProduct) savePreference(board, s, command.productRevision!, home)
+    if (action === 'configure' && command.saveProduct) {
+      save(ctx, board)
+      return []
+    }
     if (!find(board, key)) (board.progress ??= []).push(book)
     // Preserve the parameters of pre-upgrade runs before updating preferences.
     for (const r of book.runs) if (!r.config && r.binding === book.binding) r.config = book.config
-    Object.assign(book, { binding, config })
+    if (action === 'configure')
+      Object.assign(book, { binding, config, temporary: false })
     save(ctx, board)
     for (const run of queue) {
-      grants.set(run.id, binding)
-      pending.set(run.id, { session: s, controller: new AbortController() })
+      grants.set(run.id, run.binding)
+      pending.set(run.id, { session: perClause.get(run.clause) ?? common, controller: new AbortController() })
     }
     pump()
     return accepted
@@ -595,97 +693,67 @@ export function registerBoardProgress(app: Express, ctx: Services) {
       const version = command?.version ?? digest.parse(req.query.version)
       const key = { identity, spec, version }
       if (req.query.team || (command && command.identity !== sha256(identity + ':'))) inaccessible()
-      const allowed = await readableProjects(ctx, req)
+      let allowed = await readableProjects(ctx, req)
       const view = localContext(ctx, allowed).reader(spec)
       if (!view?.projectId || view.version !== version) conflict('本机规格版本已变化，请刷新后核对。')
       if (ctx.bots.catalog().catalog.channels.some((c) => !c.archived)) await ctx.botMatters.capabilities.prepare()
       if (identity !== authorize(ctx, req)) inaccessible()
-      const accepted = command ? await submit(req, key, allowed, command, view.projectId) : undefined
+      const skipped: string[] = []
+      const accepted = command ? await submit(req, key, allowed, command, view.projectId, skipped) : undefined
+      if (command?.action === 'associate') allowed = await readableProjects(ctx, req)
+      const access = interactiveWorkspaceAccess(ctx, req)
+      if (!access) inaccessible()
       const response: ProgressView = {
-        options: await options(ctx, identity, allowed, view.projectId),
+        options: [],
         authorized: false,
         authorizedClauses: [],
         accepted,
+        skipped: skipped.length ? skipped : undefined,
         runs: [],
       }
-      response.recommended = await recommend(ctx, identity, allowed, response.options)
+      await setup({ ...key, ctx, allowed, source: view.projectId, access }, response)
       if (identity !== authorize(ctx, req)) inaccessible()
       const book = find(load(ctx, identity), key)
       if (!book) return Object.assign(response, preparationView(ctx, key, allowed))
 
-      // The last saved preference is not the grant for the entire edition.
-      // Validate each distinct binding once; one repair must not invalidate
-      // another AC's independent inspection-only receipt or extend its scope.
-      const visible = (config: ProgressConfig) => allowed.has(config.jointProject) &&
-        config.targets.every((t) => allowed.has(t.project))
-      const bindings = new Map<string, ProgressConfig>()
-      if (visible(book.config)) {
-        response.config = book.config
-        bindings.set(book.binding, book.config)
-      } else response.notice = '原执行工程不可访问，请核实授权。'
-      for (const run of book.runs) {
-        if (run.projects.every((p) => allowed.has(p)) && run.config && visible(run.config))
-          bindings.set(run.binding, run.config)
-      }
-      const verified = new Map<string, { session: Session; current?: string }>()
-      for (const [signature, config] of bindings) {
-        try {
-          const access = interactiveWorkspaceAccess(ctx, req)
-          if (!access) inaccessible()
-          const draft = { ...key, config, ctx, allowed, source: view.projectId, access }
-          const binding = await bind(draft)
-          if (hash(binding) !== signature) continue
-          const session = { ...draft, binding }
-          const current = book.runs.some((r) => r.binding === signature &&
-            (r.phase === 'passed' || (r.step === 'current' && r.waitingFor && !pending.has(r.id))))
-            ? (await inputs(session)).digest : undefined
-          verified.set(signature, { session, current })
-        } catch (err) {
-          response.notice ??= message(err)
-        }
-      }
+      const {verified,digests,replacements}=await verifyBindings({ctx,...key,allowed,source:view.projectId,access},book,pending,response)
       if (identity !== authorize(ctx, req)) inaccessible()
       const board = load(ctx, identity)
       const latest = find(board, key)
       if (!latest || latest.binding !== book.binding) conflict('工程配置有变化，请刷新。')
-      if (response.config && verified.has(latest.binding)) response.verificationKey = verificationKey(board, key)
       response.runs = latest.runs
-        .filter((r) => r.projects.every((p) => allowed.has(p)) && (!r.config || visible(r.config)))
+        .filter((r) => r.projects.every((p) => allowed.has(p)) && (!r.config || visible(r.config, allowed)))
         .map((r) => {
-          const run = projectRun(r)
-          const { session, current } = verified.get(r.binding) ?? {}
+          const session = verified.get(r.binding)
+          const current = digests.get(hash(r))
+          const run = projectStatus(ctx,r,session,replacements.get(r.binding),current,pending.has(r.id),running.has(r.id))
           if (!pending.has(r.id) && unresolved(ctx, r, session?.binding)) {
             if (r.phase !== 'paused' && r.phase !== 'stopped') run.phase = 'blocked'
             run.reason = unresolvedCheck
+            run.blocker = 'receipt'
             return run
           }
           const unchanged = !r.waitingFor || (r.step === 'current' && r.waitingFor === current)
           if (session && unchanged && grants.get(r.id) === r.binding && attached(board, r))
             response.authorizedClauses!.push(r.clause)
-          if (!pending.has(r.id) && r.jobs.some((j) => !attemptFinished(j.status))) {
-            try {
-              const copy = structuredClone(r)
-              reconcile(ctx, copy)
-              run.jobs = projectRun(copy).jobs
-              if (['paused', 'stopped'].includes(r.phase) && run.jobs.every((j) => attemptFinished(j.status)))
-                run.reason = '已核实原作业退出，保留原改动和记录。'
-            } catch {
-              /* keep the original reference */
-            }
-          }
+          if (run.blocker==='access') return run
           if (active(r) && !pending.has(r.id)) {
             run.phase = 'blocked'
+            run.blocker = 'interrupted'
             run.reason = '执行已中断，请核对原作业并恢复授权。已写回的工程不重复写入。'
           } else if (r.phase === 'passed' && (!session || !current || !validPass(board, session, r, current, view))) {
             run.phase = 'blocked'
+            run.blocker = run.blocker==='changed' || (session && current && r.validated !== current) ? 'changed' : 'receipt'
             run.reason = '受测版本、任务或验收依据有变化，需要重新复验。'
           }
           return run
         })
       response.authorized = !!response.config && view.acs.length > 0 &&
-        view.acs.every((c) => response.authorizedClauses!.includes(c.id) && grants.get(runId(key, c.id)) === latest.binding)
+        view.acs.every(c => response.authorizedClauses!.includes(c.id) &&
+          hash(verified.get(grants.get(runId(key, c.id))!)?.config ?? null) === hash(response.config))
       return Object.assign(response, preparationView(ctx, key, allowed))
     })
+  registerProgressDetails(app,ctx,path)
   app.get(path, route(false))
   app.post(path, route(true))
 }

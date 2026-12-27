@@ -15,9 +15,10 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter, onBeforeRouteUpdate, onBeforeRouteLeave } from 'vue-router'
 import { useBoard } from '@/features/acceptance-board'
 import BoardPending from './BoardPending.vue'
-import { ArrowLeft, ArrowUpRight, BookOpen, FolderTree, ClipboardList, X } from '@lucide/vue'
+import { ArrowLeft, ArrowUpRight, BookOpen, ChevronDown, FolderTree, ClipboardList, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import SingleSelect from '@/components/SingleSelect.vue'
 import BoardCandidate from './BoardCandidate.vue'
 import BoardAttempt from './BoardAttempt.vue'
@@ -374,22 +375,46 @@ async function correct(finding: string, job: string, product: string, active: bo
 </script>
 <template>
   <div v-if="task" class="work-summary">
-    <RouterLink :to="{ path: '/tasks', query: { team: team || undefined, work: task.id } }"
-      ><FolderTree /> #{{ task.number }} {{ task.title }}</RouterLink
-    >
-    <SingleSelect
-      v-if="tasks.length > 1"
-      :model-value="task.id"
-      :options="tasks.map((w) => ({ value: w.id, label: '#' + w.number + ' ' + w.title }))"
-      @update:model-value="choose"
-    />
-    <span>{{ task.stage }} · {{ task.next }}</span>
-    <Teleport :disabled="!mobileTools" :to="mobileTools || 'body'">
-      <div class="actions" :class="{ 'work-tools': mobileTools }">
-        <button @click="show('record')"><ClipboardList /> 工作记录</button>
-        <button @click="show('research')"><BookOpen /> 调研与成果</button>
+    <div class="summary-bar">
+      <div class="summary-info">
+        <div class="summary-task">
+          <RouterLink :to="{ path: '/tasks', query: { team: team || undefined, work: task.id } }"
+            title="打开任务" :aria-label="'打开任务 #' + task.number + ' ' + task.title">
+            <FolderTree />
+            <span v-if="tasks.length === 1" class="truncate">#{{ task.number }} {{ task.title }}</span>
+          </RouterLink>
+          <SingleSelect
+            v-if="tasks.length > 1"
+            aria-label="切换任务"
+            content-class="[&_.single-select-option]:line-clamp-2"
+            :model-value="task.id"
+            :options="tasks.map((w) => ({ value: w.id, label: '#' + w.number + ' ' + w.title }))"
+            @update:model-value="choose"
+          />
+        </div>
+        <Popover :key="task.id">
+          <PopoverTrigger as-child>
+            <button type="button" class="summary-status" :aria-label="task.stage + '，查看任务摘要'" title="查看任务摘要">
+              <span>{{ task.stage }}</span>
+              <span v-if="task.next" class="summary-next truncate">· {{ task.next }}</span>
+              <ChevronDown />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent aria-label="任务摘要" class="w-[32rem] p-0" align="start" :collision-padding="12">
+            <div class="summary-detail" tabindex="0">
+              <p class="font-medium">#{{ task.number }} {{ task.title }}</p>
+              <p class="mt-2">{{ task.stage }}<template v-if="task.next"> · {{ task.next }}</template></p>
+            </div>
+          </PopoverContent>
+        </Popover>
       </div>
-    </Teleport>
+      <Teleport :disabled="!mobileTools" :to="mobileTools || 'body'">
+        <div class="actions" :class="{ 'work-tools': mobileTools }">
+          <button @click="show('record')"><ClipboardList /> 工作记录</button>
+          <button @click="show('research')"><BookOpen /> 调研与成果</button>
+        </div>
+      </Teleport>
+    </div>
     <template v-if="dispatch && task.id === reference && !task.remoteOrigin && task.stage === '待开始'">
       <span
         >{{ execution?.name || '待核对助手' }} · {{ scopeLabel }} · {{ task.scope?.version.slice(0, 12) || '工程维护' }} ·
@@ -537,9 +562,47 @@ async function correct(finding: string, job: string, product: string, active: bo
   font-size: 12px;
 }
 .work-summary {
-  padding: 7px 14px;
+  container: work-summary / inline-size;
+  flex: none;
+  max-height: 35dvh;
+  overflow: auto;
+  padding: 4px 14px;
   border-bottom: 1px solid var(--yss-colors-border);
   overflow-wrap: anywhere;
+}
+.work-summary > * { min-width: 0; max-width: 100%; }
+.summary-bar, .summary-info, .summary-task, .summary-task a, .summary-status {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+}
+.summary-bar { width: 100%; gap: 14px; }
+.summary-info { flex: 1; gap: 12px; }
+.summary-task { flex: none; max-width: 55%; }
+.summary-task a { flex: none; max-width: 100%; min-width: 28px; justify-content: center; }
+.summary-task a, .summary-status, .summary-bar .actions button { min-height: 28px; }
+.summary-task svg, .summary-status svg, .summary-status > :first-child, .summary-bar .actions { flex: none; }
+.summary-status[data-state="open"] svg { transform: rotate(180deg); }
+.summary-next { color: var(--brand-color-text-secondary); }
+.summary-detail {
+  padding: 14px;
+  max-height: min(40dvh, var(--reka-popover-content-available-height, 40dvh));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.6;
+}
+@container work-summary (width < 480px) {
+  .summary-bar { flex-direction: column; align-items: stretch; gap: 0; }
+  .summary-task { flex: 1; max-width: none; }
+  .summary-task :deep(.single-select-trigger) { min-height: 34px; }
+  .summary-status { flex: none; }
+  .summary-next { display: none; }
+  .summary-bar .actions { gap: 16px; }
+  .summary-task a, .summary-status, .summary-bar .actions button { min-height: 34px; }
 }
 .work-tools button {
   min-height: 32px;
