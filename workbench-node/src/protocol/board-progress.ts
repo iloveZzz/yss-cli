@@ -111,6 +111,9 @@ export type ProgressRun = {
   pauseToken?: string
   /** Explicit, current-Home verification for a pre-upgrade, read-only assignment. */
   currentTarget?: string
+  /** Read-only projection. A previous Home observation is still missing proof, and the inputs have changed. */
+  gapUpdate?: { group: string; projects: string[]; model?: string }
+  taskRevision?: number
   /** An explicit comparison, limited to an unchanged original inspection scope. */
   renewal?: { group: string; previous: string; current: string; token?: string }
   precheckHold?: boolean

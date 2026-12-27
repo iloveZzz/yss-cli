@@ -3,7 +3,7 @@ import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
 import type { ProgressConfig, ProgressHome, ProgressView } from '../../../protocol/board-progress.js'
 import { assignments, bind, options, recommend } from './board-progress-config.js'
 import { progressHome } from './board-progress-home.js'
-import { hash, type Board, type Book, type Session, type Binding } from './board-progress-model.js'
+import { hash, type Board, type Book, type Session, type Binding, type PreviewFacts } from './board-progress-model.js'
 import { load, localContext } from './acceptance-board-source.js'
 
 type Scope = Omit<Session, 'config' | 'binding'>
@@ -85,14 +85,14 @@ function legacy(book: Book | undefined) {
   return book.config
 }
 
-async function checkoutInfo(s: Scope, response: ProgressView, pref?: ProductPreference) {
+async function checkoutInfo(s: Scope, response: ProgressView, preview: PreviewFacts, pref?: ProductPreference) {
   const relevant = response.options.filter(p => p.project === s.source || p.related || p.channels.length ||
     pref?.config.inputs?.some(i => i.project === p.project))
   for (let offset = 0; offset < relevant.length; offset += 4) {
     await Promise.all(relevant.slice(offset, offset + 4).map(async p => {
       try {
         await s.access(p.project, 'read')
-        const c = await s.ctx.botsAdmin.checkout(p.project)
+        const c = await preview.checkout(p.project)
         const branch = c.branch && scanStructuredSecrets('分支', c.branch).clean ? c.branch + ' · ' : ''
         p.checkout = branch + c.head.slice(0, 12)
         const lane = pref?.lanes.find(t => t.project === p.project)
@@ -118,23 +118,22 @@ async function checkoutInfo(s: Scope, response: ProgressView, pref?: ProductPref
   }
 }
 
-export async function setup(s: Scope, response: ProgressView) {
+export async function setup(s: Scope, response: ProgressView, preview: PreviewFacts) {
   const { ctx, identity, allowed, source } = s
-  const home = response.home = await progressHome(ctx, identity, allowed, source)
-  try {
-    const resolved = await ctx.specGovernance.channelHomeBindings(source)
-    response.members = resolved?.projects.filter(p => allowed.has(p.projectId))
-      .map(({projectId,entryId,role,readOnly}) => ({project:projectId,entry:entryId,role,readOnly}))
-  } catch {
-    response.notice = '当前 Home 绑定已变化，请核对成员。'
-  }
+  const [home, resolved] = await Promise.all([
+    progressHome(ctx, identity, allowed, source),
+    preview.home().catch(() => { response.notice = '当前 Home 绑定已变化，请核对成员。' }),
+  ])
+  response.home = home
+  response.members = resolved?.projects.filter(p => allowed.has(p.projectId))
+    .map(({projectId,entryId,role,readOnly}) => ({project:projectId,entry:entryId,role,readOnly}))
   const board = load(ctx, identity)
   const local = localContext(ctx, allowed)
   const book = board.progress?.find(p => p.spec === s.spec && p.version === s.version)
   const { product, pref } = productOf(board, s, home)
   response.product = product
   response.options = options(ctx, identity, allowed, source, home)
-  await checkoutInfo(s, response, pref)
+  await checkoutInfo(s, response, preview, pref)
   const selected = board.preparations?.find(p => p.spec === s.spec && p.version === s.version)?.clauses
   const channels = new Set(board.tasks.flatMap(t => t.scope?.spec === s.spec && t.scope.version === s.version &&
     t.scope.clauses.some(c => selected?.includes(c)) && t.stage !== '已结束' && t.channel &&
@@ -145,7 +144,7 @@ export async function setup(s: Scope, response: ProgressView) {
     try {
       if (pref?.linked?.some(p => p !== source && !home?.bound.includes(p)))
         conflict('产品工程已调整，请核对受测范围。')
-      const binding = await bind({ ...s, config: candidate })
+      const binding = await bind({ ...s, config: candidate },preview)
       if (pref && pref.review !== hash([binding.review, binding.host, binding.joint]))
         conflict('验收成员、频道或验收方法已调整。')
       if (pref && Object.keys(pref.locations).some(p => binding.locations?.[p] !== pref.locations[p]))

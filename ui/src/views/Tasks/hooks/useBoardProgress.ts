@@ -41,19 +41,20 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     wakeAfter = Date.now() + Math.min(ms, retryDelay || activeDelay)
     poll.start()
   }
-  function accept(snapshot: ProgressView, submitted = false) {
+  function accept(snapshot: ProgressView, source: 'poll' | 'command' | 'finding') {
     // Keep a small comparison key across a failed read, never stale actionable data.
     const signature = JSON.stringify([snapshot.preparation?.revision, snapshot.otherPreparations,
-      snapshot.runs.map(r => [r.id, r.phase, r.task, r.reason, r.updated, exiting(r)])])
+      snapshot.runs.map(r => [r.id, r.phase, r.task, r.taskRevision, r.reason, r.updated, r.blocker, r.precheckHold, exiting(r)])])
     const changed = previous !== undefined ? previous !== signature : !!retryDelay
     previous = signature
     retryDelay = 0
     view.value = snapshot
     problem.value = ''
     schedule(snapshot.runs.some(r => isActive(r) || r.phase === 'waiting' || exiting(r)) ? activeDelay : idleDelay)
-    if (submitted || changed) void refreshBoard()
+    // Saving a finding already returned the authoritative task snapshot.
+    if (source==='command' || (source==='poll' && changed)) void refreshBoard()
   }
-  async function load(context: Context) {
+  async function load(context: Context, source: 'poll' | 'finding' = 'poll') {
     poll.stop()
     wakeAfter = 0
     const request = (query = new AbortController())
@@ -61,7 +62,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     try {
       const snapshot = await readProgress(context.spec, context.version, request.signal)
       if (request.signal.aborted) return
-      accept(snapshot)
+      accept(snapshot, source)
     } catch (error) {
       if (request.signal.aborted) return
       view.value = undefined
@@ -90,7 +91,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     const ticket = generation
     query?.abort()
     pending.value = true
-    try { await load(context) }
+    try { await load(context, 'finding') }
     finally { if (generation === ticket) pending.value = false }
   }
   async function submit(operation: Operation) {
@@ -106,7 +107,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     try {
       const result = await submitProgress({ ...context, ...operation })
       if (generation !== ticket) return false
-      accept(result, true)
+      accept(result, 'command')
       return true
     } catch (error) {
       if (generation !== ticket) return false

@@ -7,8 +7,8 @@ import { readableProjects } from './spec-reader.js'
 import { authorize, load, localContext } from './acceptance-board-source.js'
 import { attemptFinished } from '../../../protocol/acceptance-board.js'
 import { reconcile } from './board-progress-recovery.js'
-import { modelRenewal } from './board-progress-renewal.js'
-import { attached, currentTarget, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book } from './board-progress-model.js'
+import { modelRenewal, priorGap, type HomeSnapshot } from './board-progress-renewal.js'
+import { attached, currentTarget, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book, type PreviewFacts } from './board-progress-model.js'
 import { homeVersion } from './board-progress-home-tests.js'
 import { bind } from './board-progress-config.js'
 import { visible } from './board-progress-preferences.js'
@@ -82,7 +82,7 @@ export function registerProgressDetails(app:Express,ctx:Services,path:string) {
 }
 
 export async function verifyBindings(context:Omit<Session,'binding'|'config'>,book:Book,
-  pending:ReadonlyMap<string,unknown>,response:ProgressView) {
+  pending:ReadonlyMap<string,unknown>,response:ProgressView,preview:PreviewFacts) {
   const {allowed}=context
   // The last saved preference is not the grant for the entire edition.
   // Validate each distinct binding once; one repair must not invalidate
@@ -97,6 +97,7 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
   const verified = new Map<string, Session>()
   const replacements = new Map<string, Session>()
   const digests = new Map<string, string>()
+  const snapshots = new Map<Session, HomeSnapshot>()
   // Several historical signatures may refer to the same current setup.
   // Reuse that lookup only while rendering this response.
   const resolved = new Map<string, Session>()
@@ -104,7 +105,7 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
     try {
       const draft = {...context,config}
       const key = hash(config)
-      const session = resolved.get(key) ?? { ...draft, binding: await bind(draft) }
+      const session = resolved.get(key) ?? { ...draft, binding: await bind(draft,preview) }
       resolved.set(key, session)
       const replaced = hash(session.binding) !== signature
       if (replaced) {
@@ -113,14 +114,19 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
       } else verified.set(signature, session)
       let clean: string | undefined
       for (const r of book.runs) {
-        if (replaced && !(r.homeScope && r.blocker==='evidence')) continue
-        if (r.binding !== signature || !r.projects.every(p => allowed.has(p)) ||
+        if (r.binding !== signature || !r.projects.every(p => allowed.has(p))) continue
+        const gap = !pending.has(r.id) && priorGap(r)
+        if (replaced && !gap && !(r.homeScope && r.blocker==='evidence')) continue
+        if (!gap &&
             !(r.phase === 'passed' || (r.step === 'current' && !pending.has(r.id) && (r.waitingFor ||
               (r.config?.automatic && r.checkedInput && (r.phase==='failed' || r.phase==='blocked' && r.blocker==='evidence')))))) continue
         const own = config.targets.length
         try {
-          digests.set(hash(r), session.binding.home ? (clean ??= (await homeVersion(session)).digest) :
-            own ? (await inputs(session, undefined, r)).digest : (clean ??= (await inputs(session)).digest))
+          if (session.binding.home) {
+            const snapshot = snapshots.get(session) ?? await homeVersion(session,preview)
+            snapshots.set(session, snapshot)
+            digests.set(hash(r), snapshot.digest)
+          } else digests.set(hash(r), own ? (await inputs(session, undefined, r)).digest : (clean ??= (await inputs(session)).digest))
         } catch (err) {
           response.notice ??= message(err)
         }
@@ -129,7 +135,7 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
       response.notice ??= message(err)
     }
   }
-  return {verified,digests,replacements}
+  return {verified,digests,replacements,snapshots}
 }
 
 // A refresh only reconciles observed jobs and inputs. It never adopts a

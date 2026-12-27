@@ -22,10 +22,11 @@ import {
   type Execution,
   type Services,
   type Session,
+  previewFacts,
   type State,
 } from './board-progress-model.js'
 import { assignments, bind, progressRequest } from './board-progress-config.js'
-import { heldForRecheck, modelRenewal } from './board-progress-renewal.js'
+import { gapPreview, heldForRecheck, modelRenewal, priorGap, reviewActions, type HomeSnapshot } from './board-progress-renewal.js'
 import { assertAutomatic, resolveAutomatic } from './board-progress-autonomy.js'
 import { projectStatus, registerProgressDetails, verifyBindings } from './board-progress-detail.js'
 import { advanceHome, attestHome, homeVersion } from './board-progress-home-run.js'
@@ -399,7 +400,9 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     if (!reader || reader.version !== version || reader.projectId !== source) conflict('规格已变化，请重新核对。')
     const selected = validateRuns(previous?.runs ?? [], command, allowed)
     const renewing = selected.some(r => r.homeScope && command.currentTargets?.[r.id])
-    const staleRenewal = '原委托或任务已变化，请重新核对后接续。'
+    const filling = selected.some(r => command.currentTargets?.[r.id] && priorGap(r))
+    const staleRenewal = filling ? '补验范围或受测版本已变化，请刷新后再核对。' : '原委托或任务已变化，请重新核对后接续。'
+    if (filling && (action !== 'resume' || selected.some(r => !priorGap(r) || !command.currentTargets?.[r.id]))) conflict(staleRenewal)
     if (renewing && selected.some(r => !r.homeScope || !command.currentTargets?.[r.id])) conflict(staleRenewal)
     const requested = scope
       ? scopeRows(reader, scope).map((c) => c.id)
@@ -442,8 +445,9 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       }
       if (prior?.config?.automatic && (action==='resume' || action==='auto')) {
         const old=projectRun(prior)
-        if (old.needsDecision && !renewing || old.blocker==='receipt' ||
-            (!prior.checkedInput && (old.blocker==='evidence' || old.phase==='failed'))) continue
+        if (old.needsDecision && !renewing || old.blocker==='receipt') continue
+        if (!prior.checkedInput && (old.blocker==='evidence' || old.phase==='failed') &&
+            !(action==='resume' && command.currentTargets?.[prior.id] && priorGap(prior))) continue
         if (command.channel && prior.config.reviewChannel!==command.channel) {
           skipped.push(clause+' · 原委托属于另一频道。')
           continue
@@ -477,7 +481,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       }
       references.set(clause, hash([plan.task, task?.revision, prior]))
     }
-    if (renewing && references.size !== selected.length) conflict(staleRenewal)
+    if ((renewing || filling) && references.size !== selected.length) conflict(staleRenewal)
     if (!references.size && action !== 'configure') {
       if (skipped.length) conflict(skipped[0])
       return []
@@ -488,7 +492,12 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     const resolved = new Map<string, Session>()
     const perClause = new Map<string, Session>()
     if (choices.size && references.size !== choices.size) conflict('自定义执行与自动执行请分别续办。')
-    const currentHome=new Map<string,string>()
+    const currentHome = new Map<Session, HomeSnapshot>()
+    const snapshot = async (session: Session) => {
+      const value = currentHome.get(session) ?? await homeVersion(session)
+      currentHome.set(session, value)
+      return value
+    }
     let renewalGroup: string | undefined
     for (const [clause, choice] of choices) {
       const k = hash(choice)
@@ -499,12 +508,17 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         // members, a different channel, or a replacement with write access.
         if (renewing) {
           const task = before.tasks.find(t => t.id === prior?.task)
-          if (prior?.blocker==='evidence' && !currentHome.has(prior.binding))
-            currentHome.set(prior.binding,(await homeVersion(candidate)).digest)
-          const change = prior && task && attached(before, prior) && modelRenewal(prior, candidate, task, currentHome.get(prior.binding))
+          const input = prior?.blocker==='evidence' ? (await snapshot(candidate)).digest : undefined
+          const change = prior && task && attached(before, prior) && modelRenewal(prior, candidate, task, input)
           if (!prior || !change?.token || change.token !== command.currentTargets?.[prior.id] ||
               renewalGroup && renewalGroup !== change.group) conflict(staleRenewal)
           renewalGroup = change.group
+        } else if (prior && priorGap(prior)) {
+          const task = before.tasks.find(t => t.id === prior.task)
+          const preview = task && attached(before, prior) && gapPreview(prior, candidate, task, await snapshot(candidate))
+          if (!filling || !preview || preview.currentTarget !== command.currentTargets?.[prior.id] ||
+              renewalGroup && renewalGroup !== preview.gapUpdate.group) conflict(staleRenewal)
+          renewalGroup = preview.gapUpdate.group
         } else if (prior?.config?.automatic && (prior.binding!==hash(candidate.binding) && !canInspectCurrent(prior,candidate,command) ||
             !!prior.config.verificationOnly!==!!candidate.config.verificationOnly))
           conflict('工程、分支或频道授权已变化，请核对原委托。')
@@ -515,7 +529,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         skipped.push(clause + ' · ' + message(error))
       }
     }
-    if (renewing && (!renewalGroup || perClause.size !== selected.length)) conflict(staleRenewal)
+    if ((renewing || filling) && (!renewalGroup || perClause.size !== selected.length)) conflict(staleRenewal)
     if (choices.size && !references.size) conflict(skipped[0])
     const automatic = perClause.values().next().value
     const config = automatic?.config ?? command.config ?? selected[0]?.config ?? previous?.config
@@ -546,8 +560,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       if (ownSession.binding.home) {
         let digest=''
         if (prior && (prior.phase==='passed' || prior.checkedInput && ['failed','blocked'].includes(prior.phase))) {
-          digest=currentHome.get(prior.binding) ?? (await homeVersion(ownSession)).digest
-          currentHome.set(prior.binding,digest)
+          digest=(await snapshot(ownSession)).digest
           if (prior.phase!=='passed' && prior.binding===hash(ownSession.binding) && digest===prior.checkedInput &&
               !(action==='resume' && projectRun(prior).blocker==='interrupted')) {
             references.delete(clause)
@@ -671,7 +684,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         skipped.push(clause + ' · ' + message(err))
       }
     }
-    if (renewing) {
+    if (renewing || filling) {
       if (queue.length !== selected.length) conflict(staleRenewal)
       for (const session of resolved.values()) assertAutomatic(session)
     }
@@ -726,12 +739,13 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         skipped: skipped.length ? skipped : undefined,
         runs: [],
       }
-      await setup({ ...key, ctx, allowed, source: view.projectId, access }, response)
+      const preview = previewFacts(ctx, view.projectId)
+      await setup({ ...key, ctx, allowed, source: view.projectId, access }, response, preview)
       if (identity !== authorize(ctx, req)) inaccessible()
       const book = find(load(ctx, identity), key)
       if (!book) return Object.assign(response, preparationView(ctx, key, allowed))
 
-      const {verified,digests,replacements}=await verifyBindings({ctx,...key,allowed,source:view.projectId,access},book,pending,response)
+      const {verified,digests,replacements,snapshots}=await verifyBindings({ctx,...key,allowed,source:view.projectId,access},book,pending,response,preview)
       if (identity !== authorize(ctx, req)) inaccessible()
       const board = load(ctx, identity)
       const latest = find(board, key)
@@ -754,18 +768,12 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
           const unchanged = !r.waitingFor || (r.step === 'current' && r.waitingFor === current)
           if (session && unchanged && grants.get(r.id) === r.binding && attached(board, r))
             response.authorizedClauses!.push(r.clause)
-          const task = board.tasks.find(t => t.id === r.task)
-          if (heldForRecheck(r,task) && attached(board,r)) run.precheckHold = true
-          if (run.blocker === 'access') {
-            const home = replacements.get(r.binding)
-            if (home && task && !reserved(task.id) && !pending.has(r.id) && !running.has(r.id) && attached(board, r)) {
-              run.renewal = modelRenewal(r, home, task, current, comparisons)
-              if (run.renewal?.token && run.precheckHold) run.reason = '反例已保留，修复后请单独复验本条。'
-              else if (run.renewal?.token) run.reason = '验收助手的模型已变更，核对后可接续原委托。'
-              else if (run.renewal && r.blocker === 'evidence') return { ...projectRun(r), precheckHold: run.precheckHold }
-            }
-            return run
-          }
+          const task = attached(board, r) && board.tasks.find(t => t.id === r.task)
+          const idle = task && !reserved(task.id) && !pending.has(r.id) && !running.has(r.id)
+          const home = idle ? replacements.get(r.binding) ?? session : undefined
+          const input = current && home ? snapshots.get(home) : undefined
+          const review = reviewActions(r, run, task, home, input, comparisons)
+          if (run.blocker === 'access') return review
           if (active(r) && !pending.has(r.id)) {
             run.phase = 'blocked'
             run.blocker = 'interrupted'

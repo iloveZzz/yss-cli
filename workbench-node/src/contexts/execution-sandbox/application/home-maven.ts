@@ -156,7 +156,6 @@ export async function readMavenCases(root: string, files: string[], suffix: stri
         const reportDigest = sha256(xml)
         reports.push(reportDigest)
         const source = await readFile(join(root, path), 'utf8')
-        const simulated = /\b(?:mock\w*|spy\w*|stub\w*|fake\w*|wiremock\w*|inmemory\w*|testdouble\w*)\b|模拟|桩数据/i.test(source)
         // Database availability alone says nothing about the service path.
         // Require a live server, a client call in this case and an HTTP check.
         const java = javaTestSource(source)
@@ -178,7 +177,7 @@ export async function readMavenCases(root: string, files: string[], suffix: stri
           const body = java.method(method.index)
           const assertions=assertionLocations(path,source,method.index,method.index+body.length,body)
             .filter(a=>row.outcome==='passed' || a.line===row.failureLine)
-          const partial = simulated || !assertions.length
+          const partial = java.simulated || !assertions.length
           const service=http && /\b(?:request|send|post|get|put|patch|delete)\s*\(\s*"(?:(?:GET|POST|PUT|PATCH|DELETE)"|\/api\/)/.test(body) &&
             /\bassert\w*\s*\([^;]*\.statusCode\s*\(\)/.test(body)
           const caption = /@DisplayName\s*\(\s*"([^"\\\r\n]{1,100})"\s*\)\s*(?:@Test\s*)?(?:public\s*)?$/.exec(source.slice(0, method.index))?.[1]

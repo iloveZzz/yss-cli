@@ -10,6 +10,10 @@ export { pausable }
 export type Row = ReturnType<typeof outcomeRows>[number]
 export type Action = { label:string; icon:'pause'|'play'|'inspect'|'verify'; intent:ProgressIntent }
 
+const hasGapUpdate = (run:ProgressRun) => run.phase==='blocked' && run.blocker==='evidence' &&
+  !!run.gapUpdate?.projects.length && !!run.currentTarget && !!run.token && !!run.config?.automatic &&
+  !!run.config.verificationOnly && !run.needsDecision && !exiting(run)
+export const canFillGap = (run:ProgressRun, work:Work|undefined) => hasGapUpdate(run) && canRecord(run, work)
 export const recheckHeld = (run:ProgressRun) => !!run.precheckHold && canContinue(run)
 
 export function progressLabel(run: ProgressRun) {
@@ -56,6 +60,14 @@ export function editionActions(rows:Row[], view:ProgressView, whole = true) {
     }
     const attention = runs.find(needsDecision) ?? runs.find(r => r.phase === 'failed') ??
       runs.find(r => r.phase === 'blocked') ?? runs.find(r => r.phase === 'paused')
+    const ready = rows.flatMap(({run,work}) => run && hasGapUpdate(run) &&
+      canRecord(run,work.find(t=>t.id===run.task && !t.deliveryHistory)) ? [run] : [])
+    if (attention && ready.includes(attention)) {
+      const group = attention.precheckHold ? [attention] :
+        ready.filter(r=>!r.precheckHold && r.gapUpdate?.group===attention.gapUpdate?.group).slice(0,1000)
+      return {icon:'inspect',label:attention.precheckHold ? '修复后复验 '+attention.clause : '核对补验 · '+group.length+' 条',
+        intent:{action:'gap', runs:group.map(r=>r.id)}}
+    }
     if (attention && recheckHeld(attention)) return {
       icon:'play',label:attention.currentTarget ? '按当前 Home 验收' : '修复后复验 '+attention.clause,
       intent:{action:'resume',runs:[attention.id]},
@@ -119,6 +131,7 @@ export function observationSummary(run:ProgressRun) {
 
 export function canRecord(run:ProgressRun, work?:Work) {
   return !!work && !work.shared && !work.personal && !work.hidden && !work.unsynced && !work.blocked && !work.dispatchRequest &&
+    (run.taskRevision===undefined || run.taskRevision===work.revision) &&
     !work.originLink && !work.remoteOrigin && !work.deliveryHistory && !hasPendingRequest(work) &&
     work.stage!=='已结束' && !work.attempts.some(a=>!attemptFinished(a.status)) && !work.delivery?.some(d=>d.status==='running') &&
     !exiting(run) && ['blocked','failed','paused'].includes(run.phase) && run.blocker!=='receipt' &&
@@ -126,8 +139,21 @@ export function canRecord(run:ProgressRun, work?:Work) {
       ['blocked','failed','paused'].includes(d.status))
 }
 
+// One review must cover a single unchanged group. Only an explicit, single
+// recheck may include a held counterexample.
+export function canReview(mode:'gap'|'renew', runs:ProgressRun[], tasks:Work[]) {
+  if (!runs.length || runs.length>1000) return false
+  const group = mode==='gap' ? runs[0].gapUpdate?.group : runs[0].renewal?.group
+  return !!group && runs.every(r=>{
+    const task = tasks.find(t=>t.id===r.task)
+    if (!r.token || (r.precheckHold && runs.length>1) || (r.taskRevision!==undefined && task?.revision!==r.taskRevision)) return false
+    return mode==='gap' ? canFillGap(r,task) && r.gapUpdate?.group===group :
+      r.renewal?.group===group && !!r.renewal.token
+  })
+}
+
 export function precheckNote(run:ProgressRun, work?:Work, heldOnly=false) {
-  if (!work?.scope || work.id!==run.task || work.shared || work.deliveryHistory) return
+  if (!work?.scope || work.id!==run.task || work.hidden || work.unsynced || work.shared || work.deliveryHistory) return
   const version = work.scope.version
   const match = work.log.findLast(l => l.finding?.run===run.id && l.finding.version===version && l.finding.clause===run.clause &&
     (!heldOnly || (l.finding.category==='counterexample' && l.at>=run.updated)))
@@ -140,6 +166,13 @@ export function precheckNote(run:ProgressRun, work?:Work, heldOnly=false) {
   if (!manual || manual.by!==work.owner || !manual.label.startsWith('等待中 · ')) return
   if (work.log.some(l=>l.delivery?.run===run.id && l.delivery.version===version && l.at<=manual.at))
     return { label:'任务说明', text:manual.label.slice('等待中 · '.length), at:manual.at, recorded:false }
+}
+
+// A later measurement adds context. Only a deliberate recheck can clear a hold.
+export function precheckNotes(run:ProgressRun, work?:Work) {
+  const latest = precheckNote(run,work)
+  const held = run.precheckHold && latest?.category==='observation' && precheckNote(run,work,true)
+  return held && latest ? [held,latest] : latest ? [latest] : []
 }
 
 // Only the operator's explicit, current observation can be promoted in place.
@@ -215,13 +248,14 @@ export function nextStep(run?: ProgressRun) {
   if (exiting(run)) return '确认原作业退出后才能继续。'
   if (run.phase==='stopped') return '保留原作业和已有证据。'
   if (run.blocker==='receipt') return '核实原回执，避免重复派发。'
-  if (run.precheckHold && (run.renewal?.token || recheckHeld(run))) return '本条不随整组接续。修复后可单独复验。'
+  if (run.precheckHold && (run.renewal?.token || hasGapUpdate(run) || recheckHeld(run))) return '本条不随整组接续。修复后可单独复验。'
   if (run.precheckHold && run.blocker==='evidence') return '已保留反例，等待受测内容更新或补充证据。'
   if (run.phase==='paused') return '先核对原作业与回执，再补查未覆盖的条件。'
   if (run.blocker==='changed') return '核对受测输入，保留有效观察，复验受影响的部分。'
   if (run.blocker==='interrupted') return '续办前先确认原作业已结束，保留已有证据。'
   if (run.renewal?.token) return '沿用原分工继续验收，或只核对本条。'
   if (run.blocker==='access') return '核对频道与工程授权。'
+  if (hasGapUpdate(run)) return '上次实测后工程已有变化。可按当前 Home 补验，不重跑其他条款。'
   if (run.blocker==='evidence') return run.gap==='service' ? '等待真实服务证据，模拟结果不计为通过。' : '保留局部结果，等待新的有效证据。'
   if (run.phase==='failed') return '保留反例，修复后复验相同场景。'
   if (pausable(run)) return '结果会自动更新。'

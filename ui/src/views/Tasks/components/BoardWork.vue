@@ -15,7 +15,7 @@ import { isPrivatePlan, awaitingBotStart, boardPrompt, workStatus, attemptFinish
 import { readSpec, type Reader } from '@/services/spec-reader'
 import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
-import { precheckNote, progressLabel } from '../schemas/acceptance'
+import { canFillGap, precheckNotes, progressLabel } from '../schemas/acceptance'
 import { currentReceipt, takeover, type ProgressIntent } from '../schemas/delivery'
 import type { ProgressRun } from '@yss/protocol/board-progress'
 import { person, executor, choices, fromEvidence } from '../schemas/board'
@@ -92,14 +92,14 @@ const currentDelivery = computed(() => t.value.delivery?.map(item => {
   const run = props.runs?.find(r => r.id === item.run)
   return { ...item, available: !!run, label: run ? progressLabel(run) : stateNames[item.status],
     reason:run?.phase === 'passed' ? '' : run?.reason ?? item.reason, renewal:run?.renewal?.token, held:run?.precheckHold,
-    note:run && precheckNote(run,t.value) }
+    gap:run && canFillGap(run,t.value), notes:run ? precheckNotes(run,t.value).filter(note=>note.recorded) : [] }
 }))
-const heldFinding = computed(() => currentDelivery.value?.some(item=>item.held && item.note?.recorded))
+const heldFinding = computed(() => currentDelivery.value?.some(item=>item.held && item.notes.length))
 const earlierWait = computed(() => {
   const task = t.value
   if (!heldFinding.value || task.stage!=='等待中' || task.blocked || !task.next || task.delivery?.length!==1 || task.scope?.clauses.length!==1) return false
   const last = task.log.at(-1)
-  return last?.finding?.category==='counterexample' && last.finding.run===task.delivery[0].run &&
+  return last?.finding && last.finding.run===task.delivery[0].run &&
     last.finding.observation!==task.next && task.log.findLast(entry=>!entry.finding)?.label==='等待中 · '+task.next
 })
 const ended = computed(() => t.value.stage === '已结束')
@@ -383,7 +383,7 @@ function sendReview() {
     >
     <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
     <small v-if="t.deliveryHistory">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
-    <BoardStatus v-else :task="t" :next-shown-below="earlierWait || currentDelivery?.some(item => item.note?.recorded && item.note.text === t.next)">
+    <BoardStatus v-else :task="t" :next-shown-below="earlierWait || currentDelivery?.some(item => item.notes.some(note=>note.text===t.next))">
       <details v-if="earlierWait"><summary>查看原等待说明</summary><p class="whitespace-pre-line">{{t.next}}</p></details>
       <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
       <small v-if="t.completion">本轮完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}</small>
@@ -406,8 +406,10 @@ function sendReview() {
         <small v-else-if="!team">原版待核实</small>
         <button v-if="manage && !team && item.renewal" class="accent" :disabled="busy || stale"
           @click="emit('progress',{action:'renew',runs:[item.run]})">{{item.held ? '修复后复验' : '核对本条委托'}}</button>
+        <button v-else-if="manage && !team && item.gap" class="accent" :disabled="busy || stale"
+          @click="emit('progress',{action:'gap',runs:[item.run]})">{{item.held ? '修复后复验' : '核对补验范围'}}</button>
         <small v-if="item.reason">{{item.reason}}</small>
-        <p v-if="item.note?.recorded" class="basis-full break-words whitespace-pre-line">{{item.note.label}} · {{item.note.text}}</p>
+        <p v-for="note in item.notes" :key="note.label" class="basis-full break-words whitespace-pre-line">{{note.label}} · {{note.text}}</p>
       </div>
     </section>
     <div v-if="stale" role="alert">工作已更新。<Button variant="outline" @click="emit('reload')">刷新</Button></div>
@@ -699,7 +701,7 @@ function sendReview() {
           </button>
         </details>
         <small v-else class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' :
-          currentDelivery?.some(item=>item.note?.recorded) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>
+          currentDelivery?.some(item=>item.notes.length) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>
         <details v-if="manage && !t.personal && team && (!ended || t.result === '成功')">
           <summary>送验指定分支</summary>
           <div class="acb-box">

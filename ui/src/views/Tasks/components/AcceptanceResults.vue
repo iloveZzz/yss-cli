@@ -5,8 +5,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Button } from '@/components/ui/button'
 import type { Reader } from '@/services/spec-reader'
 import RenewalNotice from './RenewalNotice.vue'
-import { canRecord, describe, nextStep, observationSummary, precheckNote, promotableObservation, recheckHeld, statusLabel, supplements, verificationContext, type Row } from '../schemas/acceptance'
-import { runGroups, type ProgressIntent } from '../schemas/delivery'
+import { canFillGap, canRecord, describe, nextStep, observationSummary, precheckNotes, promotableObservation, recheckHeld, statusLabel, supplements, verificationContext, type Row } from '../schemas/acceptance'
+import { blockerGroups, runGroups, type ProgressIntent } from '../schemas/delivery'
 
 const props = defineProps<{ reader:Reader; entries:Row[]; busy:boolean; canWrite:boolean }>()
 const emit = defineEmits<{ showRequirements:[clause?:string]; progress:[intent:ProgressIntent] }>()
@@ -58,7 +58,18 @@ const caption = computed(() => {
 const active = computed(()=>independent.value?'补验发现':group.value?.label)
 const tones:Record<string,string>={'待复验':'error','未通过':'error','执行中':'active','待决定':'alert','缺服务证据':'gap','缺少证据':'gap','待派发':'active','验收通过':'done'}
 const work = (row:Row) => row.work.find(t=>!t.deliveryHistory && t.id===row.run?.task)
-const note = (row:Row) => row.run && precheckNote(row.run,work(row))
+const notes = (row:Row) => row.run ? precheckNotes(row.run,work(row)) : []
+const note = (row:Row) => notes(row)[0]
+const held = computed(() => props.entries.filter(row => row.run?.precheckHold && statusLabel(row.run)==='待复验'))
+const gaps = computed(() => {
+  if (!['待决定','缺少证据','缺服务证据'].includes(active.value)) return []
+  const entries = active.value==='待决定' ? props.entries : group.value?.rows ?? []
+  const ready = entries.filter(row=>row.run && !row.run.precheckHold && canFillGap(row.run,work(row)))
+  return blockerGroups(ready,row=>row.run?.gapUpdate?.group).map(list=>({
+    key:list[0].run!.gapUpdate!.group, ids:list.slice(0,1000).map(row=>row.run!.id),
+    summary:list.slice(0,2).map(row=>row.c.id+' '+row.c.title).join('、')+(list.length>2?' 等 '+list.length+' 条':''),
+  }))
+})
 // Surface observations and exceptions first. A repeated explanation needs only one approval.
 const compact = computed(() => rows.value.length>5 && (active.value==='待派发' ||
   (active.value==='待决定' && rows.value.some(({row})=>row.run?.renewal?.token))))
@@ -91,6 +102,10 @@ async function showFinding(id:string) {
   return Array.from(detail.value?.querySelectorAll<HTMLElement>('[data-result-id]') ?? [])
     .find(el=>el.dataset.resultId===entry.c.id)
 }
+async function showHeld() {
+  const target = held.value[0]?.run
+  if (target) (await showFinding(target.id))?.focus()
+}
 defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>item.key===open.value)?.row.c.id})
 </script>
 <template>
@@ -119,6 +134,19 @@ defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>ite
         </header>
         <RenewalNotice v-if="!independent" :runs="rows.flatMap(r=>r.row.run ? [r.row.run] : [])" :can-write="canWrite" :busy="busy"
           @progress="emit('progress',$event)" />
+        <div v-if="active==='待决定' && held.length" class="follow" data-tone="error">
+          <CircleAlert aria-hidden="true" />
+          <div><b>反例待复验 · {{held.length}} 条</b>
+            <small>{{held[0].c.id}} {{held[0].c.title}}{{held.length>1 ? ' 等' : ''}} · 不随整组接续</small>
+          </div>
+          <Button variant="outline" size="sm" @click="showHeld">查看反例</Button>
+        </div>
+        <div v-for="gap in gaps" :key="gap.key" class="follow" data-tone="active">
+          <FileSearch aria-hidden="true" />
+          <div><b>可补验 · 工程有变化</b><small>{{gap.summary}}</small></div>
+          <Button v-if="canWrite" variant="outline" size="sm" :disabled="busy"
+            @click="emit('progress',{action:'gap',runs:gap.ids})">核对补验 · {{gap.ids.length}} 条</Button>
+        </div>
         <p v-if="independent" class="mobile-note">独立补验，未计入正式结果。</p>
         <Collapsible v-for="{key,row,fact} in displayRows" :key="key" class="result-line" :open="open===key" @update:open="open=$event?key:''">
           <CollapsibleTrigger class="result-title" :data-result-id="row.c.id">
@@ -131,7 +159,7 @@ defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>ite
             <dl>
               <template v-if="describe(row.c)"><dt>预期</dt><dd>{{describe(row.c)}}</dd></template>
               <template v-if="verificationContext(row.c).boundary"><dt>验证范围</dt><dd>{{verificationContext(row.c).boundary}}</dd></template>
-              <template v-if="note(row)"><dt>{{note(row)?.label}}</dt><dd class="note-text">{{note(row)?.text}}</dd></template>
+              <template v-for="entry in notes(row)" :key="entry.label"><dt>{{entry.label}}</dt><dd class="note-text">{{entry.text}}</dd></template>
               <template v-if="fact">
                 <dt>观察</dt><dd>{{fact.observation}}</dd>
                 <template v-if="fact.limits"><dt>待核</dt><dd>{{fact.limits}}</dd></template>
@@ -141,10 +169,19 @@ defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>ite
                 <template v-if="row.run && observationSummary(row.run)"><dt>执行记录</dt><dd>{{observationSummary(row.run)}}</dd></template>
                 <template v-if="row.run?.followUp"><dt>自动补验</dt><dd>{{row.run.followUp.reason}}</dd></template>
                 <template v-if="row.run?.priorReason && !row.run.renewal"><dt>上次原因</dt><dd>{{row.run.priorReason}}</dd></template>
-                <template v-if="row.run?.reason && !row.run.renewal"><dt>{{statusLabel(row.run)==='执行中'?'进展':'原记录'}}</dt><dd class="brief">{{row.run.reason}}</dd></template>
+                <template v-if="row.run?.reason && !row.run.renewal">
+                  <dt>{{statusLabel(row.run)==='执行中'?'进展':'原记录'}}</dt>
+                  <dd v-if="row.run.reason.length>110 && (note(row)?.recorded || canFillGap(row.run,work(row)))">
+                    <Collapsible>
+                      <CollapsibleTrigger class="history-toggle">查看上次验收说明 <ChevronDown aria-hidden="true" /></CollapsibleTrigger>
+                      <CollapsibleContent>{{row.run.reason}}</CollapsibleContent>
+                    </Collapsible>
+                  </dd>
+                  <dd v-else>{{row.run.reason}}</dd>
+                </template>
                 <template v-if="row.run?.evidence.at(-1)?.missing?.length">
                   <dt>待核</dt>
-                  <dd v-if="row.run.evidence.at(-1)?.missingText?.length" class="brief">{{row.run.evidence.at(-1)?.missingText?.join('、')}}</dd>
+                  <dd v-if="row.run.evidence.at(-1)?.missingText?.length">{{row.run.evidence.at(-1)?.missingText?.join('、')}}</dd>
                   <dd v-else>还有 {{row.run.evidence.at(-1)?.missing?.length}} 项预期缺少实测依据</dd>
                 </template>
                 <template v-if="nextStep(row.run)"><dt>下一步</dt><dd>{{nextStep(row.run)}}</dd></template>
@@ -162,6 +199,8 @@ defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>ite
                 @click="emit('progress',{action:'finding',runs:[row.run.id]})">记录实测</button>
               <button v-if="row.run?.renewal?.token && canWrite" :disabled="busy"
                 @click="emit('progress',{action:'renew',runs:[row.run.id]})">{{row.run.precheckHold ? '修复后复验' : '只核对本条'}}</button>
+              <button v-else-if="row.run && canFillGap(row.run,work(row)) && canWrite && (row.run.precheckHold || gaps.some(g=>g.ids.length>1 && g.ids.includes(row.run!.id)))"
+                :disabled="busy" @click="emit('progress',{action:'gap',runs:[row.run.id]})">{{row.run.precheckHold ? '修复后复验' : '只补验本条'}}</button>
               <button v-else-if="row.run && recheckHeld(row.run) && canWrite" :disabled="busy"
                 @click="emit('progress',{action:'resume',runs:[row.run.id]})">{{row.run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}</button>
               <button @click="emit('showRequirements',row.c.id)">查看需求</button>
@@ -218,7 +257,13 @@ h2 { font-size:15px; font-weight:600; }
 dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:7px 14px; line-height:1.65; }
 dt { padding-top:1px; }
 .note-text { white-space:pre-line; color:light-dark(#8b5108,#f6b565); }
-.brief { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.history-toggle { display:inline-flex; align-items:center; gap:4px; color:var(--acb-accent); }
+.history-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.follow { border-top:1px solid var(--acb-line); padding:11px 7px; display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+.follow svg { color:var(--tone); }
+.follow div { flex:1 1 215px; }
+.follow small { display:block; margin-top:2px; }
+.follow button { margin-left:auto; }
 .links { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:6px; margin-top:5px; }
 .links button { color:var(--acb-accent); padding:3px 8px; min-height:28px; font-size:12px; }
 .mobile-note { display:none; }
@@ -243,6 +288,12 @@ dt { padding-top:1px; }
   .result-title svg { grid-area:1 / 3 / 3 / 4; }
   .answer { margin-right:0; padding:10px; }
   dl { gap:6px 10px; }
+}
+@container (width < 480px) {
+  .follow { display:grid; grid-template-columns:minmax(0,1fr) auto; padding:8px 0; gap:8px; }
+  .follow svg { display:none; }
+  .detail { padding:10px 12px 6px; }
+  header { padding-bottom:4px; }
 }
 @container (width < 420px) { aside button svg { display:none; } }
 @media (width < 720px), (pointer:coarse) { .results button { min-height:44px; } }

@@ -38,7 +38,12 @@ export function assertionLocations(path:string, text:string, start:number, end:n
 export function javaTestSource(source:string) {
   const blank = (text:string) => text.replace(/[^\r\n]/g,' ')
   const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"""(?:\\[\s\S]|"(?!"")|[^"\\])*"""|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'/g
+  // Descriptions of seeded data in comments do not replace a service.
+  // Keep mock imports, beans, profiles and other string configuration.
+  const marker = /\b(?:mock\w*|spy\w*|stub\w*|fake\w*|wiremock\w*|inmemory\w*|testdouble\w*)\b|模拟|桩数据/i
+  let simulatedLiteral = false
   const code = source.replace(tokens, text => {
+    if (!text.startsWith('/') && marker.test(text)) simulatedLiteral = true
     // Only keep the literal prefixes needed for the direct HTTP call check.
     const verb = /^"(?:(?:GET|POST|PUT|PATCH|DELETE)"|\/api\/)/.exec(text)?.[0] ?? ''
     return verb + blank(text.slice(verb.length))
@@ -66,7 +71,7 @@ export function javaTestSource(source:string) {
     }
     return ''
   }
-  return {code,method}
+  return {code,method,simulated:simulatedLiteral || marker.test(code)}
 }
 
 export function scriptAssertions(file:string, source:string, name:string) {

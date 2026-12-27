@@ -12,7 +12,7 @@ import type { Reader } from '@/services/spec-reader'
 import { workStatus } from '@/services/acceptance-board'
 import { isActive, needsDecision, outcomes, selectedScope, type outcomeRows, type ProgressIntent } from '../schemas/delivery'
 import ClauseActions from './ClauseActions.vue'
-import { availableForVerification, canRecord, describe, observationSummary, precheckNote, progressLabel,
+import { availableForVerification, canFillGap, canRecord, describe, observationSummary, precheckNotes, progressLabel,
   recheckHeld, statusCounts, statusLabel, verificationContext } from '../schemas/acceptance'
 
 type Row = ReturnType<typeof outcomeRows>[number]
@@ -120,7 +120,7 @@ const outside = computed(() => selected.value.filter(id => !visible.value.has(id
 const active = computed(() => matched.value.find(group => group.fr.id === current.value) ?? matched.value[0])
 const rows = computed(() => active.value?.hits ?? [])
 const work = (row:Row) => row.work.find(w=>!w.deliveryHistory && w.id===row.run?.task)
-const note = (row:Row) => row.run && precheckNote(row.run,work(row))
+const notes = (row:Row) => row.run ? precheckNotes(row.run,work(row)) : []
 watch(() => rows.value.length===1 ? rows.value[0].c.id : '', id => {
   if (id && !expanded.value.includes(id)) expanded.value = [...expanded.value,id]
 },{immediate:true})
@@ -325,9 +325,9 @@ function command(action: 'history', run: ProgressRun) {
               <template v-if="verificationContext(row.c).boundary">
                 <small>验证范围</small><p>{{verificationContext(row.c).boundary}}</p>
               </template>
-              <div v-if="note(row)" class="finding">
-                <b>{{note(row)?.label}} · 任务 #{{work(row)?.number}}</b>
-                <p>{{note(row)?.text}}</p>
+              <div v-for="note in notes(row)" :key="note.label" class="finding">
+                <b>{{note.label}} · 任务 #{{work(row)?.number}}</b>
+                <p>{{note.text}}</p>
               </div>
               <p v-if="obstacle(row)" class="warn">{{ obstacle(row) }}</p>
               <p v-if="row.run && observationSummary(row.run)" class="quiet">{{observationSummary(row.run)}}</p>
@@ -339,6 +339,8 @@ function command(action: 'history', run: ProgressRun) {
                   @click="emit('progress',{action:'finding',runs:[row.run.id]})">记录实测</Button>
                 <Button v-if="row.run?.renewal?.token && canStart && rows.length>1" variant="outline" :disabled="busy"
                   @click="emit('progress',{action:'renew',runs:[row.run.id]})">{{row.run.precheckHold ? '修复后复验' : '只核对本条'}}</Button>
+                <Button v-else-if="row.run && canStart && rows.length>1 && canFillGap(row.run,work(row))" variant="outline" :disabled="busy"
+                  @click="emit('progress',{action:'gap',runs:[row.run.id]})">{{row.run.precheckHold ? '修复后复验' : '只补验本条'}}</Button>
                 <Button v-else-if="row.run && canStart && rows.length>1 && recheckHeld(row.run)" variant="outline" :disabled="busy"
                   @click="emit('progress',{action:'resume',runs:[row.run.id]})">{{row.run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}</Button>
                 <Button v-if="row.run" variant="outline" @click="command('history',row.run)">执行依据</Button>

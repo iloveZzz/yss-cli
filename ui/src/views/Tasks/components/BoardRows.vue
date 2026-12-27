@@ -24,7 +24,7 @@ import {
   Inbox,
   SlidersHorizontal,
 } from '@lucide/vue'
-import { editionActions, editionState, statusLabel, supplements } from '../schemas/acceptance'
+import { editionActions, editionState, precheckNote, statusLabel, supplements } from '../schemas/acceptance'
 import AcceptanceResults from './AcceptanceResults.vue'
 import EditionContext from './EditionContext.vue'
 import ProgressAction from './ProgressAction.vue'
@@ -293,7 +293,9 @@ const includesHidden = computed(() => {
 })
 const decisionCount = computed(()=>runGroups(exceptions.value).length)
 const statusMessage = computed(()=>editionState(edition.value?.runs ?? [],validRows.value.length))
-const observedCount = computed(()=>edition.value?.runs.filter(r=>r.evidence.some(e=>e.trial?.total)).length ?? 0)
+const noted = computed(()=>validRows.value.filter(({run,work})=>run &&
+  precheckNote(run,work.find(t=>t.id===run.task && !t.deliveryHistory))?.recorded).length)
+const measured = computed(()=>validRows.value.filter(({run})=>run?.evidence.some(e=>e.receipt && e.trial?.total)).length)
 const todos = computed(() => inbox(props.board))
 const inboxNumber = computed(() => {
   const term = filters.inbox.q.trim()
@@ -507,8 +509,9 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
         <b>{{statusMessage}}</b>
         <span v-if="decisionCount && overview && tab==='scope'">{{decisionCount}} 组 · 涉及 {{exceptions.length}} 条</span>
         <button v-else-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 组待决定 · {{exceptions.length}} 条<ChevronRight /></button>
-        <span v-else-if="observedCount && edition?.runs.some(r=>isActive(r))">{{observedCount}} 条已有实测记录</span>
-        <span v-else-if="edition?.runs.length && !edition.runs.some(r=>isActive(r))">没有需要你决定的事项</span>
+        <span v-else-if="edition?.runs.length && !edition.runs.some(r=>isActive(r) || r.gapUpdate || r.precheckHold)">没有需要你决定的事项</span>
+        <span v-if="noted">已记实测 {{noted}} 条</span>
+        <span v-if="measured">{{measured}} 条有用例回执</span>
         <span v-if="validRows.length!==acs.length">另有 {{acs.length-validRows.length}} 条移出或待核实</span>
         <strong><progress aria-label="本版验收通过" :value="allPassed" :max="validRows.length" /> {{allPassed}} / {{validRows.length}} 通过</strong>
       </template>
@@ -841,7 +844,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   .edition .progress-action { grid-row:3; width:100%; }
   .edition-source { width:100%; }
   .summaryline { gap:4px 9px; font-size:12px; padding:0; }
-  .summaryline span { order:3; flex-basis:100%; }
+  .summaryline span { order:3; }
   .edition-empty { padding:10px; gap:6px; }
   .edition-empty b { font-size:14px; }
   .manual-row .grow { flex-basis:130px; }

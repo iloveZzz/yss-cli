@@ -3,7 +3,7 @@ import { computed, useTemplateRef } from 'vue'
 import { ArrowUpRight, Bot, ChevronRight, CircleCheck, CircleDashed, CircleX, FolderGit2, Pause, Play, Settings2, Square } from '@lucide/vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import PrecheckPanel from './PrecheckPanel.vue'
-import { canRecord, precheckNote, progressLabel, recheckHeld, trialSummary } from '../schemas/acceptance'
+import { canFillGap, canRecord, precheckNotes, progressLabel, recheckHeld, trialSummary } from '../schemas/acceptance'
 import { Button } from '@/components/ui/button'
 import type { ProgressEvidence, ProgressJob, ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import type { BoardSnapshot } from '@/services/acceptance-board'
@@ -68,8 +68,8 @@ const lastRuns = computed(() => latestRuns(props.view.runs))
 defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
 </script>
 <template>
-  <PrecheckPanel v-if="panel.mode==='renew' || panel.mode==='finding'" :panel="panel" :runs="runs" :view="view" :reader="reader"
-    :board="board" :busy="busy" :uncertain="uncertain" @record="(text,category)=>emit('record',text,category)" @submit="emit('submit',$event)" @cancel="emit('cancel')" />
+  <PrecheckPanel v-if="panel.mode==='renew' || panel.mode==='gap' || panel.mode==='finding'" :panel="panel" :runs="runs" :view="view" :reader="reader"
+    :board="board" :busy="busy" :uncertain="uncertain" @progress="emit('progress',$event)" @record="(text,category)=>emit('record',text,category)" @submit="emit('submit',$event)" @cancel="emit('cancel')" />
   <ProgressPlan v-else-if="panel.mode!=='runs' && !tracked" ref="plan" :panel="panel" :view="view" :reader="reader" :board="board" :busy="busy"
     @submit="emit('submit',$event)" @cancel="emit('cancel')" @open="emit('open',$event)" @progress="emit('progress',$event)"
     @channel="emit('channel',$event)" @projects="emit('projects')" @verifier="(project,acceptance)=>emit('verifier',project,acceptance)" />
@@ -99,12 +99,11 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
         </Collapsible>
         <p v-else-if="run.reason" class="run-reason" :class="{attention:needsDecision(run)}">{{run.reason}}</p>
         <p v-if="run.priorReason && run.priorReason!==run.reason" class="run-reason">上次记录 · {{run.priorReason}}</p>
-        <template v-for="note in [precheckNote(run,linkedWork(run,board.tasks))]" :key="note?.at">
-          <p v-if="note">{{note.label}} · {{note.text}}</p>
-        </template>
+        <p v-for="note in precheckNotes(run,linkedWork(run,board.tasks))" :key="note.label">{{note.label}} · {{note.text}}</p>
         <small v-if="!run.config?.automatic && run.round && canResume(run)">继续复验保留原返修次数。</small>
         <div v-if="canWrite && lastRuns.get(run.clause)?.id === run.id" class="acb-line">
           <Button v-if="run.renewal?.token" :disabled="busy" @click="emit('progress',{action:'renew',runs:[run.id]})">{{run.precheckHold ? '修复后复验' : '核对本条委托'}}</Button>
+          <Button v-else-if="canFillGap(run,linkedWork(run,board.tasks))" :disabled="busy" @click="emit('progress',{action:'gap',runs:[run.id]})">{{run.precheckHold ? '修复后复验' : '核对补验范围'}}</Button>
           <Button v-else-if="recheckHeld(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
             {{run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}
           </Button>

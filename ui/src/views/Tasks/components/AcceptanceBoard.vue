@@ -22,7 +22,7 @@ import type { ProgressJob } from '@yss/protocol/board-progress'
 import { useBoardProgress } from '../hooks/useBoardProgress'
 import { controlRequest } from '@/features/acceptance-board'
 import ProgressAction from './ProgressAction.vue'
-import { editionActions, canRecord, progressLabel, promotableObservation, availableForVerification } from '../schemas/acceptance'
+import { editionActions, canReview, canRecord, progressLabel, promotableObservation, availableForVerification } from '../schemas/acceptance'
 import { canResume, exiting, fullScope, currentReceipt, outcomeRows, inScope, selectedScope, requirementScope, type ProgressIntent, type ProgressPanel, type ProgressOperation } from '../schemas/delivery'
 import type { IntakeSession, IntakeView } from '../hooks/useIntake'
 import { takeBoardReturn, tripAccess, visitFromBoard, type BoardFrame, type ProgressDraft } from '../hooks/boardReturn'
@@ -246,6 +246,7 @@ async function executeDelivery(operation:ProgressOperation) {
   const association = operation.action==='associate' ? progressDrawer.value?.snapshot() : undefined
   const doc = deliverySource.value
   const identity = data.value?.identity
+  const filling = operation.action==='resume' && progressPanel.value?.mode==='gap' && mode.value===progressMode
   const submitted = await sendDelivery(operation)
   if (!submitted || !delivery.value) return
   if (operation.action==='associate') {
@@ -270,7 +271,7 @@ async function executeDelivery(operation:ProgressOperation) {
     start:delivery.value.skipped?.length ? receipt : accepted.size ? 'Bot 已接手 '+accepted.size+' 条' : '无新增委托，请核对执行记录。',
     pause:'已暂停派发', stop:'已撤销委托',
     resume:delivery.value.skipped?.length || !accepted.size ? receipt :
-      operation.currentTargets ? accepted.size+' 条已接续，原任务和证据已保留。' : '已继续 '+accepted.size+' 条', configure:operation.saveProduct?'已保存产品偏好，未授权新工作。':'已保存本版设置，未授权新工作。',
+      filling ? '已提交 '+accepted.size+' 条补验，可在执行记录查看进度。' : operation.currentTargets ? accepted.size+' 条已接续，原任务和证据已保留。' : '已继续 '+accepted.size+' 条', configure:operation.saveProduct?'已保存产品偏好，未授权新工作。':'已保存本版设置，未授权新工作。',
   })[operation.action]
   if ((operation.action==='pause' || operation.action==='stop') && operation.runs)
     pauseReceipt.value = {stop:operation.action==='stop', ids:operation.runs}
@@ -379,12 +380,16 @@ function progressIntent(intent: ProgressIntent) {
     commandError.value = '执行凭证缺失，请刷新执行记录。'
     return
   }
-  if (intent.action === 'renew' || intent.action === 'finding') {
+  if (intent.action === 'renew' || intent.action === 'finding' || intent.action === 'gap') {
     const task = data.value.tasks.find(t=>t.id===runs[0].task)
     if (intent.action==='finding' && (runs.length!==1 || !canRecord(runs[0],task))) return
-    if (intent.action==='renew' && (runs.length>1000 || runs.some(r=>!r.renewal?.token || r.renewal.group!==runs[0].renewal?.group))) return
+    if (intent.action!=='finding' && !canReview(intent.action,runs,data.value.tasks)) {
+      commandError.value = '验收范围已变化，请核对最新记录。'
+      void readDelivery()
+      return
+    }
     const panel:ProgressPanel = {mode:intent.action, runs:intent.runs, tokens, scope:selectedScope(runs.map(r=>r.clause)),
-      currentTargets:intent.action==='renew' ? Object.fromEntries(runs.map(r=>[r.id,r.renewal!.token!])) : undefined,
+      currentTargets:intent.action==='finding' ? undefined : Object.fromEntries(runs.map(r=>[r.id,intent.action==='gap' ? r.currentTarget! : r.renewal!.token!])),
       taskRevision:task?.revision}
     if (intent.action==='finding' && intent.promote) {
       const saved = promotableObservation(runs[0],task)
@@ -433,10 +438,12 @@ async function findingSaved(command:Extract<BoardAction,{kind:'finding'}>, id:st
   const current = () => props.active && !team.value && progressPanel.value===panel &&
     data.value?.tasks.find(t=>t.id===id && t.scope?.version===command.version)
   if (!current()) return
-  await refreshFinding()
+  const counter = command.category==='counterexample'
+  // A saved observation already belongs to the task. Refresh the confirmation
+  // tokens in the background. A hold must be read back before navigating to it.
+  if (counter) await refreshFinding()
   const task = current()
   if (!task) return
-  const counter = command.category==='counterexample'
   // Stay in nested task and evidence views. Only follow a direct save on this edition's results.
   if (counter && !props.reading && props.view==='scope' && !stack.value.length && (!mode.value || panel?.mode==='finding') &&
     task.scope?.spec===reader.value?.specId && command.version===reader.value?.version) {
@@ -448,7 +455,9 @@ async function findingSaved(command:Extract<BoardAction,{kind:'finding'}>, id:st
       saved.scrollIntoView({block:'nearest'})
     }
   }
+  // Leave the saved form before the background read locks navigation.
   if (panel?.mode==='finding') back()
+  if (!counter) void refreshFinding()
   const status = delivery.value?.runs.find(r=>r.id===command.run)
   const result = counter && status?.precheckHold && progressLabel(status)==='待复验' ? '，已单列待复验' : !status ? '，进度待刷新' : ''
   feedback.value = command.clause+(counter ? ' 反例' : ' 实测')+'已记入任务 #'+task.number+result+'。正式结论未变。'
@@ -622,7 +631,7 @@ const teams = computed(() => [
 ])
 
 const sheetTitle = computed(() =>
-  mode.value === progressMode && progressPanel.value ? ({renew:'核对原委托',finding:'记录预验收实测',scope:'核对推进范围',setup:'产品验收偏好',runs:'执行与验收依据',resume:'核对并继续',stop:'确认撤销范围',prepare:'准备独立验收'})[progressPanel.value.mode] :
+  mode.value === progressMode && progressPanel.value ? ({renew:'核对原委托',gap:'核对补验范围',finding:'记录预验收实测',scope:'核对推进范围',setup:'产品验收偏好',runs:'执行与验收依据',resume:'核对并继续',stop:'确认撤销范围',prepare:'准备独立验收'})[progressPanel.value.mode] :
   mode.value === '建个人计划' && task.value ? '添加子任务' :
   mode.value === 'task' ? (task.value?.personal && task.value.responsibility !== '本人处理' ? '个人计划 #' : '任务 #') + (task.value?.number ?? '不可用') : mode.value === 'clause' ? clauseId.value :
     mode.value === '交办任务' || (mode.value === '准备 Bot 草稿' && !preparing.value) ? '交办任务' : mode.value,

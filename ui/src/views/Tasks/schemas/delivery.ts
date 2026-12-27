@@ -85,7 +85,7 @@ export function linkedWork(run: ProgressRun, tasks: Work[]) {
 export type ProgressOperation = Omit<ProgressRequest,'identity'|'version'|'spec'>
 export type ProgressPanel = {
   scope: ProgressScope
-  mode: 'scope' | 'setup' | 'runs' | 'resume' | 'prepare' | 'stop' | 'renew' | 'finding'
+  mode: 'scope' | 'setup' | 'runs' | 'resume' | 'prepare' | 'stop' | 'renew' | 'gap' | 'finding'
   currentTargets?: Record<string,string>
   taskRevision?: number
   initial?: string[]
@@ -119,4 +119,4 @@ export type ProgressIntent =
   | { action:'otherPreparation'; spec:string; version:string }
   | { action: 'original'; task: string; run:string; group?:string[] }
   | { action: 'finding'; runs:string[]; promote?:{ token:string; revision:number; observation:string } }
-  | { action: 'history' | 'pause' | 'stop' | 'resume' | 'renew'; runs: string[] }
+  | { action: 'history' | 'pause' | 'stop' | 'resume' | 'renew' | 'gap'; runs: string[] }

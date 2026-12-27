@@ -1,7 +1,7 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
 import type { ProgressConfig } from '../../../protocol/board-progress.js'
 import { channelEntries, load } from './acceptance-board-source.js'
-import { hash, type Binding, type Seat, type Session } from './board-progress-model.js'
+import { hash, type Binding, type Seat, type Session, type PreviewFacts } from './board-progress-model.js'
 
 type Scope = Omit<Session, 'config' | 'binding'>
 type Home = NonNullable<Binding['home']>
@@ -40,10 +40,10 @@ function select(s: Scope, ids: Set<string>, choice: Choice) {
   return match
 }
 
-export async function resolveAutomatic(s: Scope, choice: Choice) {
+export async function resolveAutomatic(s: Scope, choice: Choice, preview?: PreviewFacts) {
   const {ctx, allowed, source, identity} = s
   await s.access(source, 'read')
-  const home = await ctx.specGovernance.channelHomeBindings(source)
+  const home = await (preview?.home() ?? ctx.specGovernance.channelHomeBindings(source))
   const members: Home['members'] = (home?.projects ?? []).map(p => ({
     project:p.projectId, entry:p.entryId, role:p.role, writable:!p.readOnly
   }))
@@ -61,7 +61,7 @@ export async function resolveAutomatic(s: Scope, choice: Choice) {
   const checkouts: Record<string,string> = {}
   const pins = await Promise.all([...ids].map(async id => {
     await s.access(id, 'read')
-    return ctx.botsAdmin.checkout(id)
+    return preview?.checkout(id) ?? ctx.botsAdmin.checkout(id)
   }))
   const trees = new Set<string>()
   const locations:Record<string,string>={}
@@ -94,10 +94,10 @@ export function assertAutomatic(s: Session) {
         accessRevision:home.accessRevision})) conflict(seatChanged)
 }
 
-export async function bindAutomatic(s: Omit<Session, 'binding'>) {
+export async function bindAutomatic(s: Omit<Session, 'binding'>, preview?: PreviewFacts) {
   const {binding,config} = await resolveAutomatic(s, {
     channel:s.config.reviewChannel, reviewer:s.config.reviewer, verificationOnly:s.config.verificationOnly,
-  })
+  }, preview)
   if (hash(config) !== hash(s.config)) conflict('Home 成员范围已变化，请按当前产品重新推进。')
   return binding
 }

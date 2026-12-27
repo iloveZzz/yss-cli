@@ -1,6 +1,6 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
 import { discoverNativeTests, nativeEnvironment, observeNativeTest, selectTestClasses, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
-import { hash, type Execution, type Session, type TestCommand } from './board-progress-model.js'
+import { hash, type Execution, type Session, type TestCommand, type PreviewFacts } from './board-progress-model.js'
 import { archive, measureOnce, previousObservation, trialReceipt, type Trial } from './board-progress-observations.js'
 import { now } from './acceptance-board-source.js'
 
@@ -8,16 +8,16 @@ export type Observation = TestObservation & {
   id:string; caseKey:string; receipt:string; project:string; runner:string; output:string; argv:string[]; code:number
 }
 
-export async function homeVersion(s:Session) {
+export async function homeVersion(s:Session, preview?:PreviewFacts) {
   const home = s.binding.home!
-  const live = await s.ctx.specGovernance.channelHomeBindings(s.source)
+  const live = await (preview?.home() ?? s.ctx.specGovernance.channelHomeBindings(s.source))
   if ((live?.id ?? s.source)!==home.id || (live?.revision ?? s.source)!==home.revision ||
       (live && hash(live.projects.map(p=>[p.projectId,p.entryId,p.role,!p.readOnly])) !==
         hash(home.members.map(m=>[m.project,m.entry,m.role,m.writable])))) conflict('Home 绑定或权限已变更。')
   const roots = new Map<string,{root:string; files:string[]}>()
   const versions = await Promise.all(home.members.map(async ({project})=>{
     await s.access(project,'read')
-    const c = await s.ctx.botsAdmin.checkout(project)
+    const c = await (preview?.checkout(project) ?? s.ctx.botsAdmin.checkout(project))
     if (s.binding.checkouts[project]!==c.managedIdentity) conflict('原工程、提交或分支已变化，需要重新核验。')
     const tree = await verificationSources.currentTree(c.path,c.head)
     roots.set(project,{root:c.path,files:tree.files})
@@ -68,6 +68,8 @@ export function measurements(e:Execution, baseline:Version) {
     await check()
     await e.access(project,'write')
     await verifyScope?.()
+    const target = prepare && !argv.length && run.followUp?.source && e.batch?.measured?.get(run.followUp.source)
+    if (target && project!==target.project) return ''
     const clause=e.reader().acs.find(ac=>ac.id===run.clause)
     const available = plans.get(project) ?? await discoverNativeTests(root,source.files,clause)
     plans.set(project,available)
@@ -107,20 +109,19 @@ export function measurements(e:Execution, baseline:Version) {
     // A matching unit test is useful alongside a shared service trial; it
     // must not hide the latter from a differently named requirement.
     if (prepare && !argv.length) {
-      // Re-enter the same guarded command with the measured class selection.
-      // A matching receipt should not launch the entire module on recheck.
-      const target=run.followUp?.source && e.batch?.measured?.get(run.followUp.source)
-      if (target && target.argv.length>2) {
-        if (project!==target.project || prepare==='scripts') return ''
+      // Recheck only the plan that supplied the receipt, including whole-plan
+      // selectors. Re-enter the normal permission, snapshot and cache checks.
+      const eligible = (p:NativePlan) => prepare==='all' ||
+        (prepare==='scripts')===(p.runner==='node' || p.runner==='vitest')
+      if (target) {
+        if (!native.some(p=>eligible(p) && selector(p)[1]===target.argv[1])) return ''
         const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:target.argv})
         return raw ? JSON.stringify([JSON.parse(raw)]) : ''
       }
       const plans=new Set([broad ? native.find(p=>p.postgres) : undefined,
         native.find(p=>p.recommended) ?? (broad && native.length===1 ? native[0] : undefined)])
       const summaries=[]
-      for (const selected of plans) if (selected) {
-        const script=selected.runner==='node' || selected.runner==='vitest'
-        if (prepare!=='all' && (prepare==='scripts')!==script) continue
+      for (const selected of plans) if (selected && eligible(selected)) {
         const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:selector(selected)})
         summaries.push(JSON.parse(raw))
       }
@@ -159,7 +160,7 @@ export function measurements(e:Execution, baseline:Version) {
       // A measurement belongs to this identity, assignment and exact runner.
       // Only an OS-enforced single-project scope can outlive an unrelated edit.
       const planKey=hash([plan.runner,plan.browser?.digest ?? plan.argv,plan.files])
-      const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v6' : 'trial-v5'
+      const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v7' : 'trial-v5'
       const key = hash([schema,e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
         project,dependency(baseline),planKey,environment.stamp])
       const prior = cache.get(key) ?? (independent ? previousObservation(e,key) : undefined)

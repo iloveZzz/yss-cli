@@ -5,40 +5,59 @@ import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Textarea } from '@/components/ui/textarea'
 import type { ProgressRun, ProgressView } from '@yss/protocol/board-progress'
+import { recordedFinding } from '@yss/protocol/acceptance-board'
 import type { BoardSnapshot } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
-import { canRecord, describe, observationSummary, precheckNote, promotableObservation, verificationContext } from '../schemas/acceptance'
-import { linkedWork, memberName, projectName, type ProgressOperation, type ProgressPanel } from '../schemas/delivery'
+import { canReview, canRecord, describe, observationSummary, precheckNote, precheckNotes, verificationContext } from '../schemas/acceptance'
+import { linkedWork, memberName, projectName, type ProgressIntent, type ProgressOperation, type ProgressPanel } from '../schemas/delivery'
 import { actualChannel } from '../schemas/collaboration'
 
 const props = defineProps<{
   panel:ProgressPanel; runs:ProgressRun[]; board:BoardSnapshot; view:ProgressView; reader?:Reader; busy:boolean; uncertain?:boolean
 }>()
-const emit = defineEmits<{ submit:[operation:ProgressOperation]; record:[text:string,category:'observation'|'counterexample']; cancel:[] }>()
+const emit = defineEmits<{ progress:[intent:ProgressIntent]; submit:[operation:ProgressOperation]; record:[text:string,category:'observation'|'counterexample']; cancel:[] }>()
 const first = computed(() => props.runs[0])
 const change = computed(() => first.value?.renewal)
 const task = computed(() => first.value && linkedWork(first.value,props.board.tasks))
 const clause = computed(() => props.reader?.acs.find(c => c.id===first.value?.clause))
 const job = computed(() => first.value?.jobs.at(-1))
 const previous = computed(() => first.value && precheckNote(first.value,task.value,props.panel.mode==='renew' && first.value.precheckHold))
-const text = ref(previous.value?.text ?? '')
+const earlier = computed(() => previous.value?.recorded && first.value && previous.value.at<first.value.updated)
+const text = ref(earlier.value ? '' : previous.value?.text ?? '')
 const inputId = useId()
 const input = useTemplateRef<InstanceType<typeof Textarea>>('input')
-const duplicate = computed(() => previous.value?.recorded && previous.value.text===text.value.trim())
-const promote = computed(() => duplicate.value && first.value && !!promotableObservation(first.value,task.value))
+const duplicate = computed(() => {
+  const work = task.value
+  const run = first.value
+  if (!work || !run) return
+  const row = work.delivery?.find(d=>d.run===run.id && d.clause===run.clause && d.version===work.scope?.version)
+  return row && recordedFinding(work,row,text.value.trim())
+})
+const promote = computed(() => duplicate.value==='observation' && !first.value?.precheckHold)
 const hint = computed(() => {
   if (props.uncertain) return ''
   if (props.busy) return '正在保存并更新验收范围…'
   if (promote.value) return '实测已保存，可直接记为反例，修复后单独复验。'
-  if (duplicate.value) return previous.value && previous.value.at<first.value.updated ? '上轮实测仅供参考，请补充本轮结果。' : '已记录相同内容。'
+  if (duplicate.value) return '本轮已记录相同内容。'
   return '不派发，不改变正式结论。保存反例后，本条不随整组接续。'
 })
 const untouched = computed(() => props.runs.length>0 && props.runs.length===props.panel.runs?.length &&
   props.runs.every(r=>r.token && props.panel.tokens?.[r.id]===r.token))
-const valid = computed(() => untouched.value && (props.panel.mode==='renew'
-  ? props.runs.every(r=>(!r.precheckHold || props.runs.length===1) && r.renewal?.token && r.renewal.group===change.value?.group &&
-    r.renewal.token===props.panel.currentTargets?.[r.id])
-  : props.runs.length===1 && canRecord(first.value,task.value) && props.panel.taskRevision===task.value?.revision))
+const gapRows = computed(() => props.panel.mode==='gap' ? props.runs.map(run => {
+  const work = linkedWork(run,props.board.tasks)
+  const clause = props.reader?.acs.find(c=>c.id===run.clause)
+  return {run,work,title:clause?.title || work?.title,notes:precheckNotes(run,work).filter(n=>n.recorded),
+    missing:run.evidence.at(-1)?.missingText?.join('、') || (clause && verificationContext(clause).boundary)}
+}) : [])
+const review = computed(() => {
+  const mode = props.panel.mode
+  if ((mode==='renew' || mode==='gap') && props.runs.length===props.panel.runs?.length && canReview(mode,props.runs,props.board.tasks))
+    return { action:mode, runs:props.runs.map(run=>run.id) } as const
+  return undefined
+})
+const valid = computed(() => untouched.value && (props.panel.mode==='finding'
+  ? props.runs.length===1 && canRecord(first.value,task.value) && props.panel.taskRevision===task.value?.revision
+  : !!review.value && props.runs.every(r=>(props.panel.mode==='gap' ? r.currentTarget : r.renewal?.token)===props.panel.currentTargets?.[r.id])))
 const other = computed(() => props.view.runs.filter(r=>!props.panel.runs?.includes(r.id)))
 const tasks = computed(() => new Set(props.runs.map(r=>r.task)).size)
 const held = computed(() => other.value.filter(r=>r.precheckHold))
@@ -58,7 +77,7 @@ onMounted(() => {
 
 function confirm(category?:'observation'|'counterexample') {
   if (props.busy || !valid.value) return
-  if (props.panel.mode==='renew') {
+  if (props.panel.mode==='renew' || props.panel.mode==='gap') {
     const {runs,tokens,currentTargets} = props.panel
     emit('submit',{action:'resume',runs,tokens,currentTargets})
   } else if (category && text.value.trim() && (!duplicate.value || (promote.value && category==='counterexample'))) {
@@ -68,8 +87,36 @@ function confirm(category?:'observation'|'counterexample') {
 </script>
 <template>
   <div class="acb-scroll precheck" tabindex="-1">
-    <p v-if="!busy && !valid" role="alert">原任务或委托已变化，请返回并重新核对。未提交本次操作。</p>
-    <template v-if="panel.mode==='renew' && change && first">
+    <p v-if="!busy && !valid" role="alert">{{review ? '记录有更新，请核对最新范围。' : '原任务或委托已变化，请返回并重新核对。'}}未提交本次操作。</p>
+    <template v-if="panel.mode==='gap' && first?.gapUpdate">
+      <h3>仅补验 {{runs.length}} 条 · {{tasks}} 项原任务</h3>
+      <p v-if="job">{{actualChannel(board,view,job)}} · {{memberName(view,job.bot)}}</p>
+      <p class="safe"><ShieldCheck aria-hidden="true" />按当前 Home 重新验收，不写回代码。原任务和历史证据保留。</p>
+      <small v-if="first.gapUpdate.model">当前模型 · {{first.gapUpdate.model}}</small>
+      <small>上次验收后有变化的工程 · {{first.gapUpdate.projects.map(p=>projectName(view,p)).join('、')}}</small>
+      <Collapsible>
+        <CollapsibleTrigger class="criteria-toggle">当前工程与分支 <ChevronDown aria-hidden="true" /></CollapsibleTrigger>
+        <CollapsibleContent>
+          <p v-for="id in first.projects" :key="id">{{projectName(view,id)}} · {{view.options.find(o=>o.project===id)?.checkout || '提交待核对'}}</p>
+        </CollapsibleContent>
+      </Collapsible>
+      <section v-for="{run,work,title,notes,missing} in gapRows" :key="run.id">
+        <h4>{{run.clause}}　{{title}} <small>任务 #{{work?.number}}{{notes.length ? ' · 已记实测' : ''}}</small></h4>
+        <p v-if="missing">核对范围 · {{missing}}</p>
+        <p v-if="run.precheckHold" class="boundary">本条保留了反例，确认已修复后再复验。</p>
+      </section>
+      <section v-if="other.length">
+        <h4>其余 {{other.length}} 条保持原状</h4>
+        <p v-if="held.length">{{held.map(r=>r.clause).join('、')}} 的反例仍保留，等待修复后单独复验。</p>
+      </section>
+      <template v-for="{run,notes} in gapRows" :key="run.id">
+        <section v-for="note in notes" :key="note.label">
+          <h4>{{run.clause}} · {{note.label}}</h4>
+          <p class="boundary">{{note.text}}</p>
+        </section>
+      </template>
+    </template>
+    <template v-else-if="panel.mode==='renew' && change && first">
       <h3>验收助手更换了模型</h3>
       <p v-if="job">{{actualChannel(board,view,job)}} · {{memberName(view,job.bot)}}</p>
       <div class="model-diff">
@@ -103,27 +150,35 @@ function confirm(category?:'observation'|'counterexample') {
         </CollapsibleContent>
       </Collapsible>
       <label :for="inputId">实测现象</label>
-      <small v-if="previous">已带入{{previous.label}}，输入新内容会另存一条，原记录保留。</small>
+      <small v-if="earlier">上轮记录已保留，请填写本轮实测结果。</small>
+      <small v-else-if="previous">已带入{{previous.label}}，输入新内容会另存一条，原记录保留。</small>
       <Textarea ref="input" :id="inputId" v-model="text" rows="6" maxlength="3000" :disabled="busy"
         :aria-describedby="inputId+'-help'" placeholder="做了什么，实际发生了什么？可附错误码或验证环境。" />
       <small :id="inputId+'-help'"><span role="status">{{hint}}</span> {{text.length}} / 3000</small>
     </template>
-    <div class="actions">
-      <Button variant="outline" :disabled="busy" @click="emit('cancel')">返回</Button>
-      <Button v-if="panel.mode==='renew'" :disabled="busy || !valid" @click="confirm()">
-        <Play aria-hidden="true" />{{busy ? '正在核对…' : '确认并接续 '+runs.length+' 条'}}
-      </Button>
-      <template v-else>
-        <Button variant="outline" :disabled="busy || !valid || !text.trim() || (duplicate && !promote)" @click="confirm('counterexample')">{{promote ? '记为反例' : '保存反例'}}</Button>
-        <Button :disabled="busy || !valid || !text.trim() || duplicate" @click="confirm('observation')">保存实测</Button>
-      </template>
-    </div>
+  </div>
+  <div class="actions">
+    <Button variant="outline" :disabled="busy" @click="emit('cancel')">返回</Button>
+    <Button v-if="review && !valid && !busy" @click="emit('progress',review)">核对最新范围</Button>
+    <Button v-else-if="panel.mode==='gap'" :disabled="busy || !valid" @click="confirm()">
+      <Play aria-hidden="true" />{{busy ? '正在核对…' : '确认补验 '+runs.length+' 条'}}
+    </Button>
+    <Button v-else-if="panel.mode==='renew'" :disabled="busy || !valid" @click="confirm()">
+      <Play aria-hidden="true" />{{busy ? '正在核对…' : '确认并接续 '+runs.length+' 条'}}
+    </Button>
+    <template v-else>
+      <Button variant="outline" :disabled="busy || !valid || !text.trim() || (!!duplicate && !promote)" @click="confirm('counterexample')">{{promote ? '记为反例' : '保存反例'}}</Button>
+      <Button :disabled="busy || !valid || !text.trim() || !!duplicate" @click="confirm('observation')">保存实测</Button>
+    </template>
   </div>
 </template>
 <style scoped>
 .precheck { display:flex; flex-direction:column; gap:10px; font-size:13px; overflow-wrap:anywhere; line-height:1.65; }
 .precheck > * { flex-shrink:0; }
-h3, label { font-size:14px; font-weight:600; }
+h4, label { font-size:14px; font-weight:600; }
+h4 { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 8px; margin-bottom:4px; }
+h4 small { font-weight:400; }
+.boundary { white-space:pre-line; }
 section { padding-top:12px; border-top:1px solid var(--acb-line); }
 .model-diff, .boundary { padding:12px; border-radius:8px; background:var(--acb-tint); }
 .clauses { display:flex; flex-wrap:wrap; gap:4px 12px; margin:6px 0; font-variant-numeric:tabular-nums; }
@@ -137,7 +192,8 @@ section { padding-top:12px; border-top:1px solid var(--acb-line); }
 .criteria-toggle svg { width:14px; height:14px; }
 .criteria-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
 @media (width < 720px), (pointer:coarse) { .criteria-toggle { min-height:44px; } }
-.actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; position:sticky; bottom:0; padding-block:10px; margin-top:auto; background:var(--acb-paper); }
+.actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; flex:none; padding:12px 20px; border-top:1px solid var(--acb-line); background:var(--acb-paper); }
+@media (width < 480px) { .actions { padding:10px 14px max(10px,env(safe-area-inset-bottom)); } }
 small { color:var(--acb-muted); }
 textarea { min-height:130px; font-size:14px; line-height:1.55; }
 </style>

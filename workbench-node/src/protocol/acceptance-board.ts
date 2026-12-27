@@ -127,6 +127,12 @@ export type BoardDelivery = {
 export type PrecheckFinding = {
   version: string; run: string; clause: string; observation: string; category: 'observation' | 'counterexample'
 }
+// The same observation may recur after another attempt. Within the current
+// attempt it is recorded once and can still be explicitly escalated.
+export function recordedFinding(task:Work, row:BoardDelivery, observation:string) {
+  return task.log.findLast(l=>l.at>=row.at && l.finding?.run===row.run && l.finding.version===row.version &&
+    l.finding.clause===row.clause && l.finding.observation===observation)?.finding?.category
+}
 export type Work = {
   deliveryHistory?: boolean
   signoffs?: Signoff[]

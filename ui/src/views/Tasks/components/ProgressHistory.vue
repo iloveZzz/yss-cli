@@ -1,17 +1,25 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { ChevronDown } from '@lucide/vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { ProgressRun } from '@yss/protocol/board-progress'
-import { attemptFinished } from '@/services/acceptance-board'
+import { attemptFinished, type Work } from '@/services/acceptance-board'
+import { precheckNotes } from '../schemas/acceptance'
+import { linkedWork, type ProgressIntent } from '../schemas/delivery'
 
-const props = defineProps<{runs:ProgressRun[]}>()
-const actions = {start:'接手',resume:'继续',pause:'暂停派发',stop:'撤销委托',legacy:'历史委托'} as const
+const props = defineProps<{runs:ProgressRun[]; tasks:Work[]}>()
+const emit = defineEmits<{progress:[intent:ProgressIntent]}>()
+const expanded = ref(false)
+const actions = {start:'接手',resume:'继续',pause:'暂停派发',stop:'撤销委托',legacy:'历史委托',observation:'补充实测',counterexample:'记录反例',followUp:'自动补验'} as const
 const events = computed(()=>{
   const rows = new Map<string,{at:string; action:keyof typeof actions; runs:ProgressRun[]}>()
   for (const run of props.runs) {
-    const given = run.events?.length ? run.events :
-      (run.issued ? [{at:run.issued, action:'legacy' as const, batch:run.batch ?? run.issued}] : [])
+    const given: {at:string; action:keyof typeof actions; batch:string}[] = run.events?.length ? [...run.events] :
+      (run.issued ? [{at:run.issued, action:'legacy', batch:run.batch ?? run.issued}] : [])
+    if (run.followUp) given.push({at:run.followUp.at,action:'followUp',batch:run.followUp.source ?? run.id})
+    for (const note of precheckNotes(run,linkedWork(run,props.tasks))) {
+      if (note.recorded && note.category) given.push({at:note.at,action:note.category,batch:run.id})
+    }
     for (const event of given) {
       const key = [event.batch,event.action,event.at].join('/')
       const row = rows.get(key) ?? {at:event.at,action:event.action,runs:[] as ProgressRun[]}
@@ -22,7 +30,8 @@ const events = computed(()=>{
   return [...rows].sort((a,b)=>b[1].at.localeCompare(a[1].at)).map(([key,row])=>{
     const ids = [...new Set(row.runs.map(r=>r.clause))]
     const tasks = new Set(row.runs.map(r=>r.task).filter(Boolean))
-    return {key,at:row.at,label:actions[row.action],ids,count:tasks.size}
+    const single = row.runs.length===1 && ['counterexample','observation','followUp'].includes(row.action) ? row.runs[0] : undefined
+    return {key,at:row.at,label:actions[row.action],ids,count:tasks.size,single}
   })
 })
 const jobs = computed(()=>[...new Map(props.runs.flatMap(r=>r.jobs.filter(j=>j.job).map(j=>[j.job,j.status] as const))).values()])
@@ -49,16 +58,19 @@ const status = computed(()=>{
   }
   return [...totals].map(([name,n])=>name+' '+n).join(' · ')
 })
-const last = computed(()=>props.runs.map(r=>r.updated).sort().at(-1))
+const last = computed(()=>[...props.runs.map(r=>r.updated),events.value[0]?.at ?? ''].sort().at(-1))
 const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
 </script>
 <template>
   <div class="timeline">
     <header><h3>执行时间线</h3><span v-if="last">执行更新于 {{stamp(last)}}</span></header>
     <ol v-if="events.length">
-      <li v-for="item in events" :key="item.key">
+      <li v-for="item in expanded ? events : events.slice(0,5)" :key="item.key">
         <time :datetime="item.at">{{stamp(item.at)}}</time>
-        <Collapsible>
+        <button v-if="item.single" class="event-link" @click="emit('progress',{action:'history',runs:[item.single.id]})">
+          <b>{{item.label}} · {{item.single.clause}}</b><span>查看依据</span>
+        </button>
+        <Collapsible v-else>
           <CollapsibleTrigger>
             <b>{{item.label}} {{item.ids.length}} 条</b>
             <span v-if="item.count">{{item.count}} 项任务</span><ChevronDown aria-hidden="true" />
@@ -67,6 +79,9 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
         </Collapsible>
       </li>
     </ol>
+    <button v-if="events.length>5" class="event-link" :aria-expanded="expanded" @click="expanded=!expanded">
+      {{expanded?'收起早期记录':'展开早期 '+(events.length-5)+' 条记录'}}
+    </button>
     <footer>
       <span v-if="jobs.length">{{jobs.length}} 次作业 · {{status}}</span>
       <span v-else>暂无关联作业</span>
@@ -84,6 +99,7 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
   </div>
 </template>
 <style scoped>
+.event-link { color:var(--acb-accent); }
 .timeline { padding:15px 18px; font-size:13px; color:var(--acb-muted); }
 .repeated { margin-top:10px; border-top:1px solid var(--acb-line); overflow-wrap:anywhere; }
 header, footer, button { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; }

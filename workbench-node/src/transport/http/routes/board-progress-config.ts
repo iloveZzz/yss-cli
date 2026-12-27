@@ -6,6 +6,7 @@ import type { ProgressConfig, ProgressHome, ProgressOption, ProgressRequest } fr
 import { conflict, id, inaccessible } from '../../../contexts/team-forge/index.js'
 import { delegationTree as git } from '../../../contexts/execution-sandbox/index.js'
 import { channelEntries, channels, load } from './acceptance-board-source.js'
+import type { PreviewFacts } from './board-progress-model.js'
 import { bindAutomatic } from './board-progress-autonomy.js'
 import { hash, type Binding, type Seat, type Services, type Session } from './board-progress-model.js'
 
@@ -309,8 +310,8 @@ export function assignments(ctx: Services, identity: string, allowed: Set<string
   return { review, joint, targets, inputs: config.inputs }
 }
 
-export async function bind(session: Omit<Session, 'binding'>): Promise<Binding> {
-  if (session.config.automatic) return bindAutomatic(session)
+export async function bind(session: Omit<Session, 'binding'>, preview?: PreviewFacts): Promise<Binding> {
+  if (session.config.automatic) return bindAutomatic(session,preview)
   const { ctx, identity, allowed, config, access, source } = session
   const seats = assignments(ctx, identity, allowed, config)
   await access(source, 'read')

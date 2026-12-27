@@ -48,7 +48,7 @@ const batches = computed(() => {
 </script>
 <template>
   <section class="delivery-list" :aria-label="heading">
-    <ProgressHistory v-if="ledger" :runs="runs" />
+    <ProgressHistory v-if="ledger" :runs="runs" :tasks="board.tasks" @progress="emit('progress',$event)" />
     <header>
       <h3>{{ heading }} <small>{{ runs.length }} 条</small></h3>
       <ProgressAction v-if="action" :action="action" :busy="busy" @progress="emit('progress',$event)" />

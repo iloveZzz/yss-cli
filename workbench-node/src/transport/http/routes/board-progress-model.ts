@@ -6,6 +6,20 @@ import type { DeliveryRoutesContext } from '../context.js'
 import type { Context, load } from './acceptance-board-source.js'
 
 export type Services = Context & Pick<DeliveryRoutesContext, 'verifiers'>
+// Per-response reads only. Execution, confirmation and recovery never receive this object.
+export function previewFacts(ctx: Services, source: string) {
+  let home: ReturnType<Services['specGovernance']['channelHomeBindings']> | undefined
+  const pins = new Map<string,ReturnType<Services['botsAdmin']['checkout']>>()
+  return {
+    home: () => home ??= ctx.specGovernance.channelHomeBindings(source),
+    checkout(id: string) {
+      const pin = pins.get(id) ?? ctx.botsAdmin.checkout(id)
+      pins.set(id,pin)
+      return pin
+    },
+  }
+}
+export type PreviewFacts = ReturnType<typeof previewFacts>
 export type Board = ReturnType<typeof load>
 export type Target = ProgressConfig['targets'][number]
 export type Seat = { channel: string; conversation: string; bot: string; tag: string; project: string }

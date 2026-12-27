@@ -1,5 +1,5 @@
 import { active, canReadDelivery, pending, type BoardContext } from './board-context.js'
-import type { PrecheckFinding, Scope, Work } from '../../../protocol/acceptance-board.js'
+import { recordedFinding, type PrecheckFinding, type Scope, type Work } from '../../../protocol/acceptance-board.js'
 import type { ReaderClause, SpecReader } from '../../../protocol/spec-reader.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
@@ -115,9 +115,8 @@ export function precheckFinding(ctx: BoardContext, t: Work, a: PrecheckFinding) 
   if (t.dispatchRequest || active(t) || t.decisions.some(d => pending(d, ctx.now)) || !currentScope(ctx, t) ||
       t.scope?.version !== a.version || !t.scope.clauses.includes(a.clause) || !['blocked', 'failed', 'paused'].includes(row.status))
     conflict('验收范围或执行状态已变化，请重新核对该条款。')
-  const previous = t.log.findLast(l => l.finding?.run === a.run)?.finding
-  if (previous?.observation === a.observation &&
-      !(previous.category === 'observation' && a.category === 'counterexample'))
+  const previous = recordedFinding(t, row, a.observation)
+  if (previous && !(previous === 'observation' && a.category === 'counterexample'))
     conflict('已记录相同的实测内容，无需重复保存。')
   return { clause: a.clause, version: a.version, run: a.run, category: a.category,
     observation: a.observation, projects: row.projects ?? t.projects }
