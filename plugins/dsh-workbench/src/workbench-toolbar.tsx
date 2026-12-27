@@ -24,7 +24,8 @@ function moveFocus(event: KeyboardEvent<HTMLElement>, buttons: HTMLButtonElement
   }
 }
 
-export function WorkbenchToolbar({ page, blocked, back, actions }: {
+export function WorkbenchToolbar({ page, blocked, back, actions, readOnly }: {
+  readOnly?: boolean
   page?: string
   blocked: boolean
   back?: () => void
@@ -106,6 +107,10 @@ export function WorkbenchToolbar({ page, blocked, back, actions }: {
         moveFocus(event, controls(event.currentTarget, '[data-yss-toolbar-button]'),
           rtl ? 'ArrowRight' : 'ArrowLeft', rtl ? 'ArrowLeft' : 'ArrowRight')
       }}>
+      {readOnly !== undefined && <span className="yss-access" role="status"
+        title={readOnly ? '在 YSS 桌面「本机设置 → 本机与诊断」授权，再重新连接' : '任务仅使用 DeepSeek Harness'}>
+        {readOnly ? 'DSH · 仅查阅' : 'DSH · 已授权'}
+      </span>}
       {back && <div role="group" aria-label="页面导航">
         <button type="button" data-yss-toolbar-button="" aria-label="返回工作台上一页" aria-disabled={blocked || undefined}
           onClick={() => { if (!blocked) back() }}>← 返回</button>
@@ -153,6 +158,10 @@ export const toolbarStyles = `
   min-block-size:var(--dsh-frame-top-clearance,42px);
   padding:3px 16px 3px max(16px,var(--dsh-frame-leading-clearance,0px));
   border-block-end:1px solid var(--dsw-alias-border-default,#80808030);
+}
+.yss-access {
+  font-size:12px; font-weight:500; white-space:nowrap; opacity:.78; min-inline-size:0;
+  overflow:hidden; text-overflow:ellipsis; app-region:no-drag;
 }
 .yss-toolbar-actions {
   display:flex; align-items:center; justify-content:flex-end; gap:6px;

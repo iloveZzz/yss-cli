@@ -477,7 +477,7 @@ function onWorkbenchResume() {
     lastHomeSummaryResume = now
     void refreshGlobalHomeSummary()
   }
-  if (!routeReady.value || (!isHome.value && route.path !== '/specs' && !specDetail.value) ||
+  if (dshReadOnlyView.value || !routeReady.value || (!isHome.value && route.path !== '/specs' && !specDetail.value) ||
     now - lastResumeRefresh < 5_000) return
   lastResumeRefresh = now
   const request = withTimeout(resumeRefresh.signal, 5_000)

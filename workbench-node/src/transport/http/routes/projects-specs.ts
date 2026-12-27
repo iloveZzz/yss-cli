@@ -41,6 +41,7 @@ const runHistoryQuerySchema = wireObject({
 })
 
 const dshViewRunsQuerySchema = wireObject({
+  summary: z.literal('1').optional(),
   specId: opaqueId,
   requestId: identifier.optional(),
   sessionId: z.string().max(250).optional(),
@@ -201,6 +202,9 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.get('/api/specs/:id/checkout', ctx.localRead(async request => {
     const id = opaqueId.parse(request.params.id)
     await requireSpec(ctx, request, id)
+    if (request.get('x-yss-dsh-client') === 'dsh-runtime-only-v1' &&
+        ctx.sessionView(request.get('authorization'))?.kind === 'owner')
+      return ctx.specGovernance.dshSessionCheckout(id)
     return ctx.specGovernance.specCheckout(id)
   }))
 
@@ -259,9 +263,20 @@ export function registerProjectAndSpecRoutes(app: Express, ctx: SpecRoutesContex
   app.get('/api/specs/:id/runs', (request, response) => response.json(runHistory(request, opaqueId.parse(request.params.id))))
 
   app.get('/api/dsh-view/runs', (request, response) => {
-    const { specId, requestId, sessionId } = dshViewRunsQuerySchema.parse(request.query)
+    const { specId, requestId, sessionId, summary } = dshViewRunsQuerySchema.parse(request.query)
     ctx.workbench.spec(specId)
-    response.json(ctx.specGovernance.receiptHistory(specId, requestId, sessionId))
+    const result = ctx.specGovernance.receiptHistory(specId, requestId, sessionId)
+    if (!summary) return response.json(result)
+    // The guest lists native sessions without receiving file contents or checkout paths.
+    const seen = new Set<string>()
+    const items = result.items.flatMap(row => {
+      if (typeof row.sessionId !== 'string' || !row.sessionId.startsWith('yss-local-draft-' + specId + '-') ||
+          seen.has(row.sessionId)) return []
+      seen.add(row.sessionId)
+      return [{ sessionId: row.sessionId, updatedAt: row.updatedAt, status: row.status, specDigest: row.specDigest,
+        mode: 'mode' in row ? row.mode : 'edit' }]
+    })
+    response.json({ items, truncated: result.total > result.items.length })
   })
 
   app.get('/api/specs/:id/file', async (request, response, next) => {

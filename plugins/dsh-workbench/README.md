@@ -1,66 +1,55 @@
-# YSS 工作台 DSH 插件
+# YSS 工作台 DSH 插件 0.2.0
 
-当前候选以本机指定的 DeepSeek Harness `0.2.3-alpha.4` 源码构建为宿主，对应提交 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`。在 DSH 左侧选择「YSS 工作台」，主面板直接显示现有 Vue 首页及 YSS 菜单，并在面板顶部提供与当前页面联动的返回按钮及主/次操作工具栏（窄宽时自动收纳至溢出菜单）。筛选列表、Spec 详情、工程管理、Bot 工程任务和执行记录沿用 YSS 的数据和页面，并在同一面板内打开。若旧服务暂时无法建立连接，在原入口处理在途工作并退出旧服务，再在插件中选择「重新连接」。
+目标宿主为 macOS Apple 芯片上的 DeepSeek Harness Desktop `0.4.0-rc.1`。插件从 DSH 侧边栏打开原有 YSS Vue 工作台，复用当前运行的 YSS Desktop 服务、工程、Spec、Bot 和执行回执。宿主内的任务只允许 DeepSeek Harness。独立 YSS Desktop 和 CLI 仍可单独使用。
 
-插件与桌面、浏览器使用同一工作台的“规格”“需求与验收”“Playbook”。在 DSH 原生会话接续时核实来源、工程、检出及已有授权。旧链接不触发派发。原会话只有本窗口的附件时保留草稿并暂停切换。重开时向原数据目录重新核验服务。独立作业回执仍在原作业入口查验。
+## 使用
 
-## 本地构建和打包
+1. 启动配套 YSS Desktop。工作台必须声明 `dsh-runtime-only-v1`。仅看桌面版本号不足以判断兼容性。旧服务请先处理在途任务，再退出并启动配套版本。
+2. 在 DSH 的「插件 → 添加插件」选择普通包 `dsh-plugin-yss-workbench-0.2.0.tgz`，按宿主提示启用或重启。已有旧插件时，先记录待处理的会话与回执，再通过 DSH 管理器替换原插件。两种包只装一种。
+3. 从侧边栏打开「YSS 工作台」。默认仅查阅。需要办理时，从 YSS 本机桌面或本地浏览器的「本机设置 → 本机与诊断 → DSH 插件访问」选择「授权本次运行」，回到 DSH 点「重新连接」。
+4. 授权按服务实例生效，适用于连接同一服务的本机 YSS 插件。可在原设置撤销。授权变更会使旧通行票据和面板会话失效。服务重启后恢复仅查阅。已受理作业仍应在原回执中核对，撤销不会回滚文件。
+5. 需要其他 DSH 插件时，用工作台工具栏「DSH 插件」进入宿主的插件管理器。卸载本插件也在该管理器操作，YSS 数据和回执保留在原数据目录。
 
-插件通过 `node-client.ts` 连接 YSS Desktop 提供的工作台，无需构建 CLI、Vue、桌面应用或原生模块。在仓库根使用 pnpm 10.32.1，保留共享工具栏类型和工作台图标。
+默认查找当前账号的 YSS 工作台目录。自选目录请在启动 DSH 之前把 `YSS_DSH_DATA_DIR` 设为与桌面相同的绝对路径，未指定时也可使用 `YSS_WORKBENCH_DATA_DIR`。没有已核验服务时，插件提示连接，不自行启动服务。工程安装、同步等操作仍须有独立的 YSS 工程 CLI。团队来源仍需在线授权。
+
+## 两类会话
+
+| 入口 | 执行和数据边界 |
+| --- | --- |
+| 规格详情 → 在 DSH 中核对 | 核实本机 Git 检出及登记目录，选择以该目录为主目录的 DSH 工作区。多个匹配项须明确选择。打开或复用本地草稿，仅放入规格路径、版本和检出信息，不自动发送。 |
+| 原生会话 → YSS → 准备只读核对 | 预览本轮指令与显式选中的 Markdown 或文本附件，再点发送。只用 DeepSeek 官方 API 或账号模型，不附带原会话历史，不给模型工具。服务商仍可能收到 DSH 提供的插件名称和版本。正常完成后 YSS 记录零写入回执。 |
+| 原生会话 → YSS → 准备修改建议 | 仅适用于可核验的已采用版本。输入登记工程内现存 UTF-8 文件，可用 `#L10-L50` 选行。预览选入材料后请求建议，回到「YSS · 核对建议」查看差异。明确确认后，YSS 重新核验范围和文件基线并按文件写入。中断时先核对原轮状态，按已确认范围继续，避免重复写入。 |
+| 规格详情 → 会话记录 | 从最近的原生回执定位会话。回到原会话后可查阅执行回执、实际写入和差异。会话已归档、工作区变化或原配置不可用时保留回执，不凭同名目录创建替代。 |
+| Bot → 新建助手 | 默认和可执行宿主均为 DSH。工程任务由配套服务经签名校验的 DSH ACP 运行，YSS 继续控制工程权限、工具范围、任务队列与回执。普通单聊运行中可排队，需手动确认后发送。历史 Pi 单聊可查阅。DSH 不可用时给出原因，不回退到 Pi。 |
+
+普通 Markdown 稿本可做只读核对。稿本快照不会当作采用版本使用。版本、检出、文件或工作区变化后，应回到规格页刷新并重新核对。原生会话的“确认修改”只授权本轮差异。Bot 的工程访问另按原有任务权限执行。启用插件不会增加频道管理、定时任务或原生子代理权限。
+
+## 集成边界
+
+- `src/client.tsx` 和 `src/workbench-guest.ts` 使用 DSH 面板、浏览器和会话插槽挂载 Vue 界面。通过受限工具栏动作和一次性票据连接，工作台的所有者凭据留在 Host。
+- `src/host.ts` 与 `src/node-client.ts` 核实本机服务身份、实例能力、授权、工作区和环境。草稿持久关联由 YSS 保存。原生请求通过 `src/model-review.ts` 约束发送材料及模型，禁止普通发送和工具调用。
+- 服务在认证后按入口限定运行时。运行时注册表、模型列表、默认选择和任务执行共同执行限制。排队、重试、委派与后续处理从服务保存的任务权限继承限制。隔离 ACP 配置禁用 `llm-pi-ai`，只接受 DSH 确认的原生模型。不会重写用户的 DSH profile 或全局插件列表。
+- 设置 `YSS_DSH_MODEL_REVIEW=0` 可进一步关闭原生模型操作。设置 `YSS_DSH_LOCAL_EDIT=0` 可限制修改入口。任一限制都会将面板切为只读。设置为 1 不会绕过工作台授权。
+- 普通包与安装专用包使用相同的插件 ID、宿主版本和访问控制。包内没有 Pi、独立 YSS 服务、桌面二进制或额外 Vue 副本。DSH 自身的其他插件不随本包修改。
+
+## 本地构建
+
+在 YSS CLI 仓库根执行。单独构建插件复用共享工具栏类型、图标和许可证。配套工作台需要另外构建同一源码的 Vue 和 Node 服务。
 
 ```sh
 pnpm --dir plugins/dsh-workbench install --frozen-lockfile
 pnpm --dir plugins/dsh-workbench run typecheck
 pnpm --dir plugins/dsh-workbench run build
-mkdir -p dist
-pnpm --dir plugins/dsh-workbench pack --pack-destination "$PWD/dist"
-```
-
-## 试点包安装与升级
-
-首版使用 DSH `0.2.3-alpha.4` 的本地源码宿主和 YSS `0.1.33` 普通插件。在受邀的 Apple 芯片 Mac 上按 AC-12 核对安装、升级、旧入口恢复和编辑能力。试点包默认「仅查阅」。编辑验收期间由维护者在隔离的 DSH 进程中开启本机编辑能力。只有该宿主与插件组合的四项实证齐全，才为相同组合的受邀用户开放编辑（本地试点包、校验值与现场说明存放在本机构建产物目录 `dist/dsh-macos-mvp-0.1.33/README.md`，不纳入仓库跟踪）。
-
-使用上述源码版本构建的 macOS Apple 芯片 DSH Desktop。在「插件 → 添加插件」填入本地试点包的 `.tgz` 绝对路径，按界面提示安装并启用「YSS 工作台」。DSH 会把包装入自己的 profile。已归档的 `0.1.33` 试点包从会话中的「打开现有 YSS 工作台」进入，含主面板的后续候选从 DSH 左侧「YSS 工作台」直接进入。默认的「YSS · 仅查阅」入口允许核对规格和历史回执。
-
-从旧试点包升级时，先在「执行回执」核对在途操作，再从插件管理器卸载旧插件，添加新版本的压缩包。按界面提示重开 DSH，在原作业核对执行与回执。保留原工作台数据目录与旧桌面恢复入口。
-
-`0.1.29 → 0.1.33` 已在指定的 Apple 芯片源码宿主上按上述方式实测。两个版本都从本地压缩包安装并启用，分别移走下载件后冷重开。新版从 DSH 自身 profile 运行，默认显示「仅查阅」，原规格和回执可读。受邀设备上依照主规格核对同一宿主与插件组合的编辑能力（升级证据记录于本机产物 `dist/dsh-macos-local-0.1.33/pilot-tarball-upgrade-evidence.json`，不纳入仓库跟踪）。
-
-需要调试本地解包产物时，也可以把插件解包到长期保留的目录，在「添加插件」填写目录的绝对路径。
-
-```sh
-mkdir -p dist/dsh-workbench-local
-plugin_version="$(node -p 'require("./plugins/dsh-workbench/package.json").version')"
-tar -xzf "dist/dsh-plugin-yss-workbench-$plugin_version.tgz" -C dist/dsh-workbench-local --strip-components=1
-```
-
-先启动 YSS Desktop。插件默认连接当前账号的默认目录，自选目录需在启动 DSH 时设置 `YSS_DSH_DATA_DIR` 为桌面选定的绝对路径。未设置该变量时可沿用 `YSS_WORKBENCH_DATA_DIR`。没有已核验服务时按提示启动桌面，再选「重新连接」。两种插件均不携带 Rust 程序，不安装依赖或启动本机服务。团队规格需要在线授权。见[团队来源及权限](../../docs/workbench.md#团队来源及权限)。
-
-在宿主的插件页面移除 YSS。工作台记录保存在原 YSS 数据目录中，可从原工作台查看。
-
-## 为 DSH 安装包准备 YSS
-
-在仓库根复用上节插件依赖，为宿主打包端生成随包模块。与普通包同名，分目录存放并分别校验 SHA-256。
-
-```sh
+mkdir -p dist/dsh-workbench/ordinary dist/dsh-workbench/installation
+pnpm --dir plugins/dsh-workbench pack --pack-destination "$PWD/dist/dsh-workbench/ordinary"
 bundle_dir="$(mktemp -d)"
 pnpm --dir plugins/dsh-workbench run build --installation "$bundle_dir/yss-workbench"
-npm pack "$bundle_dir/yss-workbench" --pack-destination "$bundle_dir" --offline --ignore-scripts
+npm pack "$bundle_dir/yss-workbench" --pack-destination "$PWD/dist/dsh-workbench/installation" --offline --ignore-scripts
 ```
 
-包保留原 bundle 名称和工作台入口标识，在 bundle 中声明并携带独立的 `dsh-plugin-yss-workbench-runtime`。宿主按随包 bundle 声明加载该模块，已启用试点用户可保留原插件来源和配置。包提供工作台原图标和中、英文显示元信息，供 DSH 插件管理器读取。
+安装专用包供 DSH 发行方作为可选 bundle 使用。外层保留插件名，声明并携带 `dsh-plugin-yss-workbench-runtime`，内层装载原生 Host 和 Client。普通包可直接安装到现有 DSH Desktop。两个归档同名，须分目录存放并分别校验。宿主升级前应先核对插件接口与兼容声明。
 
-发行方通过 `OPTIONAL_BUNDLES` 登记可选模块。默认 profile 不预选 YSS。内层模块只含 JS、语言和图标，不需要额外解包本机可执行文件。Apple 芯片 macOS 的宿主安装包内加载时，可按服务声明和授权使用原生核对与修改建议。普通包默认仅查阅。
-
-## 本机编辑验证
-
-先用 YSS Desktop 选择隔离数据目录。使用隔离的 DSH profile 和脱敏工程启动本机源码构建，给桌面进程设置 `YSS_DSH_LOCAL_EDIT=1` 与 `YSS_DSH_MODEL_REVIEW=1`。在已有授权的原生草稿中核对所采用的 Spec，点击会话内的「YSS」并选择「准备修改建议」，在文件框内每行指定一份已有 UTF-8 文件，可用 `#L10-L50` 限定范围，再输入本轮指令。核对将发送的文本后再明确发送。DSH 返回建议后核对原轮状态，打开整组差异并确认一次。取消时不写入。已受理后发生中断，先核对原轮和逐文件回执。YSS 使用与独立 CLI 共用的 Rust 组件写入，保留后续编辑。默认关闭面向试点的原生模型和文件编辑入口，原生会话入口标为「YSS · 仅查阅」。
-
-从「准备只读核对」可以输入单独的指令，按需选择 `.md` 或 `.txt` 文件，核对发送范围后明确发送。查看所用端点收到的实际请求和原生会话答复。附带日志和工具行为按目标适配器核对。
-
-提交断开时选择「核对原轮回执」。如果核实未受理，旧请求随后到达也会被拒绝。运行中可请求停止，再按原轮查到停止或已完成的实际结果。在原生会话中选择「执行回执」可查看该会话发起的历史编辑，以及正常完成的原生只读核对及其零写入回执。
-
-## 当前实测
+## 旧版验证记录
 
 - `0.1.33` 及后续主面板候选在 `0.2.3-alpha.4` 源码构建的 macOS Apple 芯片 Desktop 上完成主面板直达首页、顶部工具栏联动、Bot 工程交付隔离工作区（AC-13）及 `0.1.29 → 0.1.33` 升级恢复（AC-15、AC-16）验证；完整实测记录见 [Bot 工程协作规格](../../docs/spec/2026-12-06-bot-spec-delivery/2026-12-06-bot-spec-delivery-spec.md#实测结果)。
 - `0.1.4` 在 `0.2.3-alpha.4` 源码构建的 macOS Desktop 上通过宿主插件管理器安装。在脱敏工程授权写入后丢弃响应，冷启动后由插件和独立 CLI 读回同一轮、差异和唯一回执。随后归档原会话，采用新版本并打开同名工作区，仍能定位旧回执和原检出。

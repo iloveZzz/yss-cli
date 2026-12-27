@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-yss-workbench",
-  "version": "0.1.38-dev",
+  "version": "0.2.0",
   "license": "SEE LICENSE IN lib/LICENSE",
   "description": "Open the existing YSS workbench and its native session handoff in DSH Desktop",
   "icon": "./lib/icon.png",
@@ -18,7 +18,7 @@
     "cordis.patch.yml"
   ],
   "engines": {
-    "dsh": "0.2.3-alpha.4"
+    "dsh": "0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {

@@ -178,9 +178,9 @@ const standalone = computed(() => !props.channelOwner && !scopeProject.value)
 const activeHost = computed(() =>
   stagedRuntimeChanged.value && scopeRuntime.value
     ? scopeRuntime.value.host
-    : (props.conv?.runtime?.host ?? props.recipient?.settings.runtime.host ?? 'pi')
+    : (props.conv?.runtime?.host ?? props.recipient?.settings.runtime.host ?? (dshWorkbenchView.value ? 'dsh' : 'pi'))
 )
-const isPiHost = computed(() => activeHost.value === 'pi')
+const isPiHost = computed(() => !dshWorkbenchView.value && activeHost.value === 'pi')
 const assistantDefaultSandbox = computed(() => Boolean(props.effectiveConfiguration?.options.defaultSandbox))
 const effectiveSandboxMode = computed<PiSandboxMode>(() => {
   if (props.channelOwner) {
@@ -237,7 +237,7 @@ function toggleGuiApp(app: { appId: string; label?: string }, checked: boolean) 
   guiControl.value = { ...cur, allowedNativeApps: next }
 }
 
-const needsPiModelRepair = computed(() => Boolean(props.conv?.runtime && props.conv.runtime.host === 'pi' && !props.conv.runtime.model))
+const needsPiModelRepair = computed(() => Boolean(!dshWorkbenchView.value && props.conv?.runtime && props.conv.runtime.host === 'pi' && !props.conv.runtime.model))
 const canEditRuntime = computed(() => Boolean(scopeRuntime.value && (inheritance.value || !props.hasRounds || needsPiModelRepair.value)))
 const missingPiModelBlock = computed(() => Boolean(
   scopeRuntime.value && canEditRuntime.value && scopeRuntime.value.host === 'pi' && !scopeRuntime.value.model,

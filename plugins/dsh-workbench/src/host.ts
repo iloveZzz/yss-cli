@@ -1,12 +1,10 @@
 import { realpath } from 'node:fs/promises'
-import { join, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { draftBlockReason, isLocalDraftId, specForDraft } from './draft-policy.js'
 import { installModelReview, type ReviewHost } from './model-review.js'
-import { callNodeWorkbench, NodeClientError, requireWorkbenchCapability } from './node-client.js'
+import { callNodeWorkbench, NodeClientError, requireWorkbenchCapability, workbenchAccess } from './node-client.js'
 
 export const name = 'yss-workbench'
-export const inject = ['connection', 'agents', 'llm', 'tools', 'sessions', 'sessionController']
+export const inject = ['connection', 'agents', 'llm', 'tools', 'sessions', 'sessionController', 'workspaceRegistry']
 
 const route = '/api/yss.workbench'
 const reviewRoute = '/api/yss.workbench.review'
@@ -16,20 +14,15 @@ const specIdPattern = /^[a-f0-9]{32}$/
 const limit = 50
 const digestPattern = /^[a-f0-9]{64}$/
 const editIdPattern = /^dsh-edit-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
-declare const YSS_DSH_FOR_INSTALLATION: boolean
-const { resourcesPath } = process as NodeJS.Process & { resourcesPath?: string }
-const shippedWorkbench = typeof YSS_DSH_FOR_INSTALLATION !== 'undefined' && YSS_DSH_FOR_INSTALLATION
-  && process.platform === 'darwin' && process.arch === 'arm64'
-  && Boolean(resourcesPath && fileURLToPath(import.meta.url).startsWith(join(resourcesPath, 'app.asar') + sep))
-
-function workbenchCapability(override: string | undefined): boolean {
-  return override === undefined ? shippedWorkbench : override === '1'
-}
-
-const modelReviewEnabled = () => workbenchCapability(process.env.YSS_DSH_MODEL_REVIEW)
-const proposalEnabled = () => workbenchCapability(process.env.YSS_DSH_LOCAL_EDIT) && modelReviewEnabled()
+// Environment flags can further restrict the local desktop's per-instance grant.
+const modelReviewEnabled = () => process.env.YSS_DSH_MODEL_REVIEW !== '0'
+const proposalEnabled = () => process.env.YSS_DSH_LOCAL_EDIT !== '0' && modelReviewEnabled()
 
 interface Context extends ReviewHost {
+  workspaceRegistry: {
+    resolveBySession(id: string): { id: string, defaultEnvironmentId: string } | undefined
+    environments: { mainDirectory(environmentId: string): string }
+  }
   tools: { guard(guard: (execution: { agent?: { id: string } }) => string | undefined): () => void }
   sessions: { get(id: string): { header: { cwd?: string, parentSession?: string, isSeeded: boolean } } | undefined }
   connection: {
@@ -92,15 +85,16 @@ function viewConnection(ctx: Context) {
     try {
       const input = await readPayload(request) as {
         action?: unknown, specId?: unknown, jobId?: unknown, notificationId?: unknown, bridge?: unknown,
-        specDigest?: unknown, checkoutDigest?: unknown, sessionId?: unknown,
+        specDigest?: unknown, checkoutDigest?: unknown, sessionId?: unknown, workspaceId?: unknown, environmentId?: unknown,
       } | null
       if ((input?.action === 'take' || input?.action === 'close')
         && typeof input.bridge === 'string' && specIdPattern.test(input.bridge)) {
         return json(await call({ action: input.action, bridge: input.bridge }, request.signal))
       }
       if (input?.action === 'draftLinks') {
-        const { specId, specDigest, checkoutDigest, sessionId } = input
-        if (typeof specId !== 'string' || !specIdPattern.test(specId)
+        const { specId, specDigest, checkoutDigest, sessionId, workspaceId, environmentId } = input
+        if (!bindingId(workspaceId) || !bindingId(environmentId)
+          || typeof specId !== 'string' || !specIdPattern.test(specId)
           || typeof specDigest !== 'string' || !digestPattern.test(specDigest)
           || typeof checkoutDigest !== 'string' || !digestPattern.test(checkoutDigest)) {
           return json({ message: '草稿关联参数无效。' }, 400)
@@ -109,9 +103,9 @@ function viewConnection(ctx: Context) {
           if (typeof sessionId !== 'string' || specForDraft(sessionId) !== specId) {
             return json({ message: '草稿会话与 Spec 不匹配。' }, 400)
           }
-          await checkSession(ctx, { specId, specDigest, checkoutDigest, sessionId }, request.signal)
+          await checkSession(ctx, { specId, specDigest, checkoutDigest, sessionId, workspaceId, environmentId }, request.signal, { registering: true })
         }
-        return json(await call({ action: 'draftLinks', specId, specDigest, checkoutDigest, sessionId }, request.signal))
+        return json(await call({ action: 'draftLinks', specId, specDigest, checkoutDigest, sessionId, workspaceId, environmentId }, request.signal))
       }
       if (input?.action !== 'grant' || input.specId !== undefined
         && (typeof input.specId !== 'string' || !specIdPattern.test(input.specId))
@@ -150,7 +144,10 @@ async function handle(request: Request): Promise<Response> {
     return json({ message: '查询参数无效。' }, 400)
   }
   try {
-    if (op === 'capabilities') return json({ proposal: proposalEnabled(), modelReview: modelReviewEnabled() })
+    if (op === 'capabilities') {
+      const enabled = await workbenchAccess(request.signal)
+      return json({ proposal: enabled && proposalEnabled(), modelReview: enabled && modelReviewEnabled() })
+    }
     if (op === 'projects') return json(await query(['project-list'], request.signal))
     if (op === 'notices') {
       const cursor = params.get('after')
@@ -199,12 +196,18 @@ async function handle(request: Request): Promise<Response> {
     })
   } catch (error) {
     if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
-    const message = error instanceof WorkbenchUnavailable ? error.message : '无法连接 YSS 工作台。请启动 YSS Desktop 并核对数据目录。'
+    const message = error instanceof WorkbenchUnavailable || error instanceof NodeClientError ? error.message : '无法连接 YSS 工作台。请启动 YSS Desktop 并核对数据目录。'
     return json({ message }, 503)
   }
 }
 
+function bindingId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 250 && !value.includes('\0')
+}
+
 interface SessionInput {
+  workspaceId: string
+  environmentId: string
   sessionId: string
   specId: string
   specDigest: string
@@ -237,14 +240,16 @@ async function readPayload(request: Request): Promise<unknown> {
 }
 
 function validSessionInput<T extends Partial<SessionInput>>(input: T): input is T & SessionInput {
-  return typeof input.sessionId === 'string' && typeof input.specId === 'string'
+  return bindingId(input.workspaceId) && bindingId(input.environmentId)
+    && typeof input.sessionId === 'string' && typeof input.specId === 'string'
     && specIdPattern.test(input.specId) && specForDraft(input.sessionId) === input.specId
     && typeof input.specDigest === 'string' && digestPattern.test(input.specDigest)
     && typeof input.checkoutDigest === 'string' && digestPattern.test(input.checkoutDigest)
 }
 
 type CheckedProject = { checkoutDigest: string, specDigest: string, projectRoot: string }
-async function checkSession(ctx: Context, input: SessionInput, signal?: AbortSignal, recovery?: CheckedProject) {
+async function checkSession(ctx: Context, input: SessionInput, signal?: AbortSignal,
+  { recovery, registering }: { recovery?: CheckedProject, registering?: true } = {}) {
   const session = ctx.sessions.get(input.sessionId)
   if (!session?.header.cwd || session.header.parentSession || session.header.isSeeded) {
     throw new InvalidEdit('请从当前原生草稿核对本轮操作。', 409)
@@ -252,6 +257,19 @@ async function checkSession(ctx: Context, input: SessionInput, signal?: AbortSig
   const current = recovery ?? await query<CheckedProject>(
     ['spec-checkout', '--spec-id', input.specId], signal,
   )
+  // A valid DSH id alone is insufficient. Require the durable YSS association
+  // before starting a new model request or confirming a proposed edit.
+  if (!registering && !recovery) {
+    const { specId, specDigest, checkoutDigest, workspaceId, environmentId } = input
+    const links = await query<{ sessionIds: string[] }>(['dsh-view', '--input', '-'], signal,
+      JSON.stringify({ action: 'draftLinks', specId, specDigest, checkoutDigest, workspaceId, environmentId }))
+    if (!links.sessionIds.includes(input.sessionId))
+      throw new InvalidEdit('该会话与 YSS 登记的工作区不一致，请从规格页重新打开草稿。', 409)
+  }
+  const workspace = ctx.workspaceRegistry.resolveBySession(input.sessionId)
+  if (!workspace || workspace.id !== input.workspaceId || workspace.defaultEnvironmentId !== input.environmentId ||
+    await realpath(ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)) !== current.projectRoot)
+    throw new InvalidEdit('DSH 工作区或环境已经变化，请从原工程重新核对草稿。', 409)
   if (current.checkoutDigest !== input.checkoutDigest || current.specDigest !== input.specDigest
     || await realpath(session.header.cwd) !== current.projectRoot) {
     throw new InvalidEdit('当前会话目录、检出或本轮授权已经变化，请返回关联 Spec 重新核对。', 409)
@@ -293,7 +311,10 @@ async function review(ctx: Context, send: ReturnType<typeof installModelReview>,
         '--spec-digest', input.specDigest, '--checkout-digest', input.checkoutDigest,
       ], signal)
     }
-    return json(await send(input.sessionId, content, signal => checkSession(ctx, input, signal), complete, request.signal))
+    return json(await send(input.sessionId, content, async signal => {
+      await requireWorkbenchCapability('dsh-review', signal)
+      await checkSession(ctx, input, signal)
+    }, complete, request.signal))
   } catch (error) {
     if (error instanceof InvalidEdit) return json({ message: error.message }, error.status)
     if (error instanceof WorkbenchUnavailable || error instanceof NodeClientError) return json({ message: error.message }, 503)
@@ -335,7 +356,7 @@ async function proposal(ctx: Context, send: ReturnType<typeof installModelReview
     const original = action === 'apply' || action === 'preview'
       ? await call<{ status: string, recovery?: CheckedProject }>({ action: 'status' }, request.signal)
       : undefined
-    await checkSession(ctx, input, request.signal, original?.status === 'applying' ? original.recovery : undefined)
+    await checkSession(ctx, input, request.signal, { recovery: original?.status === 'applying' ? original.recovery : undefined })
     if (action === 'preview') return json(await call({ action }, request.signal))
     if (action === 'apply' && typeof input.authorization === 'string' && digestPattern.test(input.authorization)) {
       return json(await call({ action, authorization: input.authorization }))
@@ -357,6 +378,7 @@ async function proposal(ctx: Context, send: ReturnType<typeof installModelReview
     if (!started.dispatch) return json(started.round)
     const failed = async () => { await call({ action: 'failed' }) }
     const validate = async (signal?: AbortSignal) => {
+      await requireWorkbenchCapability('dsh-proposal', signal)
       await checkSession(ctx, input, signal)
       const target = await call<{ baseline: string }>({ action: 'target', path }, signal)
       if (target.baseline !== baseline) throw new Error('目标文件已变化，请重新核对发送范围。')

@@ -109,7 +109,7 @@ function specList(query: LocationQueryRaw = {}) {
 }
 const pageActionsInToolbar = useDshPageActions(() => [
   { id: 'refresh', label: refreshBusy.value ? '刷新中…' : '刷新', disabled: refreshDisabled.value, run: refreshPage },
-  { id: 'register-project', label: '登记本机工程', focusContent: true, disabled: !canRegister.value, run: registerProject },
+  ...(!dshReadOnlyView.value ? [{ id: 'register-project', label: '登记本机工程', focusContent: true, disabled: !canRegister.value, run: registerProject }] : []),
   { id: 'specs', label: projectId.value ? '工程 Spec' : '全部 Spec', primary: true, run: () => router.push(specList()) }
 ])
 </script>
@@ -174,10 +174,11 @@ const pageActionsInToolbar = useDshPageActions(() => [
     <Empty v-else-if="isEmpty" class="panel home-welcome">
       <EmptyHeader>
         <EmptyTitle role="heading" aria-level="2">把本机 Spec 汇集到这里</EmptyTitle>
-        <EmptyDescription v-if="hasInactiveProjects">可以恢复已有工程，也可以登记新的本机工程。</EmptyDescription>
+        <EmptyDescription v-if="dshReadOnlyView">当前为仅查阅模式。请在 YSS 工作台登记工程，或在「本机设置 → 本机与诊断」授权 DSH 后重新连接。</EmptyDescription>
+        <EmptyDescription v-else-if="hasInactiveProjects">可以恢复已有工程，也可以登记新的本机工程。</EmptyDescription>
         <EmptyDescription v-else>先登记工程，再从 Markdown 文件中选择要阅读的 Spec。</EmptyDescription>
       </EmptyHeader>
-      <EmptyContent>
+      <EmptyContent v-if="!dshReadOnlyView">
         <Button v-if="hasInactiveProjects" as-child variant="outline">
           <RouterLink to="/settings?section=projects">查看工程登记</RouterLink>
         </Button>

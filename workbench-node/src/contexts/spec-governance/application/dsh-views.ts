@@ -10,7 +10,7 @@ const limit = 32
 const localGrant = z.object({
   route: z.string().max(256).regex(/^(?:\/specs(?:\/[0-9a-f]{32})?(?:\?[a-zA-Z0-9=&]+)?|\/bots|\/workbench)$/).optional(),
 }).strict()
-const handoff = z.object({ specId: opaqueId, sessionId: z.string().min(1).max(250).nullable().optional() }).strict()
+const handoff = z.object({ specId: opaqueId, sourceDigest: digest.optional(), sessionId: z.string().min(1).max(250).nullable().optional() }).strict()
 type Handoff = z.infer<typeof handoff>
 
 type Ticket = { until: number } & (
@@ -26,6 +26,20 @@ export class WorkbenchViews {
   private readonly tickets = new Map<string, Ticket>()
   private readonly views = new Map<string, View>()
   private readonly changed = new EventEmitter().setMaxListeners(0)
+
+  // A running desktop grants access for this service instance only. Existing
+  // views never silently acquire the new permission, even with an unused ticket.
+  private dshEnabled = false
+
+  get dshAccessEnabled() { return this.dshEnabled }
+
+  setDshAccess(enabled: boolean) {
+    if (this.dshEnabled === enabled) return
+    this.dshEnabled = enabled
+    for (const [id, entry] of this.tickets) if (entry.kind === 'dsh') this.tickets.delete(id)
+    for (const [id, entry] of this.views) if (entry.kind === 'dsh') this.views.delete(id)
+    this.changed.emit('change')
+  }
 
   private expire() {
     const now = performance.now()
@@ -53,6 +67,7 @@ export class WorkbenchViews {
   }
 
   issueDsh(origin: string, specId: string | null, jobId: string | null = null, readOnly = false) {
+    readOnly = readOnly || !this.dshEnabled
     const bridge = newId()
     const id = this.reserve({ kind: 'dsh', bridge, specId, jobId, readOnly, until: performance.now() + ticketDuration })
     return { url: `${origin}/#dsh=${id}`, bridge, draftLinks: true, readOnly }
@@ -88,18 +103,18 @@ export class WorkbenchViews {
     return this.describe(authorization)?.kind
   }
 
-  handoff(authorization: string, input: unknown, checkSpec: (id: string, sessionId?: string | null) => void) {
+  handoff(authorization: string, input: unknown, checkSpec: (id: string, sessionId?: string | null, sourceDigest?: string) => void) {
     const view = this.views.get(authorization)
     if (view?.kind !== 'dsh') throw new WorkbenchError('SESSION_EXPIRED', 'DSH 工作台会话已过期。', 401)
     const request = handoff.parse(input)
-    checkSpec(request.specId, request.sessionId)
+    checkSpec(request.specId, request.sessionId, request.sourceDigest)
     if (view.pending) throw new WorkbenchError('CONFLICT', 'DSH 尚在处理上一次打开请求。', 409)
     view.pending = request
     this.changed.emit('change')
     return { submitted: true }
   }
 
-  take(bridge: string): { specId: string | null, sessionId?: string | null, inactive?: boolean } {
+  take(bridge: string): { specId: string | null, sessionId?: string | null, sourceDigest?: string, inactive?: boolean } {
     this.expire()
     const view = Array.from(this.views.values()).find(entry => entry.kind === 'dsh' && entry.bridge === bridge)
     if (view?.kind === 'dsh') {

@@ -36,6 +36,7 @@ export function createOpenUiModelPort(
   settingsRepo: OpenUiSettingsRepository,
 ): OpenUiModelPortAdapter {
   let cachedInspect: {
+    hosts: string
     at: number
     value: {
       envOverride: { provider: string; id: string } | null
@@ -153,7 +154,8 @@ export function createOpenUiModelPort(
 
   async function inspectEffectiveModel(options?: { readonly signal?: AbortSignal; readonly force?: boolean }) {
     const now = performance.now()
-    if (!options?.force && cachedInspect && now - cachedInspect.at < INSPECT_CACHE_TTL_MS) {
+    const hosts = registry.listSupportedHosts().join(',')
+    if (!options?.force && cachedInspect?.hosts === hosts && now - cachedInspect.at < INSPECT_CACHE_TTL_MS) {
       return cachedInspect.value
     }
     const envOverride = parseConfiguredEnvModel()
@@ -162,7 +164,7 @@ export function createOpenUiModelPort(
     const signal = options?.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
     const resolved = await resolveForRun({ signal }).catch(() => null)
     const value = { envOverride, settingsModel, resolved }
-    cachedInspect = { at: performance.now(), value }
+    cachedInspect = { hosts, at: performance.now(), value }
     return value
   }
 

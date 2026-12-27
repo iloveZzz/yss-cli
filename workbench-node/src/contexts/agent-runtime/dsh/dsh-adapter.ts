@@ -180,7 +180,7 @@ export class DshExecutionAdapter implements AgentExecutionPort {
   async runTurn(request: AgentTurnRequest): Promise<AgentTurnResult> {
     await checkAutomatedMatter(this, request)
     if (request.images && request.images.length > 0) {
-      throw new Error('当前 DSH 运行宿主暂不支持用户图片输入，请切换至支持视觉的 Pi 助手或移除图片后发送。')
+      throw new Error('当前 DSH 运行宿主暂不支持用户图片输入，请移除图片后发送。')
     }
     const result = await this.runPromptFn({
       dataDir: request.dataDir,

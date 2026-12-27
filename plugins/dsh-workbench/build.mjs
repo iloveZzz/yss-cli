@@ -6,7 +6,7 @@ const manifest = JSON.parse(await readFile(new URL('./package.json', import.meta
 const licenseFile = new URL('../../LICENSE', import.meta.url)
 const workbenchIcon = new URL('../../workbench-node/src/entrypoints/desktop/assets/64x64.png', import.meta.url)
 
-async function buildPlugin(directory, name, forInstallation = false) {
+async function buildPlugin(directory, name) {
   await Promise.all([
     build({
       entryPoints: ['src/host.ts'],
@@ -15,7 +15,6 @@ async function buildPlugin(directory, name, forInstallation = false) {
       format: 'esm',
       platform: 'node',
       target: 'node24',
-      define: { YSS_DSH_FOR_INSTALLATION: JSON.stringify(forInstallation) },
     }),
     build({
       entryPoints: ['src/client.tsx'],
@@ -44,7 +43,7 @@ async function buildInstallation(output) {
   const runtimeDirectory = join(output, 'node_modules', runtimeName)
   await mkdir(output)
   await mkdir(runtimeDirectory, { recursive: true })
-  await buildPlugin(join(runtimeDirectory, 'lib'), runtimeName, true)
+  await buildPlugin(join(runtimeDirectory, 'lib'), runtimeName)
   await mkdir(join(output, 'lib'))
   await Promise.all([
     cp(new URL('./locale', import.meta.url), join(runtimeDirectory, 'locale'), { recursive: true }),

@@ -1,5 +1,6 @@
 import {
   apiRequest,
+  dshWorkbenchView,
   sessionHeaders,
   ApiError,
   expired,
@@ -8,13 +9,14 @@ import type { AgentHost, ExecutableAgentHost } from '@yss/protocol'
 import type { AgentContinuationSource, AgentProjectAccess, ReviewExcerpt } from './workbench-agent'
 
 export type { AgentHost, ExecutableAgentHost }
-export const defaultAgentHost: ExecutableAgentHost = 'pi'
-export const executableAgentHosts: readonly ExecutableAgentHost[] = ['pi', 'dsh']
-export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost => host === 'pi' || host === 'dsh'
+export const defaultAgentHost = (): ExecutableAgentHost => dshWorkbenchView.value ? 'dsh' : 'pi'
+export const executableAgentHosts = (): readonly ExecutableAgentHost[] => dshWorkbenchView.value ? ['dsh'] : ['pi', 'dsh']
+export const isExecutableAgentHost = (host: unknown): host is ExecutableAgentHost =>
+  host === 'dsh' || (host === 'pi' && !dshWorkbenchView.value)
 export const agentHostLabels: Record<AgentHost | 'codex', string> = {
   pi: 'Pi', grok: 'Grok Build', dsh: 'DeepSeek Harness', mcode: 'MiniMax Code', opencode: 'OpenCode', codex: 'Codex'
 }
-export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'grok' || host === 'mcode' || host === 'opencode' || isExecutableAgentHost(host)
+export const isWorkspaceAgent = (host: unknown): host is AgentHost => host === 'grok' || host === 'mcode' || host === 'opencode' || host === 'pi' || host === 'dsh'
 export function agentPhaseLabel(phase: PiPhase, host: AgentHost) {
   if (phase === 'checkRuntime') return '正在检查 ' + agentHostLabels[host] + ' 和模型'
   if (phase === 'promptAccepted') return agentHostLabels[host] + ' 已接收请求'
@@ -207,7 +209,8 @@ export interface SystemInfo {
   storage: { schemaVersion: number; blobBytes: number; recordBytes: number; eventBytes: number }
   databaseBytes: number
   tools: { name: string; available: boolean; path?: string; version?: string; message?: string }[]
-  pi: PiRuntimeStatus
+  pi?: PiRuntimeStatus
+  dsh?: DshRuntimeStatus
 }
 export const requestId = () => crypto.randomUUID()
 export const objectValue = (value: unknown): JsonObject =>

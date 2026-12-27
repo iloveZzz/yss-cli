@@ -17,7 +17,8 @@ import {
   type BotHomeMap,
   type BotHomeMember,
 } from './home-maps.js'
-import { dshDraftLinks, dshProposal, specCheckout, specEdit, specReview } from './spec-edit.js'
+import { dshDraftLinks } from './dsh-draft-links.js'
+import { dshSessionCheckout, dshProposal, specCheckout, specEdit, specReview } from './spec-edit.js'
 import {
   confirmationDiff,
   findConfirmation,
@@ -168,6 +169,10 @@ export class SpecGovernanceRepository {
 
   dshProposal(body: unknown) {
     return dshProposal(this.workbench, body)
+  }
+
+  dshSessionCheckout(specId: string) {
+    return dshSessionCheckout(this.workbench, specId)
   }
 
   specCheckout(specId: string) {

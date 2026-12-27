@@ -8,6 +8,7 @@ export interface NodeSessionInfo {
   dataDir?: string
   databaseId?: string
   isDefaultDataDir?: boolean
+  dshAccess?: { enabled: boolean, supported: boolean }
 }
 
 export const nodeSession = shallowRef<NodeSessionInfo | undefined>()
@@ -26,14 +27,14 @@ export function formatCliDataDirFlag(dataDir: string): string {
   return `--data-dir ${formatCliDataDirArg(dataDir)}`
 }
 
-export function ensureNodeSession(): Promise<NodeSessionInfo | undefined> {
+export function ensureNodeSession(force = false): Promise<NodeSessionInfo | undefined> {
   const token = currentSessionToken()
   if (expired.value || !token) {
     loadedToken = ''
     nodeSession.value = undefined
     return Promise.resolve(undefined)
   }
-  if (loadedToken === token && nodeSession.value) {
+  if (!force && loadedToken === token && nodeSession.value) {
     return Promise.resolve(nodeSession.value)
   }
   if (inflight && loadedToken === token) {
@@ -48,7 +49,10 @@ export function ensureNodeSession(): Promise<NodeSessionInfo | undefined> {
       if (!response.ok) return undefined
       const raw = (await response.json()) as Record<string, unknown>
       if (loadedToken !== token) return undefined
+      const access = raw.dshAccess as { enabled?: unknown, supported?: unknown } | undefined
       const info: NodeSessionInfo = {
+        ...(typeof access?.enabled === 'boolean' && typeof access.supported === 'boolean' ?
+          { dshAccess: { enabled: access.enabled, supported: access.supported } } : {}),
         protocolVersion: typeof raw.protocolVersion === 'number' ? raw.protocolVersion : undefined,
         runtime: typeof raw.runtime === 'string' ? raw.runtime : undefined,
         version: typeof raw.version === 'string' ? raw.version : undefined,

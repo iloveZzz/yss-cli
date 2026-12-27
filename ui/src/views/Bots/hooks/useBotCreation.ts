@@ -6,7 +6,7 @@ import { createBotObject, defaultBotHost, getSetupScenarios, verifyBotCreation, 
 export type CreationKind = 'assistant' | 'channel'
 const key = 'yss.bot.creation'
 const assistant = (): AssistantSettings => ({ name: '', title: '', instruction: '', profile: 'custom',
-  runtime: { host: defaultBotHost, model: null } })
+  runtime: { host: defaultBotHost(), model: null } })
 const channel = (): ChannelSettings => ({ name: '', title: '', instruction: '', purpose: '', expectedDelivery: '',
   memberDuties: {}, memberIds: [], defaultAssistantId: '', recentWorkEnabled: true, notificationMode: 'normal',
   memberProjectDefault: 'channel', mainProjectId: null })

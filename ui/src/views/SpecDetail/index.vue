@@ -11,6 +11,9 @@ import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { SourcePreview, ResourceViewer } from '@/features/document-viewer'
 import { CurrentVerification } from '@/features/acceptance-board'
 import { projectAppearance } from '@/lib/project-icons'
+import { useDshPageActions } from '@/hooks/useDshPageActions'
+import { apiRequest, dshWorkbenchPanel } from '@/services/workbench'
+import DshSessionRecords from './components/DshSessionRecords.vue'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import MentionPreview from './components/MentionPreview.vue'
 import { directoryEntry, forQuestion } from './schemas/mentions'
@@ -28,6 +31,30 @@ const route = useRoute()
 const router = useRouter()
 const id = computed(() => String((props.team ? route.params.teamSpecId : route.params.specId) || ''))
 const { reader, error, busy, readAt, refresh, syncEnabled, synchronize, resourceVersion } = useReader(() => id.value, !!props.team)
+const sessionRecords = ref<InstanceType<typeof DshSessionRecords>>()
+const handingOff = ref(false)
+const handoffError = ref('')
+watch([id, () => reader.value?.version], () => { handoffError.value = '' })
+useDshPageActions(() => !props.team && reader.value?.version && reader.value.specId === id.value ? [{
+  id: 'dsh-records', label: '会话记录', focusContent: true, run: () => sessionRecords.value?.show(),
+}, {
+  id: 'dsh-draft', label: '在 DSH 中核对', primary: true,
+  disabled: busy.value || !!error.value || handingOff.value,
+  run: async () => {
+    const specId = id.value
+    const sourceDigest = reader.value?.version
+    if (handingOff.value || !sourceDigest || reader.value?.specId !== specId) return
+    handingOff.value = true
+    handoffError.value = ''
+    try {
+      await apiRequest('/api/dsh-view/handoff', { body: { specId, sourceDigest }, trackIntent: false })
+    } catch (cause) {
+      if (id.value === specId) handoffError.value = cause instanceof Error ? cause.message : '请刷新规格后重试。'
+    } finally {
+      handingOff.value = false
+    }
+  },
+}] : [])
 const { catalog } = useWorkbenchCatalog()
 const appearance = computed(() => projectAppearance(catalog.value?.projects ?? []))
 const pages = [
@@ -213,8 +240,10 @@ watch(tab, async (next, before) => {
       </div>
       <CurrentVerification v-if="!team && !error && !busy && tab==='overview' && reader?.specId===id && reader?.version && reader.acs.length"
         :project="reader.projectId" :spec="reader.specId" :version="reader.version" />
+      <p v-if="handoffError" role="alert" class="text-sm text-destructive">{{ handoffError }}</p>
       <SpecSyncStatus v-if="reader && syncEnabled" :reader="reader" :stale="!!error" />
     </div>
+    <DshSessionRecords v-if="dshWorkbenchPanel && !team" :key="id" ref="sessionRecords" :spec-id="id" />
     <LoadingIndicator :active="busy && !reader" label="正在读取规格" />
     <div v-if="!reader && error" role="alert" class="my-6 flex flex-wrap items-center gap-3">
       {{ error }} <Button variant="outline" @click="refresh(true)"><RefreshCw /> 重新读取</Button>

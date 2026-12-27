@@ -1,3 +1,4 @@
+import { assertAgentHost } from '../../agent-runtime/index.js'
 import type { ModelRow } from '../../../store.js'
 import type { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 
@@ -76,6 +77,9 @@ export function createWatcherTargetCallbacks(deps: WatcherTargetAdapterDeps): Wa
         return { ok: false, reason: '所属助手不存在或已归档。' }
       }
       const fullConv = botDirectory.find('botConversation', convId)
+      const settings = assistant.settings as Record<string, unknown> | undefined
+      const runtime = (fullConv?.runtime ?? settings?.runtime) as Record<string, unknown> | undefined
+      assertAgentHost(runtime?.host)
       const checkout = fullConv?.checkout && typeof fullConv.checkout === 'object' ? fullConv.checkout as Record<string, unknown> : null
       return {
         ok: true,

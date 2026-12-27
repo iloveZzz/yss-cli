@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref, type ShallowRef } from 'vue'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
-import { ApiError, errorMessage, expired as sessionExpired } from '@/services/workbench'
+import { ApiError, dshTargetedView, errorMessage, expired as sessionExpired } from '@/services/workbench'
 import { loadWorkbenchHomeSummary, type WorkbenchHomeSummary } from '@/services/workbench-home'
 
 const ALL_PROJECTS_SCOPE = ''
@@ -110,7 +110,7 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
   const { sourceState, expired } = useWorkbench()
   const activeKey = computed(() => scopeKey(projectId.value))
   const summary = computed<WorkbenchHomeSummary | undefined>(() =>
-    expired.value ? undefined : getScopeRef(activeKey.value).value,
+    expired.value || dshTargetedView.value ? undefined : getScopeRef(activeKey.value).value,
   )
   const loading = shallowRef(false)
   const error = shallowRef('')
@@ -119,7 +119,7 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
   let readSeq = 0
 
   async function read(fresh = false): Promise<void> {
-    if (expired.value || disposed) return
+    if (expired.value || dshTargetedView.value || disposed) return
     const targetProject = projectId.value
     const key = scopeKey(targetProject)
     const mySeq = ++readSeq
@@ -159,7 +159,7 @@ export function useWorkbenchHomeSummary(projectId: Ref<string | undefined>) {
   }
 
   function scheduleRefresh() {
-    if (expired.value || disposed) return
+    if (expired.value || dshTargetedView.value || disposed) return
     if (debounceTimer) clearTimeout(debounceTimer)
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined

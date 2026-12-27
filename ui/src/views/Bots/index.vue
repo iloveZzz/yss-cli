@@ -39,7 +39,7 @@ import ControlTooltip from '@/components/ControlTooltip.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ProjectOpenMenu from '@/components/ProjectOpenMenu.vue'
-import { apiRequest, ApiError, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
+import { apiRequest, ApiError, dshReadOnlyView, dshTargetedView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
 import { classifyPiNotReady, type PiSandboxMode } from '@/services/workbench-pi'
 import { botModelLabel, compactModelLabel } from './components/bot-runtime-label'
 import { terminalJob, agentHostLabels, answerJob, isExecutableAgentHost, type PiModel } from '@/services/workbench-platform'
@@ -605,7 +605,8 @@ function retryConversation() {
 const canEditMaterials = computed(() => !!conv.value && !conv.value.archived && !operation.value && !inFlight.has(selected.value) &&
   !hasReceipt.value && !dshReadOnlyView.value && !isInvalidatedSession.value && !optimisticRound.value &&
   (!channelOwner.value || channelRoster.canManage && !channelRoster.summaryOnly))
-const canChange = computed(() => !!conv.value && !conv.value.archived && !operation.value && !state.sessionBlocked(selected.value))
+const dshHistoryOnly = computed(() => dshWorkbenchView.value && !!conv.value?.runtime && !isExecutableAgentHost(conv.value.runtime.host))
+const canChange = computed(() => !dshHistoryOnly.value && !!conv.value && !conv.value.archived && !operation.value && !state.sessionBlocked(selected.value))
 const queueDrafts = reactive<Record<string, string>>({})
 function rememberQueueDraft(id: string, value: string) {
   if (value) queueDrafts[id] = value
@@ -713,7 +714,7 @@ const isStalled = computed(() => channelRoster.stalled)
 const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefreshRuntime = computed(() => !dshReadOnlyView.value && !isStalled.value)
 const piNotReadyKind = computed(() =>
-  runtimeHost.value === 'pi' && availability.value?.available === false
+  !dshWorkbenchView.value && runtimeHost.value === 'pi' && availability.value?.available === false
     ? classifyPiNotReady(availability.value)
     : 'other'
 )
@@ -1045,10 +1046,10 @@ const headerSubtitle = computed(() => {
   return [roleTitle, conversation.archived ? '已归档话题' : ''].filter(Boolean).join(' · ')
 })
 const histories = computed(() => catalog.value?.conversations.filter(item => item.ownerId === conv.value?.ownerId && item.archived) ?? [])
-const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost)
+const runtimeHost = computed(() => runtime.value?.host ?? defaultBotHost())
 const runtimeLabel = computed(() => agentHostLabels[runtimeHost.value])
 const effectiveModel = computed(() => runtime.value?.model)
-const needsExplicitModel = computed(() => (!channelOwner.value || !!recipient.value) && runtimeHost.value === 'pi' && !effectiveModel.value)
+const needsExplicitModel = computed(() => !dshWorkbenchView.value && (!channelOwner.value || !!recipient.value) && runtimeHost.value === 'pi' && !effectiveModel.value)
 const runtimeState = computed(() => {
   if (dshReadOnlyView.value) return { state: 'readonly', label: '只读会话' }
   if (readinessError.value) return { state: 'error', label: '核对失败' }
@@ -1100,7 +1101,7 @@ const effectiveModelVision = computed<'supported' | 'text_only' | 'unknown'>(() 
 })
 
 const hostSupportsUserImages = computed(() => {
-  if (runtimeHost.value !== 'pi') return false
+  if (dshWorkbenchView.value || runtimeHost.value !== 'pi') return false
   if (availability.value?.supportsUserImages === false) return false
   return true
 })
@@ -1198,6 +1199,10 @@ async function uploadPendingEntry(convId: string, entry: ComposerPendingImage) {
 async function handleAddImageFiles(files: File[]) {
   const convId = selected.value
   if (!convId || !conv.value || conv.value.archived || hasReceipt.value || dshReadOnlyView.value || isInvalidatedSession.value || !canEditMaterials.value) {
+    return
+  }
+  if (dshWorkbenchView.value) {
+    imageUploadNotice.value = '当前 DSH 助手仅支持文本，图片未上传。'
     return
   }
   imageUploadNotice.value = ''
@@ -1301,14 +1306,14 @@ function clearAllDraftImages() {
 
 function onComposerDragEnter(event: DragEvent) {
   if (!event.dataTransfer?.types?.includes('Files')) return
-  if (!canEditMaterials.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  if (!canEditMaterials.value || dshWorkbenchView.value || isInvalidatedSession.value) return
   event.preventDefault()
   dragDepth.value += 1
 }
 
 function onComposerDragOver(event: DragEvent) {
   if (!event.dataTransfer?.types?.includes('Files')) return
-  if (!canEditMaterials.value || dshReadOnlyView.value || isInvalidatedSession.value) return
+  if (!canEditMaterials.value || dshWorkbenchView.value || isInvalidatedSession.value) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
@@ -2007,6 +2012,7 @@ async function toggleSessionArchive(item: ConversationSummary) {
 }
 function assistantValidation(settings: AssistantSettings) {
   if (!settings.name.trim()) return '请输入助手名称。'
+  if (dshWorkbenchView.value && settings.runtime.host !== 'dsh') return '请为助手选择 DeepSeek Harness。'
   if (settings.runtime.host === 'pi' && !settings.runtime.model) return '请为 Pi 助手手动选择一个模型。'
   return ''
 }
@@ -2314,7 +2320,7 @@ function prepareLabel(job: BotRound) {
   return choices.every(item => item.failed) ? '重试未完成部分' : '准备写入'
 }
 const retryPicker = shallowRef<BotRuntime>()
-const canPickRetryModel = computed(() => !!state.retryKey.value && runtime.value?.host === 'pi' && !routeChanged.value)
+const canPickRetryModel = computed(() => !dshWorkbenchView.value && !!state.retryKey.value && runtime.value?.host === 'pi' && !routeChanged.value)
 watch(state.retryKey, () => { retryPicker.value = undefined }, { flush: 'sync' })
 function openRetryPicker() {
   if (canPickRetryModel.value && runtime.value) retryPicker.value = { ...runtime.value }
@@ -3077,7 +3083,7 @@ function updateRoundActivity(id: string, activity?: AvatarActivity) {
   if (activity) roundActivity.set(id, activity)
   else roundActivity.delete(id)
 }
-const avatarEnabled = computed(() => avatarOnline.value && !expired.value && Boolean(catalog.value))
+const avatarEnabled = computed(() => avatarOnline.value && !expired.value && !dshTargetedView.value && Boolean(catalog.value))
 const { apply: addRoundFacts, failures, seen: markFailureSeen, fresh: avatarFresh } =
   useAvatarActivity(avatarEnabled, selected, () => [overviewSnapshot.value?.revision, active.value?.id,
     view.value?.rounds.at(-1)?.status, roundActivity.size].join('/'))
@@ -3814,7 +3820,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         align="end"
       />
       <BotQuickModelMenu
-        v-if="profileOwner && !isOverview && !setupGuideOpen"
+        v-if="profileOwner && !isOverview && !setupGuideOpen && !dshHistoryOnly"
         :runtime="profileOwner.settings.runtime"
         :busy="quickModelBusy || operation"
         :read-only="dshReadOnlyView"
@@ -4056,8 +4062,9 @@ const pageActionsInToolbar = useDshPageActions(() => {
       </div>
       <div v-else-if="isOverview && catalog && !hasActiveAssistants && !overviewItems.length && !overviewSection" class="bot-start">
         <BotAvatar :size="70" />
-        <h2>开始搭建你的第一组助手与频道</h2>
-        <p class="muted">选择内置模板创建助手或协作频道，也可以手工填写职责与分工。</p>
+        <h2>{{ dshReadOnlyView ? '暂无可查阅的助手' : '开始搭建你的第一组助手与频道' }}</h2>
+        <p v-if="dshReadOnlyView" class="muted">请在 YSS 工作台「本机设置 → 本机与诊断」授权 DSH 后重新连接，即可新建助手。</p>
+        <p v-else class="muted">选择内置模板创建助手或协作频道，也可以手工填写职责与分工。</p>
         <div class="mt-2 flex flex-wrap justify-center gap-2">
           <Button v-if="!dshReadOnlyView" type="button" data-setup-launch @click="openSetupGuide">
             <Layers :size="15" aria-hidden="true" /><span>从模板创建</span>
@@ -4278,7 +4285,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 </ul>
               </details>
               <span v-else-if="channelOwner && channelRoster.initializing" class="channel-roster invisible" aria-hidden="true">成员与职责</span>
-              <div v-if="starterCases.length && !conv.archived && !dshReadOnlyView" class="mt-2 w-full space-y-2 text-left">
+              <div v-if="starterCases.length && !conv.archived && !dshReadOnlyView && !dshHistoryOnly" class="mt-2 w-full space-y-2 text-left">
                 <div class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
                   <span>典型起步案例</span>
                   <HelpTip text="点击「填入」带入底部输入框，可按当前工程或任务补充细节后发送；悬停「?」查看完整提示词与预期产出。" label="查看案例说明" />
@@ -4308,7 +4315,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   </div>
                 </div>
               </div>
-              <Button v-else-if="profileOwner && !conv.archived && !editor?.text" type="button" variant="outline" size="xs"
+              <Button v-else-if="profileOwner && !conv.archived && !editor?.text && !dshReadOnlyView && !dshHistoryOnly" type="button" variant="outline" size="xs"
                 @click="applyStarterCase('目标：梳理待处理事项\n预期交付：列出结论、依据和待确认问题')">采用首条任务示例</Button>
             </div>
             <div v-else :key="conv.id" ref="messageList" class="bot-messages">
@@ -4344,7 +4351,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <BotRoundCard :job="job" :failure-version="avatarFresh ? failures.get(job.id) : undefined" @failure-seen="markFailureSeen" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
                   @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady && active?.id === job.id"
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
-                  :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession"
+                  :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession || dshHistoryOnly"
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"
                   :has-inline-request="hasIntake(job.id)" :channel-action="channelAction(job)"
                   :prepare-action="prepareLabel(job)" @prepare="turn.prepare(turn.action(job))"
@@ -4494,7 +4501,11 @@ const pageActionsInToolbar = useDshPageActions(() => {
             </Button>
           </Transition>
         </div>
-        <div v-if="conv.archived" class="bot-composer">
+        <div v-if="dshHistoryOnly" class="bot-composer flex items-center justify-between gap-2 text-sm">
+          <span class="text-muted-foreground">{{ runtimeLabel }} · 历史只读</span>
+          <Button v-if="!dshReadOnlyView" variant="outline" size="sm" @click="newEntry('assistant', $event.currentTarget)">新建 DSH 助手</Button>
+        </div>
+        <div v-else-if="conv.archived" class="bot-composer">
           <p v-if="errors[conv.id] && !sessionActionError" class="bot-notice" role="alert">{{ errors[conv.id] }}</p>
           <details v-if="!dshReadOnlyView && editor && (hasTask || selectedRecipients.length)" class="max-h-[32dvh] overflow-auto text-[13px]">
             <summary class="cursor-pointer">原话题草稿 · 查看未发草稿</summary>
@@ -4672,7 +4683,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             target-kind="conversation"
             :target-id="conv.id"
             :active="Boolean(active)"
-            :read-only="dshReadOnlyView || !!conv.archived || isInvalidatedSession || !!(channelOwner && (!channelRoster.canManage || channelRoster.summaryOnly))"
+            :read-only="dshReadOnlyView || !!(dshWorkbenchView && (!catalog?.capabilities?.dshQueue || runtimeHost !== 'dsh')) || !!conv.archived || isInvalidatedSession || !!(channelOwner && (!channelRoster.canManage || channelRoster.summaryOnly))"
             :project-unavailable="needsProject"
             @changed="state.open(conv.id)"
           />
@@ -4875,7 +4886,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               :assistants="conv.contextMode === 'temporary' ? [] : composerAssistants" :skills="settingsConfiguration?.composerSkills ?? []" :channel="!!channelOwner"
               :skills-loading="configurationPending" :skills-error="configurationError"
               :disabled="receiving || !!conv.archived || !!(channelOwner && (hasReceipt || channelRoster.summaryOnly)) || isInvalidatedSession || dshReadOnlyView || Boolean(optimisticRound)"
-              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : supplementation.running ? (supplementation.queue ? '排队，等待确认发送…' : '补充给 ' + active?.bot.assistantName + '…') : channelOwner ? '发送消息，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
+              :placeholder="isInvalidatedSession ? '当前话题已触发类别 B 封闭，请点击上方「新建干净话题」继续…' : (optimisticRound ? '正在发送，请稍候…' : active?.status === 'waitingInput' || inputPending ? '准备下一轮任务，当前答复请在上方提交…' : supplementation.running ? (supplementation.queue ? '排队，等待确认发送…' : '补充给 ' + active?.bot.assistantName + '…') : channelOwner ? '发送消息，$ 选择技能…' : referenceConversationId ? '发送任务，@ 引用历史或忽略记忆，$ 选择技能…' : dshWorkbenchView ? '向 DSH 助手发送任务，$ 选择技能…' : '向助手发送任务，可粘贴或拖入图片…')"
               @text="state.changeDraft($event)" @references="(text, composerReferences) => state.changeTaskDetails({ text, composerReferences })"
               @skills-open="skillPickerRevision++" :manage-skills="!channelOwner && !dshReadOnlyView" @manage-skills="openSkillSettings"
               @paste-files="handleAddImageFiles" @send="send" />
@@ -4890,7 +4901,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
             <InputGroupAddon align="block-end" class="bot-composer-tools">
               <div class="bot-composer-options">
                 <Button
-                  v-if="!dshReadOnlyView"
+                  v-if="!dshWorkbenchView"
                   size="sm"
                   type="button"
                   variant="ghost"
@@ -4945,7 +4956,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                       <Loader2 v-if="supplementation.busy" :size="14" class="motion-safe:animate-spin" />
                       <span class="max-w-[min(12rem,32vw)] truncate" :title="supplementation.label">{{ supplementation.label }}</span>
                     </Button>
-                    <DropdownMenu>
+                    <DropdownMenu v-if="!dshWorkbenchView">
                       <DropdownMenuTrigger as-child>
                         <Button type="button" size="sm" variant="ghost" class="mode-trigger"
                           :disabled="supplementation.busy || supplementation.blocksSend" aria-label="运行中发送方式"><ChevronDown :size="14" /></Button>
@@ -4999,7 +5010,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
               />
               <span v-if="availability" class="bot-runtime-label">
                 <span v-if="runtimeState.state === 'error'" class="text-destructive">{{ runtimeState.label }}</span>
-                <span>{{ runtimeLabel }} · {{ !isExecutableAgentHost(runtimeHost) ? '已下线' : runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
+                <span>{{ runtimeLabel }} · {{ !isExecutableAgentHost(runtimeHost) ? (dshWorkbenchView ? '历史只读' : '已下线') : runtimeHost === 'dsh' ? 'ACP' : (conv.sandboxMode === 'required' ? '安全沙箱' : '直跑') }}</span>
                 <span class="bot-runtime-sep" aria-hidden="true">·</span>
                 <button
                   type="button"

@@ -12,9 +12,9 @@ import type { BotPermission } from '../../../workbench-node/src/protocol/contrac
 export { botPermissions, botPermissionLabels, limitBotPermission, channelPermission, conversationPermission, type BotPermission } from '../../../workbench-node/src/protocol/contracts/bot-access'
 import type { BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
 export { botAvatarColors, botAvatarShapes, chooseBotAvatar, isBotAvatar, type BotAvatarChoice } from '../../../workbench-node/src/protocol/bot-avatar'
-import { apiRequest } from './workbench'
+import { apiRequest, dshWorkbenchView } from './workbench'
 import { getDshRuntime, getPiModels, getPiRuntime } from './workbench-agent'
-import { agentHostLabels, executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
+import { agentHostLabels, defaultAgentHost, executableAgentHosts, type AgentHost, type ExecutableAgentHost, type ConversationPage, type JobRecord, type PiModel } from './workbench-platform'
 import type { UserImageAttachment } from './workbench-media'
 export type { UserImageAttachment }
 
@@ -28,7 +28,7 @@ import type {
 export type { SetupScenarioCategory, SetupScenarioExample, SetupScenarioIcon }
 export interface BotRuntime { host: AgentHost; model: PiModel | null; thinkingLevel?: string }
 export const botHosts = executableAgentHosts
-export const defaultBotHost: AgentHost = 'pi'
+export const defaultBotHost = defaultAgentHost
 export interface BotRuntimeStatus {
   available: boolean
   model?: PiModel | null
@@ -45,6 +45,8 @@ export interface BotRuntimeStatus {
 }
 
 export function getBotRuntime(runtime: BotRuntime, signal?: AbortSignal, refresh = false): Promise<BotRuntimeStatus> {
+  if (dshWorkbenchView.value && runtime.host !== 'dsh')
+    return Promise.resolve({ available: false, issue: 'history_only', message: '当前宿主仅可查看历史，请使用 DSH 助手新建会话。' })
   const target = { selectedModel: runtime.model ?? undefined }
   switch (runtime.host) {
     default: return Promise.resolve({ available: false, issue: 'legacy_readonly', message: agentHostLabels[runtime.host] + ' 已下线，请选择 Pi 或 DeepSeek Harness。' })
@@ -575,7 +577,7 @@ export interface SidebarReply {
 export interface BotCatalog {
   replies?: SidebarReply[]
   channelRuntimes?: ChannelRuntime[]
-  capabilities?: { deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; forceDeleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean; deleteAssistants?: boolean }
+  capabilities?: { dshQueue?: boolean; deleteArchivedConversation?: boolean; deleteArchivedChannel?: boolean; forceDeleteArchivedChannel?: boolean; deleteArchivedObjects?: boolean; deleteAssistants?: boolean }
   catalog: { version: number; assistants: Assistant[]; channels: Channel[]; folders: BotFolder[] }
   conversations: ConversationSummary[]
   projects: BotProject[]

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core'
+import DshAccessSettings from './components/DshAccessSettings.vue'
 import HomeManager from './components/HomeManager.vue'
 import ProjectRegistrations from './components/ProjectRegistrations.vue'
 import ComposerPreferences from './components/ComposerPreferences.vue'
@@ -64,12 +65,17 @@ const groups = [
   { value: 'engineering', label: '工程维护' },
   { value: 'external', label: '研发关联' }
 ]
-const visibleGroups = computed(() => extensionHost || route.query.section === 'extensions'
-  ? groups : groups.filter(item => item.value !== 'extensions'))
+const visibleGroups = computed(() => {
+  if (dshReadOnlyView.value) return groups.filter(item => ['general', 'appearance'].includes(item.value))
+  if (dshWorkbenchView.value) return groups.filter(item =>
+    !['pi', 'composer', 'extensions', 'mobile', 'backup', 'storage'].includes(item.value))
+  return extensionHost || route.query.section === 'extensions'
+    ? groups : groups.filter(item => item.value !== 'extensions')
+})
 const group = computed(() =>
-  groups.some((item) => item.value === route.query.section)
+  visibleGroups.value.some(item => item.value === route.query.section)
     ? String(route.query.section)
-    : route.query.operation
+    : route.query.operation && !dshReadOnlyView.value
       ? 'engineering'
       : 'general'
 )
@@ -95,7 +101,7 @@ registerWorkbenchRouteReads({
 function refreshTools() {
   return refresh()
 }
-const pageActionsInToolbar = useDshPageActions(() => group.value === 'general'
+const pageActionsInToolbar = useDshPageActions(() => group.value === 'general' && !dshReadOnlyView.value
   ? [{ id: 'diagnose', label: loading.value ? '诊断中…' : '重新诊断', disabled: loading.value, run: refreshTools }]
   : group.value === 'projects' && !dshReadOnlyView.value
     ? [{ id: 'init-project', label: '初始化工程', focusContent: true, run: () => router.push('/settings?operation=init') }]
@@ -207,7 +213,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <Button v-else-if="group === 'extensions'" variant="outline" :disabled="!extensionHost || extensions?.refreshing || dshWorkbenchView" @click="extensions?.refresh()">
       <LoadingIndicator :active="!!extensions?.refreshing" />刷新状态
     </Button>
-    <Button v-else-if="!pageActionsInToolbar" variant="outline" :disabled="loading" @click="refreshTools">
+    <Button v-else-if="!pageActionsInToolbar && !dshReadOnlyView" variant="outline" :disabled="loading" @click="refreshTools">
       <LoadingIndicator :active="loading && !!info" />
       {{ loading ? '诊断中…' : '重新诊断' }}
     </Button>
@@ -229,6 +235,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
     <TabsContent v-if="group==='composer'" value="composer" class="min-w-0"><ComposerPreferences /></TabsContent>
     <Alert v-if="error && group!=='extensions' && group!=='projects' && group!=='homes' && group!=='appearance' && group!=='composer'" class="notice error" role="alert" variant="destructive">{{ error }}</Alert>
     <TabsContent v-if="visited.has('general')" value="general" class="min-w-0">
+      <DshAccessSettings />
       <Card v-if="info" class="platform-section block gap-0 py-0 shadow-none" :aria-busy="loading">
         <div class="section-heading">
           <h2>本机工作台</h2>
@@ -327,7 +334,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
           <div v-scroll-edges.frame class="table-scroll" tabindex="0" role="region" aria-label="本机工具状态">
           <Table class="spec-table tools-table">
             <TableCaption class="sr-only">
-              Git、Pi 与远端平台工具
+              Git、助手运行时与远端平台工具
             </TableCaption>
             <TableHeader>
               <TableRow>
@@ -338,7 +345,16 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-if="info.pi">
+              <TableRow v-if="dshWorkbenchView && info.dsh">
+                <TableHead scope="row">DeepSeek Harness</TableHead>
+                <TableCell><Badge variant="outline">{{ info.dsh.available ? '可用' : '未就绪' }}</Badge></TableCell>
+                <TableCell>
+                  <p>{{ [info.dsh.version, info.dsh.model?.id].filter(Boolean).join(' · ') }}</p>
+                  <p v-if="info.dsh.message">{{ info.dsh.message }}</p>
+                </TableCell>
+                <TableCell>在 DSH 中配置</TableCell>
+              </TableRow>
+              <TableRow v-if="!dshWorkbenchView && info.pi">
                 <TableHead scope="row">Pi Agent</TableHead>
                 <TableCell>
                   <Badge variant="outline" :class="{ 'warning-text': !piRuntimeAvailable(info.pi) }">
@@ -399,7 +415,7 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
           </Table>
           </div>
         </div>
-        <Collapsible class="advanced-settings" :unmount-on-hide="false">
+        <Collapsible v-if="!dshWorkbenchView" class="advanced-settings" :unmount-on-hide="false">
           <CollapsibleTrigger>程序重启</CollapsibleTrigger>
           <CollapsibleContent>
             <form class="form-stack" aria-label="重启工作台" @submit.prevent="restart">
@@ -443,10 +459,10 @@ function installableTool(name: string): 'git' | 'gh' | 'glab' | undefined {
         label="正在读取本机信息"
       />
       <PrivateDraftRecovery v-if="group === 'general' && !dshWorkbenchView" />
-      <OpenUiModelSettingsCard />
-      <DelegationGuardrailsCard />
+      <OpenUiModelSettingsCard v-if="!dshWorkbenchView" />
+      <DelegationGuardrailsCard v-if="!dshWorkbenchView" />
     </TabsContent>
-    <TabsContent v-if="visited.has('pi')" value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
+    <TabsContent v-if="!dshWorkbenchView && visited.has('pi')" value="pi" class="min-w-0"><PiSettingsPanel :active="group === 'pi'" /></TabsContent>
     <TabsContent v-if="visited.has('extensions')" value="extensions" class="min-w-0">
       <ExtensionManager ref="extensions" :active="group === 'extensions'" />
     </TabsContent>

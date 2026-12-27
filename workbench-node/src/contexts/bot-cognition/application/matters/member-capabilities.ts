@@ -64,7 +64,7 @@ export class MemberCapabilities {
 
   private async probe(target: Target, fresh: boolean): Promise<RuntimeInfo> {
     const { host, selectedModel, key } = target
-    if (!host) return { model: null, vision: 'unknown', blocked: '宿主配置不可用' }
+    if (!host || !getDefaultAgentRuntimeRegistry().get(host)) return { model: null, vision: 'unknown', blocked: '宿主配置不可用' }
     const previous = this.health.get(key)
     if (!fresh && previous && previous.expires > Date.now()) return previous.info
     const running = this.checking.get(key)
@@ -149,7 +149,7 @@ export class MemberCapabilities {
     const hostPolicy = parseBotAssistantOptions(this.ports.directory.find('botAssistantOptions', hostId)).delegation
     const profile = String(cfg.profile ?? 'custom')
     const role = ctx.roles?.[id] ?? profile
-    const health = this.health.get(target.key)
+    const health = port && this.health.get(target.key)
     const info = health && health.expires > Date.now() ? health.info : undefined
     const vision = !port?.supportsUserImages ? 'text_only' : info?.vision ??
       (target.selectedModel && !inferModelSupportsVision(target.selectedModel) ? 'text_only' : 'unknown')

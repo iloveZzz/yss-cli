@@ -24,7 +24,7 @@ export async function resolveSetupRuntime(
   const actual = status.model
   if (!status.available || (port.requiresExplicitModel && (!actual || (!model && status.defaultModelConfirmed === false))) ||
       (model && (actual?.provider !== model.provider || actual.id !== model.id))) {
-    const hint = port.requiresExplicitModel && !model ? '无法确认 Pi 的默认模型，请在顶部选择具体模型。' : '所选 Agent 或模型不可用，请重新选择后再搭建。'
+    const hint = port.requiresExplicitModel && !model ? '无法确认当前宿主的默认模型，请在顶部选择具体模型。' : '所选 Agent 或模型不可用，请重新选择后再搭建。'
     throw new WorkbenchError('INVALID_INPUT', status.message ? hint + ' ' + status.message : hint, 400)
   }
   if (port.ordinaryOnly && thinkingLevel && !status.thinkingLevels.includes(thinkingLevel)) {
@@ -68,32 +68,16 @@ export async function probeAvailableRuntimes(dataDir: string): Promise<{
   defaultRuntime: { host: 'pi' | 'dsh', model: { provider: string, id: string } | null }
 }> {
   const registry = getDefaultAgentRuntimeRegistry()
-  const [piRes, dshRes] = await Promise.all([
-    registry.probe('pi', { dataDir }).catch(() => null),
-    registry.probe('dsh', { dataDir }).catch(() => null),
-  ])
-  const hosts: Array<{
-    host: 'pi' | 'dsh'
-    available: boolean
-    defaultModel: { provider: string, id: string } | null
-    models: Array<{ provider: string, id: string, displayName?: string }>
-    message: string | null
-  }> = [
-    {
-      host: 'pi',
-      available: Boolean(piRes?.status.available),
-      defaultModel: piRes?.status.model ?? null,
-      models: (piRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
-      message: piRes?.status.message ?? null,
-    },
-    {
-      host: 'dsh',
-      available: Boolean(dshRes?.status.available),
-      defaultModel: dshRes?.status.model ?? null,
-      models: (dshRes?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
-      message: dshRes?.status.message ?? null,
-    },
-  ]
+  const hosts = await Promise.all(registry.listSupportedHosts().map(async host => {
+    const probe = await registry.probe(host, { dataDir }).catch(() => null)
+    return {
+      host,
+      available: Boolean(probe?.status.available),
+      defaultModel: probe?.status.model ?? null,
+      models: (probe?.models ?? []).map(m => ({ provider: m.provider, id: m.id, ...(m.displayName ? { displayName: m.displayName } : {}) })),
+      message: probe?.status.message ?? null,
+    }
+  }))
   const ready = hosts.find(h => h.available) ?? hosts[0]!
   return {
     hosts,

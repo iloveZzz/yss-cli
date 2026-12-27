@@ -55,6 +55,8 @@ const MAX_STDERR_LINES = 100
 const MAX_STDERR_BYTES = 64 * 1024
 
 export const DELIVERY_DISABLED_PLUGINS: readonly string[] = [
+  // The controlled ACP profile uses DSH's own DeepSeek adapters only.
+  'llm-pi-ai',
   'tool-plugin-manager',
   'tool-bash',
   'tool-pwsh',
@@ -80,6 +82,14 @@ export const DELIVERY_DISABLED_PLUGINS: readonly string[] = [
 ]
 
 export const KNOWN_DSH_PLUGINS = new Set<string>([
+  'auxiliary-model',
+  'auxiliary-model-auto-review',
+  'auxiliary-model-session-title',
+  'auxiliary-model-timeline-report',
+  'auxiliary-model-translation',
+  'session-environment',
+  'session-search-sqlite',
+  'working-directory-context',
   'tool-plugin-manager',
   'plugin-manager',
   'timer',
@@ -1554,7 +1564,11 @@ export async function runDshAcpPrompt(options: DshPromptOptions): Promise<DshPro
       if (updated?.configOptions) config = parseDshConfigOptions(updated.configOptions)
     }
 
-    const actualModel = config.currentModel ?? options.model ?? { provider: OFFICIAL_PROVIDER, id: 'deepseek-v4-flash' }
+    // Only the model actually acknowledged by ACP can authorize a prompt.
+    const actualModel = config.currentModel
+    if (!actualModel || !actualModel.id.trim() || (options.model &&
+        (actualModel.provider !== options.model.provider || actualModel.id !== options.model.id)))
+      throw new WorkbenchError('NOT_READY', 'DSH 未确认所选的 DeepSeek 原生模型，请检查登录状态和模型设置。', 503)
     const actualThinking = config.currentThinkingLevel ?? options.thinkingLevel ?? null
     await options.onConfiguration?.({
       host: 'dsh',

@@ -96,13 +96,15 @@ export function installModelReview(ctx: ReviewHost) {
     let finished = false
     try {
       await approval.validate(request.signal)
-    const { provider, model, reasoningEffort, maxTokens, signal } = request
-    // The adapter receives only the explicitly reviewed input. Omitting the original
-    // session identity also prevents the DeepSeek session-log contributor from finding it.
-    const stream = ctx.llm.stream({
-      provider, model, reasoningEffort, maxTokens, signal,
-      messages: [{ role: 'user', content: approval.content }],
-    })
+      if (!['deepseek-official', 'deepseek-account'].includes(request.provider) || !request.model?.trim())
+        throw new Error('请在 DSH 中选择 DeepSeek 官方模型或账号模型后重试。')
+      const { provider, model, reasoningEffort, maxTokens, signal } = request
+      // The adapter receives only the explicitly reviewed input. Omitting the original
+      // session identity also prevents the DeepSeek session-log contributor from finding it.
+      const stream = ctx.llm.stream({
+        provider, model, reasoningEffort, maxTokens, signal,
+        messages: [{ role: 'user', content: approval.content }],
+      })
       for await (const chunk of stream) {
         if (chunk.type === 'tool-call-delta' || chunk.blockType === 'tool-call' || chunk.block?.type === 'tool-call'
           || (chunk.type === 'finish' && chunk.reason?.kind === 'tool-calls')) {

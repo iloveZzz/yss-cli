@@ -1,3 +1,4 @@
+import { captureAgentPolicy } from '../../agent-runtime/index.js'
 import { WorkbenchError } from '../../../protocol.js'
 import { channelPermission, conversationPermission, isBotPermission, limitBotPermission, type BotPermission, type TaskAccess } from '../../../protocol/contracts/bot-access.js'
 import type { ModelRow } from '../../../store.js'
@@ -18,6 +19,7 @@ export function defaultPermission(repo: Reader, conv: ModelRow): BotPermission {
 
 export function captureAccess(repo: Reader, conv: ModelRow): TaskAccess {
   return {
+    ...captureAgentPolicy(),
     conversationId: String(conv.id),
     permission: conversationPermission(conv.permission, defaultPermission(repo, conv)),
     revision: Number(conv.permissionRevision ?? 0),

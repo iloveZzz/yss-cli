@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "YSS Workbench",
-    "description": "Open the existing workbench and continue registered Specs in DSH sessions."
+    "description": "Open YSS Workbench, review Specs in native sessions and run assistant tasks with DeepSeek Harness."
   }
 }

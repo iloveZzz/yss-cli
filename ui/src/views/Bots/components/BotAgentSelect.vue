@@ -26,7 +26,7 @@ function select(host: unknown) {
       <SelectValue placeholder="选择宿主"><span class="min-w-0 truncate">{{ agentHostLabels[modelValue] }}</span></SelectValue>
     </SelectTrigger>
     <SelectContent align="start" class="w-max min-w-(--reka-select-trigger-width) max-w-(--reka-select-content-available-width)">
-      <SelectItem v-for="host in botHosts.filter(item => !availability || item in availability)" :key="host" :value="host">
+      <SelectItem v-for="host in botHosts().filter(item => !availability || item in availability)" :key="host" :value="host">
         <span class="whitespace-nowrap">{{ agentHostLabels[host] }}</span>
         <span v-if="availability?.[host]?.available === false" class="ms-1.5 whitespace-nowrap text-xs text-muted-foreground">未就绪</span>
       </SelectItem>

@@ -109,7 +109,7 @@ export class BotSetupGuideService {
     const created: StoredSetupGuideSession = {
       id: newId(),
       status: 'idle',
-      runtime: { host: 'pi', model: null },
+      runtime: { host: getDefaultAgentRuntimeRegistry().resolveDefaultHost(), model: null },
       draft: '',
       activeJobId: null,
       roundIds: [],

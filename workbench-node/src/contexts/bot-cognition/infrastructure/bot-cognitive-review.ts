@@ -300,7 +300,7 @@ export class BotCognitiveReviewService {
     const candidates = options?.modelCandidatesOverride
       ?? (this.callbacks.probeAvailableModels ? await this.callbacks.probeAvailableModels() : await this.defaultProbeModels())
     if (candidates.length === 0) {
-      throw new WorkbenchError('NOT_READY', '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时，无法发起协同复核。', 503)
+      throw new WorkbenchError('NOT_READY', '当前入口无可用的隔离只读运行时，无法发起协同复核。', 503)
     }
 
     let reviewers: StoredCognitiveReview['reviewers'] = []

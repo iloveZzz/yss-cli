@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from 'react'
-import { pendingProposalKey, type Link } from './native-draft.js'
+import { useId, useRef, useState, useSyncExternalStore } from 'react'
+import { pendingProposal, setPendingProposal, subscribeDraftLinks, type Link } from './native-draft.js'
 import { sessionDialogStyles } from './session-dialog-styles.js'
 
 interface Target { path: string, before: string, baseline: string }
@@ -18,8 +18,7 @@ export function SessionProposal({ link }: { link: Link }) {
   const title = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const working = useRef(false)
-  const key = pendingProposalKey(link.sessionId)
-  const [active, setActive] = useState(() => localStorage.getItem(key))
+  const active = useSyncExternalStore(subscribeDraftLinks, () => pendingProposal(link.sessionId))
   const [path, setPath] = useState('')
   const [instruction, setInstruction] = useState('')
   const [target, setTarget] = useState<(Target & { id: string })>()
@@ -32,7 +31,7 @@ export function SessionProposal({ link }: { link: Link }) {
     const response = await fetch('api/yss.workbench.proposal', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        specId: link.spec.id, sessionId: link.sessionId, requestId,
+        specId: link.spec.id, workspaceId: link.workspaceId, environmentId: link.environmentId, sessionId: link.sessionId, requestId,
         specDigest: link.specDigest, checkoutDigest: link.checkoutDigest, action, ...body,
       }),
     })
@@ -46,8 +45,7 @@ export function SessionProposal({ link }: { link: Link }) {
     setRound(value)
     if (value.status !== 'proposed') setDiff(undefined)
     if (['completed', 'stopped', 'failed', 'canceled'].includes(value.status)) {
-      localStorage.removeItem(key)
-      setActive(null)
+      if (pendingProposal(link.sessionId) === id) setPendingProposal(link.sessionId, null)
       setTarget(undefined)
     }
   }
@@ -59,13 +57,14 @@ export function SessionProposal({ link }: { link: Link }) {
     setNotice('')
     try {
       if (action === 'target') {
+        setRound(undefined)
+        setDiff(undefined)
         const id = 'dsh-edit-' + globalThis.crypto.randomUUID()
         const selected = await request<Target>(id, action, { path })
         setTarget({ ...selected, id })
       } else if (action === 'start' && target) {
-        const id = localStorage.getItem(key) || target.id
-        localStorage.setItem(key, id)
-        setActive(id)
+        const id = pendingProposal(link.sessionId) || target.id
+        setPendingProposal(link.sessionId, id)
         setRound(undefined)
         if (id !== target.id) {
           readResult(await request<Round>(id, 'status'), id)
@@ -112,6 +111,7 @@ export function SessionProposal({ link }: { link: Link }) {
     <dialog ref={dialog} className="yss-session-edit" aria-labelledby={title}>
       <style>{sessionDialogStyles}</style>
       <h2 id={title}>DSH 修改建议</h2>
+      <p className="yss-session-caption">模型仅生成建议。核对差异并确认后，由 YSS 写入。</p>
       <p>{link.spec.title}</p>
       {!active && <>
         <label>本轮文件，每行一份，可加 #L10-L50 限定行号<textarea value={path} disabled={busy} onChange={event => {
@@ -128,7 +128,7 @@ export function SessionProposal({ link }: { link: Link }) {
           <p>本轮指令</p><pre>{instruction}</pre>
           <p>文件 <code>{target.path}</code></p><pre>{target.before}</pre>
           <p>请求不附带 DSH 会话日志。DeepSeek 接口可能同时收到 DSH 已启用插件的名称和版本。</p>
-          <button type="button" disabled={busy} onClick={() => void act('start')}>发送生成建议</button>
+          <button type="button" className="yss-confirm" disabled={busy} onClick={() => void act('start')}>发送生成建议</button>
           <button type="button" disabled={busy} onClick={() => setTarget(undefined)}>取消发送</button>
         </section> : <button type="button" disabled={busy || !path.trim() || !instruction.trim()}
           onClick={() => void act('target')}>核对发送范围</button>}
@@ -155,7 +155,7 @@ export function SessionProposal({ link }: { link: Link }) {
           <div><strong>写入前</strong><pre>{item.before}</pre></div>
           <div><strong>写入后</strong><pre>{item.after}</pre></div>
         </div></div>)}
-        <button type="button" disabled={busy} onClick={() => void act('apply')}>确认并写入整组差异</button>
+        <button type="button" className="yss-confirm" disabled={busy} onClick={() => void act('apply')}>确认并写入整组差异</button>
       </section>}
       {round && <p role="status">{labels[round.status] ?? round.status} · <code>{round.id}</code></p>}
       {notice && <p role="alert">{notice}</p>}

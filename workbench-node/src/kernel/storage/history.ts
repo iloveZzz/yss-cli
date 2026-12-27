@@ -34,7 +34,7 @@ export function receiptHistory(store: WorkbenchStore, specId: string, requestId?
       return {
         id: review.id, runId: review.id, specDigest: checkout.specDigest,
         host: review.dshSessionId ? 'dsh-desktop' : 'yss-cli', sessionId: review.dshSessionId, status: 'completed',
-        updatedAt: review.createdAt, mode: 'readOnly', projectRoot: checkout.projectRoot,
+        updatedAt: review.createdAt, mode: 'readOnly', referenceOnly: checkout.referenceOnly === true, projectRoot: checkout.projectRoot,
         checkout: checkout.checkout, checkoutDigest: checkout.checkoutDigest, writes: { items: [], truncated: false },
       }
     }),
@@ -44,6 +44,8 @@ export function receiptHistory(store: WorkbenchStore, specId: string, requestId?
       return [{
         id: basis.requestId, host: 'dsh', status: proposal.status, updatedAt: proposal.updatedAt,
         sessionId: basis.sessionId, specDigest: basis.specDigest, checkoutDigest: basis.checkoutDigest,
+        mode: 'proposal', fileRequestIds: Array.isArray(proposal.files)
+          ? proposal.files.map(file => String(file.requestId)) : [],
         authorizedPath: proposal.path, writes: { items: [], truncated: false },
       }]
     }),

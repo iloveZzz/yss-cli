@@ -19,6 +19,12 @@ export function restrictedBotView(request: Request): boolean {
     request.get('x-yss-allowed-projects') !== undefined || request.get('x-yss-project-role') === 'view')
 }
 
+// Queue-only access conveys neither workspace permissions nor channel administration.
+export function canQueueInDsh(ctx: BotsRoutesContext, request: Request) {
+  const view = ctx.sessionView(request.get('authorization'))
+  return view?.kind === 'dsh' && !view.readOnly && !view.jobId && !view.specId && !restrictedBotView(request)
+}
+
 export function requireBotDetail(request: Request) {
   if (restrictedBotView(request)) {
     throw new WorkbenchError('FORBIDDEN', '受托或限工程入口只可按权限查看协作摘要。', 403)

@@ -1,7 +1,7 @@
 import { until } from '@vueuse/core'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { getRealtimeClient } from '@/services/realtime-client'
-import { errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 import { requestWorkbenchReadRefresh } from '@/services/workbench-read'
 import { useWorkbench } from './useWorkbench'
 import { withTimeout } from '@/lib/abort'
@@ -95,7 +95,7 @@ export function useVerifiedWorkbenchRefresh(
     controller = own
     refreshing.value = true
     refreshError.value = ''
-    pending = verify(own.signal)
+    pending = (dshReadOnlyView.value ? Promise.resolve() : verify(own.signal))
       .then(async () => {
         if (!own.signal.aborted && !expired.value && enabled()) await read()
       })

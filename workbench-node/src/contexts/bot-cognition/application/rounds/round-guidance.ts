@@ -1,3 +1,4 @@
+import { assertAgentHost } from '../../../agent-runtime/index.js'
 import { captureAccess } from '../task-access.js'
 import { writeRestriction } from '../../../../protocol/contracts/bot-matter-control.js'
 import { operationIntent } from './operation-intent.js'
@@ -24,6 +25,7 @@ export interface GuideActorContext {
   readonly deviceName: string
   readonly homeOwner: boolean
   readonly workspaceAccess?: import('../related-folders.js').ScopeAccess
+  readonly queueOnly?: boolean
   readonly lookupOnly?: boolean
   readonly allowDeferredReply?: boolean
   readonly recheckMobile?: () => void
@@ -88,7 +90,13 @@ export async function guideActiveRound(
 
   const conv = ctx.directoryRepo.find(BOT_CONVERSATION_KIND, convId)
   if (!conv) throw new WorkbenchError('NOT_FOUND', 'Bot 会话不存在。', 404)
-  const queued = (actor.workspaceAccess || actor.clientScope === 'mobile') && !bot.matterId ? {
+  if (actor.queueOnly) {
+    assertAgentHost(job.agentHost)
+    assertAgentHost(asObject(conv.runtime).host)
+    if (!conv.runtime || conv.delegationIsolated || input.mode !== 'queue' || input.continueOnce)
+      throw new WorkbenchError('FORBIDDEN', '当前会话不允许自动接续。', 403)
+  }
+  const queued = (actor.queueOnly || actor.workspaceAccess || actor.clientScope === 'mobile') && !bot.matterId ? {
     taskAccess: captureAccess(ctx.directoryRepo, conv), projectId: String(asObject(conv.checkout).projectId ?? '') || null,
   } : undefined
   const catalogRaw = ctx.directoryRepo.find(BOT_CATALOG_KIND, 'main')
@@ -287,6 +295,7 @@ export async function guideActiveRound(
     }
     const target = resolveRecipient(speaker)
     targetId = target.id
+    assertAgentHost(target.runtime.host)
     expectedRuntime = target.runtime
     if (input.assistantId !== targetId || !multiple && ids.some(id => id !== targetId) ||
         draft.assistantId && draft.assistantId !== targetId || input.mode === 'steer' && targetId !== currentAssistantId)
@@ -440,6 +449,7 @@ export async function guideActiveRound(
       }
       const active = ctx.activeJobs.get(jid)
       const host = active?.host ?? (typeof bot.host === 'string' ? bot.host : '')
+      assertAgentHost(host)
       const steerId = `str_${randomBytes(10).toString('hex')}`
       const nowIso = new Date().toISOString()
 

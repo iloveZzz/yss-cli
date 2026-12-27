@@ -106,7 +106,8 @@ export class MemberContexts extends ContextPreparation {
     if (!conv || conv.archived || this.contextSync.isConversationInvalidated(cid)) return
     const m = this.observe(cid, String(conv.ownerId), assistantId, host, usage, compacted,
       typeof conv.contextStart === 'string' ? conv.contextStart : undefined, refreshed)
-    if (!m || !['pi', 'dsh'].includes(host) || getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly) return
+    const port = getDefaultAgentRuntimeRegistry().get(host)
+    if (!m || !port || port.ordinaryOnly) return
     setImmediate(() => {
       try {
         if (this.member(cid, assistantId) !== m || m.usage !== usage ||

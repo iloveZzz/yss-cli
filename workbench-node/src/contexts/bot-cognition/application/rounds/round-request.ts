@@ -1,3 +1,5 @@
+import { contextMode } from './memory-selection.js'
+import { captureAccess, savedAccess } from '../task-access.js'
 import { continuationIndex } from './channel-continuation.js'
 import { memberUnassigned } from '../../domain/channel-member-skills.js'
 import { createHash } from 'node:crypto'
@@ -276,7 +278,21 @@ export function prepareRoundDraft(
     }
   }
   const channel = channels.find(c => c.id === conv.ownerId)
-  return { conv, convVersion, channel, assistants, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages }
+  const mode = contextMode(conv)
+  if (mode === 'temporary' && (conv.temporaryClosed || channel || internal?.matterId || request.isDelegationRun ||
+      pickedReferences.some(ref => ref.kind === 'history' || ref.kind === 'ignore_memory' || ref.kind === 'assistant')))
+    throw new WorkbenchError('FORBIDDEN', '临时话题只允许在本话题内继续，不可带入其他话题或记忆。', 403)
+  if (internal?.directRetryOf && (channel || rounds.at(-1)?.id !== internal.directRetryOf))
+    throw new WorkbenchError('CONCURRENT_CHANGE', '原话题已有新答复，请先核对。', 409)
+  const previous = continuation.sourceRoundId && rounds.find(r => r.id === continuation.sourceRoundId)
+  const origin = internal?.taskAccess ?? (conv.delegationIsolated ? savedAccess(conv.sourceAccess) :
+    usesDesktopDraft && rawDraft.intakeId ? savedAccess(rawDraft.taskAccess) : undefined)
+    ?? captureAccess(ctx.directoryRepo, conv)
+  // A replay, delegation or queued draft can outlive the original HTTP request.
+  const ancestorId = retryId ?? internal?.consultation?.root ?? continuation.sourceRoundId
+  const ancestor = ancestorId ? savedAccess(asObject(rounds.find(row => row.id === ancestorId)?.bot).taskAccess) : undefined
+  return { conv, convVersion, channel, assistants, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages,
+    sharedImages, mode, continuation, previous, origin, ancestor }
 }
 
 export function resolveRoundRecipient(

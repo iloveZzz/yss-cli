@@ -17,6 +17,7 @@ export function currentSessionToken(): string {
 }
 const desktopTokenKey = 'workbench.token'
 const dshTokenKey = 'workbench.dsh-view'
+const dshTargetKey = 'workbench.dsh-targeted'
 const dshReadOnlyKey = 'workbench.dsh-readonly'
 export const dshWorkbenchView = shallowRef(false)
 export const dshReadOnlyView = shallowRef(false)
@@ -25,6 +26,7 @@ export const dshWorkbenchPanel = computed(() => mainPanel && dshWorkbenchView.va
 let token = sessionStorage.getItem(desktopTokenKey) ?? sessionStorage.getItem(dshTokenKey) ?? ''
 dshWorkbenchView.value = !!token && !sessionStorage.getItem(desktopTokenKey)
 dshReadOnlyView.value = dshWorkbenchView.value && sessionStorage.getItem(dshReadOnlyKey) === '1'
+export const dshTargetedView = shallowRef(dshWorkbenchView.value && sessionStorage.getItem(dshTargetKey) === '1')
 function consumeToken() {
   if (!location.hash.startsWith('#token=')) return false
   const incoming = location.hash.slice(7)
@@ -32,6 +34,8 @@ function consumeToken() {
     token = incoming
     sessionStorage.removeItem(dshTokenKey)
     sessionStorage.removeItem(dshReadOnlyKey)
+    sessionStorage.removeItem(dshTargetKey)
+    dshTargetedView.value = false
     sessionStorage.setItem(desktopTokenKey, token)
     dshWorkbenchView.value = false
     dshReadOnlyView.value = false
@@ -52,6 +56,8 @@ export async function connectWorkbenchView() {
   sessionStorage.removeItem(desktopTokenKey)
   sessionStorage.removeItem(dshTokenKey)
   sessionStorage.removeItem(dshReadOnlyKey)
+  sessionStorage.removeItem(dshTargetKey)
+  dshTargetedView.value = false
   token = ''
   expired.value = true
   dshWorkbenchView.value = dsh
@@ -75,8 +81,14 @@ export async function connectWorkbenchView() {
     dshReadOnlyView.value = isReadOnly
     if (isReadOnly) sessionStorage.setItem(dshReadOnlyKey, '1')
     else sessionStorage.removeItem(dshReadOnlyKey)
+    dshTargetedView.value = dsh && !!(result.jobId || result.specId)
+    if (dshTargetedView.value) sessionStorage.setItem(dshTargetKey, '1')
     expired.value = false
     if (!dsh) return specRoute(result.route) ?? '/workbench'
+    if (typeof result.jobId === 'string' && /^[0-9a-f]{32}$/.test(result.jobId)) {
+      if (typeof result.conversationId !== 'string' || !/^[0-9a-f]{32}$/.test(result.conversationId)) return '/bots'
+      return '/bots?conversation=' + result.conversationId + '&round=' + result.jobId
+    }
     if (typeof result.specId === 'string' && /^[0-9a-f]{32}$/.test(result.specId)) {
       return '/specs/' + result.specId
     }

@@ -2,7 +2,7 @@ import { authorizeMemoryEdit, memoryCommand } from './bot-memory-context.js'
 import { registerBotAvatarActivity } from './bot-avatar-activity.js'
 import { matterRights } from './bot-matters.js'
 import {mobileSelections} from '../mobile-marks.js'
-import { executionCheck } from '../mobile-action-check.js'
+import { registerTurnGuidance } from './bot-queued-notes.js'
 import {authorizationScope,assistantFeatures} from '../mobile-assistants.js'
 import { mobileCardIdentity } from '../mobile-card.js'
 import { checkProjectAccess, creationAccess, interactiveWorkspaceAccess } from '../project-access.js'
@@ -11,7 +11,7 @@ import { boardTurn, type BoardDispatch, roundEntry } from './bot-round-entry.js'
 import { pendingPatch } from '../../../contexts/bot-cognition/index.js'
 import type { Express, Request } from 'express'
 import type { BotsRoutesContext } from '../context.js'
-import { draftCacheScope, redactGuiApprovalForDsh, redactPaths, requireBotDetail } from './bot-projection.js'
+import { canQueueInDsh, draftCacheScope, redactGuiApprovalForDsh, redactPaths, requireBotDetail } from './bot-projection.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import { z } from 'zod'
 import { digest, identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
@@ -109,7 +109,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
     return {openedAt}
   }))
   app.get('/api/agent/runtime', ctx.localRead(async (request, signal) => {
-    const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : 'pi'
+    const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : ctx.agentRuntimes.resolveDefaultHost()
     const providerRaw = request.query.selectedProvider ?? request.query.provider
     const modelRaw = request.query.selectedModel ?? request.query.model
     const provider = typeof providerRaw === 'string' && providerRaw.trim() ? providerRaw.trim() : null
@@ -126,7 +126,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   }))
 
   app.get('/api/agent/models', ctx.localRead(async (request, signal) => {
-    const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : 'pi'
+    const rawHost = typeof request.query.host === 'string' && request.query.host.trim() ? request.query.host.trim() : ctx.agentRuntimes.resolveDefaultHost()
     const force = request.query.refresh === '1'
     return ctx.agentRuntimes.listModels(rawHost, {
       dataDir: ctx.dataDir,
@@ -163,7 +163,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
         catalog:{version,assistants:assistants.map(member),channels:channels.map(member)}})
       return
     }
-    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, deleteArchivedObjects: canManage, deleteAssistants: canManage,
+    response.json(forEntry(request, { ...view, capabilities: { ...view.capabilities, dshQueue: canQueueInDsh(ctx, request), deleteArchivedObjects: canManage, deleteAssistants: canManage,
       forceDeleteArchivedChannel: canManage && !!workspaceAccess(request) && entry(request) !== 'dsh' } }))
   })
   registerBotAvatarActivity(app, ctx)
@@ -737,28 +737,7 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
       identifier.parse(request.params.item), requestId, access)
     return forEntry(request, job)
   }))
-  app.post('/api/bots/:id/rounds/:job/guide', ctx.localRead(async (request) => {
-    const view = ctx.sessionView(request.get('authorization'))
-    const isMobile = view?.kind === 'mobile'
-    requireBotDetail(request)
-    if (view?.kind === 'dsh' && view.readOnly) throw new WorkbenchError('FORBIDDEN', '只读入口不能引导或中止任务。', 403)
-    if ((request.body?.composerDraftVersion !== undefined || request.body?.expectedQueuedRevision !== undefined) && (isMobile || !canManageBots(request) || extractActor(request).delegatedBy))
-      throw new WorkbenchError('FORBIDDEN', '当前入口不可发送运行中补充。', 403)
-    const result = await ctx.botRounds.guide(request.params.id, request.params.job, request.body, {
-      lookupOnly: request.query.receipt === '1',
-      allowDeferredReply: request.body?.sendAfterReply === true && canManageBots(request),
-      recheckMobile: executionCheck(request),
-      clientScope: isMobile ? 'mobile' : 'desktop',
-      deviceId: isMobile ? view.deviceId : 'desktop',
-      deviceName: isMobile ? view.deviceName : '桌面端',
-      homeOwner: view?.kind === 'owner',
-      workspaceAccess: workspaceAccess(request),
-    })
-    if (isMobile && result.newJobId) {
-      ctx.mobileControl.trackDeviceInFlightJob(view.deviceId, result.newJobId)
-    }
-    return forEntry(request, result)
-  }))
+  registerTurnGuidance(app, ctx, canManageBots)
   app.get('/api/bots/:id/rounds/:job/trace', (request, response) => {
     requireBotDetail(request)
     const view = ctx.sessionView(request.get('authorization'))

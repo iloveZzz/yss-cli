@@ -1,3 +1,4 @@
+import { assertAgentHost, dshOnly, dshOnlyMessage } from './agent-policy.js'
 import { runWithExploration } from './shared/native-exploration.js'
 import { WorkbenchError } from '../../protocol.js'
 import { CapabilityPolicy } from '../../runtime/capability-policy.js'
@@ -45,7 +46,7 @@ export class AgentRuntimeRegistry {
   }
 
   channelCapabilities() {
-    return [...this.ports.values()].map(port => ({
+    return this.listSupportedHosts().map(host => this.requirePort(host)).map(port => ({
       name: port.displayName, host: port.hostId, capabilities: port.channelCollaboration ?? null,
     }))
   }
@@ -56,10 +57,11 @@ export class AgentRuntimeRegistry {
 
   get(host: string): AgentExecutionPort | undefined {
     const normalized = normalizeActiveAgentHost(host)
-    return normalized ? this.ports.get(normalized) : undefined
+    return normalized && (!dshOnly() || normalized === 'dsh') ? this.ports.get(normalized) : undefined
   }
 
   requirePort(host: string): AgentExecutionPort {
+    assertAgentHost(host)
     const port = this.get(host)
     if (!port) {
       throw new WorkbenchError('UNSUPPORTED_PLATFORM', this.unsupportedStatus(host).message ?? `不支持的 Agent 宿主：${host}`, 400)
@@ -79,12 +81,16 @@ export class AgentRuntimeRegistry {
   resolveDefaultHost(preferred?: unknown): AgentHostKind {
     assertRuntimeNotRetired(preferred)
     const host = normalizeActiveAgentHost(preferred)
+    if (dshOnly()) {
+      if (preferred != null && preferred !== '') assertAgentHost(host)
+      return 'dsh'
+    }
     if (host && this.ports.has(host)) return host
     return this.ports.has('pi') ? 'pi' : (this.listSupportedHosts()[0] ?? 'pi')
   }
 
   listSupportedHosts(): AgentHostKind[] {
-    return [...this.ports.keys()]
+    return [...this.ports.keys()].filter(host => !dshOnly() || host === 'dsh')
   }
 
   isIsolatedReady(
@@ -131,7 +137,7 @@ export class AgentRuntimeRegistry {
   ): Promise<{ readonly host: AgentHostKind, readonly probe: AgentProbeResult, readonly model: { readonly provider: string, readonly id: string } | null } | null> {
     const baseOrder = options?.preferredOrder?.length ? [...options.preferredOrder] : this.listSupportedHosts()
     const preferred = normalizeActiveAgentHost(options?.preferredHost)
-    if (options?.preferredHost && !preferred) return null
+    if (options?.preferredHost && (!preferred || !this.get(preferred))) return null
     const purpose = options?.analysisPurpose
     const specific = purpose && preferred && this.get(preferred)?.supportsMemoryAnalysis?.(purpose)
     if (purpose && !preferred) return null
@@ -240,7 +246,7 @@ export class AgentRuntimeRegistry {
 
   private unsupportedStatus(host: string): AgentRuntimeStatus {
     const legacy = isLegacyReadOnlyHost(host)
-    const message = legacy
+    const message = dshOnly() ? dshOnlyMessage : legacy
       ? `历史宿主 ${host} 已停止新派发，既有会话与执行记录保持只读可查；请切换至 Pi 或 DeepSeek Harness 继续办理。`
       : `不支持的 Agent 宿主：${host}`
     return {
@@ -248,7 +254,7 @@ export class AgentRuntimeRegistry {
       available: false,
       lifecycleState: 'closed',
       errorCategory: 'platform_unsupported',
-      legacyReadOnly: legacy,
+      legacyReadOnly: legacy || dshOnly(),
       sandboxReady: false,
       sandboxMessage: message,
       version: null,

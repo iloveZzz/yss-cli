@@ -235,7 +235,7 @@ export async function runIsolatedZeroToolPrompt(params: GenerationOptions & {
     throw new WorkbenchError('NOT_READY', '记忆分析需要明确选择宿主和模型。', 503)
   const resolved = await registry.resolveAvailableHost(params.dataDir, {
     ...(pref ? { preferredHost: pref.host, selectedModel: pref.model } : {}),
-    preferredOrder: pref && params.exactTarget ? [pref.host] : ['pi', 'dsh'],
+    preferredOrder: pref && params.exactTarget ? [pref.host] : registry.listSupportedHosts(),
     requireIsolated: true,
     analysisPurpose: params.analysisPurpose,
     signal: params.signal,
@@ -244,7 +244,7 @@ export async function runIsolatedZeroToolPrompt(params: GenerationOptions & {
     throw new WorkbenchError(
       'NOT_READY',
       params.unavailableMessage ?? (params.analysisPurpose
-        ? '原选模型无法提供隔离分析，可手动维护记忆。' : '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时。'),
+        ? '原选模型无法提供隔离分析，可手动维护记忆。' : '当前入口无可用的隔离只读运行时。'),
       503,
     )
   }
@@ -369,7 +369,7 @@ export async function runDefaultHandoffModel(params: GenerationOptions & {
     prompt,
     signal: params.signal,
     preferredRuntime: params.preferredRuntime,
-    unavailableMessage: '当前本机无可用的 Pi 或 DeepSeek Harness 隔离只读运行时，无法生成结构化交接摘要。',
+    unavailableMessage: '当前入口无可用的隔离只读运行时，无法生成结构化交接摘要。',
   })
   if (params.mandate) {
     const result = handoffSectionsSchema.safeParse(extractHandoffJsonObject(raw))

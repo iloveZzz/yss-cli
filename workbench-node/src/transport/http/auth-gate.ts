@@ -1,3 +1,4 @@
+import { assertAgentHost, dshOnlyMessage, withAgentPolicy } from '../../contexts/agent-runtime/index.js'
 import { operationMiddleware } from './mobile-operations.js'
 import express, { type RequestHandler } from 'express'
 import { isStalledAllowedQueueAction } from '../../contexts/delivery-autonomy/index.js'
@@ -51,10 +52,6 @@ const DSH_READONLY_EXACT_PATHS = new Set([
   '/bots/avatar-activity',
   '/l1-drafts',
   '/coordinator-mandates',
-  '/runtime/pi',
-  '/runtime/pi/extensions/catalog',
-  '/runtime/pi/extensions/preview-turn',
-  '/runtime/pi/jobs',
   '/runtime/cua',
   '/storage/gui-media/stats',
   '/storage/chat-media/stats',
@@ -86,7 +83,6 @@ const DSH_READONLY_PATTERNS = [
   /^\/verifiers\/credentials\/[0-9a-f]{32}$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/(mandates|triage)$/,
   /^\/bots\/deliveries\/[0-9a-f]{32}\/frozen\/[0-9a-f]{32}$/,
-  /^\/runtime\/pi\/jobs\/[0-9a-f]{32}$/,
 ]
 
 /**
@@ -193,7 +189,14 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
       return next(new WorkbenchError('FORBIDDEN', '无法核对工作台链接的请求来源。', 403))
     }
     const view = ctx.sessionView(request.get('authorization'))
-    if (view?.kind === 'owner') return next()
+    if (view?.kind === 'owner') {
+      // Plugin operations use the desktop's authenticated bridge. Recheck the
+      // local switch when accepting native model receipts and proposed edits.
+      if (request.get('x-yss-dsh-client') === 'dsh-runtime-only-v1' &&
+          /^\/(spec-review|dsh-proposal)\/?$/i.test(request.path) && !ctx.views.dshAccessEnabled)
+        return next(new WorkbenchError('FORBIDDEN', '当前 DSH 会话仅供查阅，请重新授权。', 403))
+      return next()
+    }
     if (!view) {
       return next(new WorkbenchError('SESSION_EXPIRED', '会话失效，请从工作台入口重新打开。', 401))
     }
@@ -210,6 +213,9 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
         return next(cause)
       }
     }
+    if (/^\/runtime\/pi(?:\/|$)/i.test(request.path)) {
+      return next(new WorkbenchError('FORBIDDEN', dshOnlyMessage, 403))
+    }
     if (request.path === '/dsh-view/handoff' && request.method === 'POST') return next()
     if (!view.readOnly) {
       if (!ownerOnlyPath && !LOCAL_ADMIN_PATH.test(request.path) && !request.path.startsWith('/desktop/')) return next()
@@ -225,7 +231,7 @@ export function apiAuthGateMiddleware(ctx: ServerContext): RequestHandler {
     // handler also enforces the session kind and rejects any other payload keys.
     if (request.method === 'POST' && request.path === '/settings/appearance/zoom') return next()
     if (request.method === 'POST' && /^\/bots\/[0-9a-f]{32}\/rounds\/[0-9a-f]{32}\/trace\/diagnosis\/requests$/.test(request.path)) return next()
-    return next(new WorkbenchError('FORBIDDEN', '这个 DSH 候选会话仅供查阅。', 403))
+    return next(new WorkbenchError('FORBIDDEN', '当前 DSH 会话仅供查阅，请在 YSS 工作台设置中授权后重新连接。', 403))
   }
 }
 
@@ -265,9 +271,19 @@ export function apiJsonAndActiveMiddleware(ctx: ServerContext): RequestHandler[]
         && ctx.sessionView(req.get('authorization'))?.kind==='mobile'
       return (mobileRound?screenshot:regular)(req,res,next)
     },
-    (_request, _response, next) => {
+    (request, _response, next) => {
       ctx.assertActive()
-      next()
+      // Body readers can resume in a different async resource. Bind after parsing,
+      // using only the verified view. Do not accept a scope from the client.
+      const view = ctx.sessionView(request.get('authorization'))
+      if (!view && !(request.method === 'POST' && ['/local-view/open', '/dsh-view/open'].includes(request.path)))
+        return next(new WorkbenchError('SESSION_EXPIRED', '会话已失效，请重新连接。', 401))
+      if (view?.kind !== 'dsh') return next()
+      return withAgentPolicy({ dshOnly: true }, () => {
+        if (/^\/agent\/(runtime|models)\/?$/i.test(request.path) && request.query.host !== undefined)
+          assertAgentHost(request.query.host)
+        next()
+      })
     },
     stalledWriteGateMiddleware(ctx),
     operationMiddleware(ctx),

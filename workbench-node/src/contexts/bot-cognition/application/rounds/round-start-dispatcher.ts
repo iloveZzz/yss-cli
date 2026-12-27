@@ -1,4 +1,4 @@
-import { contextMode } from './memory-selection.js'
+import { assertAgentHost, captureAgentPolicy, withAgentPolicy } from '../../../agent-runtime/index.js'
 import { roundExtensions } from './round-extensions.js'
 import { targetPaths, offeredTargets } from '../../../../protocol/contracts/bot-turn-outcome.js'
 import { soloBrief } from './playbook.js'
@@ -19,7 +19,7 @@ import { getRoot } from '../../../spec-governance/index.js'
 import { encodeDshRecord, recordedJob } from '../../../../kernel/storage/history.js'
 import { opaqueId, sha256, WorkbenchError } from '../../../../protocol.js'
 import { conversationPermission, limitBotPermission } from '../../../../protocol/contracts/bot-access.js'
-import { captureAccess, currentAccess, savedAccess } from '../task-access.js'
+import { currentAccess, savedAccess } from '../task-access.js'
 import type { UserImageAttachmentDto } from '../../../../protocol/contracts/bot-media.js'
 import type { ModelRow } from '../../../../store.js'
 import { BOT_HOME_SELECTION_KIND } from '../../infrastructure/home-workspace-repository.js'
@@ -57,23 +57,13 @@ export async function startRound(
   if (pendingConversation) throw new WorkbenchError('CONFLICT', '请求标识已用于其他 Bot 会话。', 409)
   const unbound: string[] = []
   ctx.pendingAccepts.set(parsed.requestId, convId)
-  try {
-    return await ctx.admin.runWithConversationLock(convId, parsed.assistantId, async () => {
-      const raced = ctx.store.jobByRequest(parsed.requestId)
-      if (raced) return replay(raced)
-      const draft = prepareRoundDraft(ctx, convId, request, internal)
-      const { conv, convVersion, channel, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages } = draft
-      const mode = contextMode(conv)
-      if (mode === 'temporary' && (conv.temporaryClosed || channel || internal?.matterId || isDelegationRun ||
-          pickedReferences.some(ref => ref.kind === 'history' || ref.kind === 'ignore_memory' || ref.kind === 'assistant')))
-        throw new WorkbenchError('FORBIDDEN', '临时话题只允许在本话题内继续，不可带入其他话题或记忆。', 403)
-      if (internal?.directRetryOf && (channel || rounds.at(-1)?.id !== internal.directRetryOf))
-        throw new WorkbenchError('CONCURRENT_CHANGE', '原话题已有新答复，请先核对。', 409)
-      const continuation = asObject(rawDraft.continuation)
-      const previous = continuation.sourceRoundId && rounds.find(r => r.id === continuation.sourceRoundId)
-      const origin = internal?.taskAccess ?? (conv.delegationIsolated ? savedAccess(conv.sourceAccess) :
-        usesDesktopDraft && rawDraft.intakeId ? savedAccess(rawDraft.taskAccess) : undefined)
-        ?? captureAccess(ctx.directoryRepo, conv)
+  const dispatch = async () => {
+    const raced = ctx.store.jobByRequest(parsed.requestId)
+    if (raced) return replay(raced)
+    const draft = prepareRoundDraft(ctx, convId, request, internal)
+    const { conv, convVersion, channel, inheritance, rounds, jobId, rawDraft, pickedReferences, pickedImages, sharedImages } = draft
+    const { mode, continuation, previous, origin, ancestor } = draft
+    return withAgentPolicy(captureAgentPolicy(origin, ancestor), async () => {
       const submission = (channel || internal?.queuedDraft && pickedImages.length) && usesDesktopDraft ? channelSubmission(ctx, convId, parsed.requestId) : undefined
       const { assistant, assistantSettings, runtime, host, requestedModel: configuredModel } = resolveRoundRecipient(request, draft)
       if (channel && usesDesktopDraft && asObject(asObject(channel.settings).routing).enabled && pickedImages.length && ctx.matters)
@@ -119,7 +109,9 @@ export async function startRound(
       const retryOf = professional?.retryRound
       const priorId = retryOf ?? internal?.directRetryOf ?? internal?.consultation?.root
       const prior = priorId && asObject(rounds.find(row => row.id === priorId)?.bot)
-      const source = (prior ? savedAccess(prior.taskAccess) : undefined) ?? origin
+      const inherited = (prior ? savedAccess(prior.taskAccess) : undefined) ?? origin
+      const source = { ...inherited, ...captureAgentPolicy(inherited, origin) }
+      assertAgentHost(host, source)
       const taskAccess = prior ? { ...source,
         permission: limitBotPermission(conversationPermission(prior.accessMode, 'readOnly'), source.permission),
       } : source
@@ -789,6 +781,9 @@ export async function startRound(
         throw error
       }
     })
+  }
+  try {
+    return await ctx.admin.runWithConversationLock(convId, parsed.assistantId, dispatch)
   } finally {
     ctx.pendingAccepts.delete(parsed.requestId)
     for (const unboundMediaId of unbound) {

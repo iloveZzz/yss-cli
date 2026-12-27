@@ -137,6 +137,7 @@ function routeForArgs(args: string[], input?: string): { path: string, body?: un
     const payload = JSON.parse(input ?? '{}') as {
       action?: string, bridge?: string, specId?: string, jobId?: string, notificationId?: string,
       after?: number, specDigest?: string, checkoutDigest?: string, sessionId?: string, readOnly?: boolean,
+      workspaceId?: string, environmentId?: string,
     }
     if (payload.action === 'take') return { path: '/api/dsh-view/take', body: { bridge: payload.bridge }, timeoutMs: 18000 }
     if (payload.action === 'close') return { path: '/api/dsh-view/close', body: { bridge: payload.bridge }, timeoutMs: 5000 }
@@ -153,6 +154,7 @@ function routeForArgs(args: string[], input?: string): { path: string, body?: un
         body: {
           specId: payload.specId, specDigest: payload.specDigest,
           checkoutDigest: payload.checkoutDigest, sessionId: payload.sessionId,
+          workspaceId: payload.workspaceId, environmentId: payload.environmentId,
         },
         timeoutMs: 10000,
       }
@@ -220,6 +222,7 @@ async function fetchRoute<T>(session: NodeSession, route: ReturnType<typeof rout
   const response = await fetch(session.origin + route.path, {
     method: route.body === undefined ? 'GET' : 'POST',
     headers: {
+      'X-YSS-DSH-Client': 'dsh-runtime-only-v1',
       Authorization: `Bearer ${session.token}`,
       ...(route.body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
@@ -242,29 +245,36 @@ async function verifiedSession(signal?: AbortSignal): Promise<NodeSession> {
 }
 
 async function assertCapabilities(session: NodeSession, names: string[], signal?: AbortSignal) {
-  const info = await fetchRoute<{ capabilities?: string[] }>(session, { path: '/api/node-session', timeoutMs: 5000 }, signal)
+  const info = await fetchRoute<{ capabilities?: string[], dshAccess?: { enabled?: boolean } }>(session, { path: '/api/node-session', timeoutMs: 5000 }, signal)
   const available = Array.isArray(info?.capabilities) ? info.capabilities : []
+  if (!available.includes('dsh-runtime-only-v1'))
+    throw new NodeClientError('CAPABILITY_UNSUPPORTED', '请升级配套的 YSS 工作台并重新连接。当前服务不支持仅使用 DSH 的会话。', 501)
   const missing = names.find(name => !available.includes(name))
   if (missing) {
     throw new NodeClientError('CAPABILITY_UNSUPPORTED', '工作台未声明能力 ' + missing + '，请核对 YSS Desktop 版本及平台。', 501)
   }
+  return info.dshAccess?.enabled === true
+}
+
+export async function workbenchAccess(signal?: AbortSignal) {
+  return assertCapabilities(await verifiedSession(signal), ['dsh-view'], signal)
 }
 
 export async function requireWorkbenchCapability(name: string, signal?: AbortSignal) {
-  await assertCapabilities(await verifiedSession(signal), [name], signal)
+  if (!await assertCapabilities(await verifiedSession(signal), [name], signal))
+    throw new NodeClientError('FORBIDDEN', '当前 DSH 会话仅供查阅，请在 YSS 工作台设置中授权。', 403)
 }
 
 export async function callNodeWorkbench<T>(args: string[], signal?: AbortSignal, input?: string): Promise<T> {
   const route = routeForArgs(args, input)
   try {
     const session = await verifiedSession(signal)
-    if (args[0] === 'dsh-view') {
-      await assertCapabilities(session, ['spec-reader', 'dsh-view'], signal)
-    } else if (['query', 'spec-reader', 'spec-source'].includes(args[0])) {
-      await assertCapabilities(session, ['spec-reader'], signal)
-    } else if (args[0] === 'spec-review' || args[0] === 'dsh-proposal') {
-      await assertCapabilities(session, [args[0] === 'spec-review' ? 'dsh-review' : 'dsh-proposal'], signal)
-    }
+    const nativeAction = args[0] === 'spec-review' || args[0] === 'dsh-proposal'
+    const required = nativeAction ? [args[0] === 'spec-review' ? 'dsh-review' : 'dsh-proposal']
+      : args[0] === 'dsh-view' ? ['spec-reader', 'dsh-view'] : ['spec-reader']
+    const enabled = await assertCapabilities(session, required, signal)
+    if (nativeAction && !enabled)
+      throw new NodeClientError('FORBIDDEN', '当前 DSH 会话仅供查阅，请在 YSS 工作台设置中授权。', 403)
     return await fetchRoute<T>(session, route, signal)
   } catch (error) {
     if (signal?.aborted || error instanceof NodeClientError) throw error

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "YSS 工作台",
-    "description": "打开现有工作台，在 DSH 会话中继续办理已登记的规格。"
+    "description": "在 DSH 中打开 YSS 工作台，用原生会话核对 Spec，使用 DeepSeek Harness 执行助手任务。"
   }
 }

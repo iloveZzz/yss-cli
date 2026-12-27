@@ -463,7 +463,10 @@ const decisionComplete = computed(() =>
   trace.value?.questions.some(question => question.state === 'answered')
   || [approval.value, guiApproval.value].some(item => item?.status === 'approved' || item?.status === 'denied'))
 const interrupted = computed(() => current.value.status === 'interrupted' || current.value.status === 'recoveryRequired')
-const outcome = computed(() => roundOutcome(current.value, evidence.value, completionIssue.value, !!final.value))
+// DSH read-only sessions receive a redacted excerpt, not the full message stream.
+const readOnlyReply = computed(() => dshReadOnlyView.value && terminal.value && !final.value
+  ? props.job.replyExcerpt?.trim() : undefined)
+const outcome = computed(() => roundOutcome(current.value, evidence.value, completionIssue.value, !!final.value || !!readOnlyReply.value))
 const files = computed(() => roundFiles(current.value, evidence.value))
 const answer = computed(() => final.value ? humanMessage(final.value).text : '')
 const documentPreview = computed(() => {
@@ -1136,6 +1139,10 @@ const wakeupPromptOpen = shallowRef(false)
       </section>
       <Button v-if="guiApproval?.kind === 'human_browser_handoff' && guiDecision.uncertain.value" variant="outline"
         :disabled="guiDecision.verifying.value" @click="guiDecision.check">重新核对接管结果</Button>
+      <div v-if="readOnlyReply" class="my-2 min-w-0">
+        <p class="text-xs text-muted-foreground">答复摘要</p>
+        <p class="whitespace-pre-wrap break-words">{{ readOnlyReply }}</p>
+      </div>
       <LoadingSkeleton v-if="!dshReadOnlyView && !page && !error && terminal" class="bot-round-loading" variant="text" :rows="2" label="正在读取本轮话题" />
       <div v-if="hasOlder" class="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="outline" :aria-disabled="loadingOlder" @click="readOlder">

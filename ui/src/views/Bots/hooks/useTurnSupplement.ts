@@ -55,8 +55,10 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
   const busy = computed(() => sending.has(selected.value))
   const notice = computed(() => notices[selected.value])
   const waiting = computed(() => active.value?.status === 'waitingInput' || state.inputPending.value)
+  const dshQueue = computed(() => dshWorkbenchView.value && state.catalog.value?.capabilities?.dshQueue &&
+    !channelOwner.value && active.value?.bot.runtime.host === 'dsh' && !view.value?.conversation.delegationIsolated)
   const running = computed(() => !!active.value && active.value.status !== 'stopping' &&
-    !dshWorkbenchView.value && !dshReadOnlyView.value &&
+    (!dshWorkbenchView.value || dshQueue.value) && !dshReadOnlyView.value &&
     (!channelOwner.value || (channelRoster.canManage && !channelRoster.summaryOnly)))
   const assistant = computed(() => active.value?.bot.assistantName ?? '当前助手')
   const multiple = computed(() => !!channelOwner.value && !control.value && (editor.value?.recipientIds.length ?? 0) > 1)
@@ -77,14 +79,14 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
   const materials = computed(() => !!(editor.value?.reference || editor.value?.images?.length ||
     editor.value?.composerReferences?.length || editor.value?.expectedDelivery?.some(v => v.trim())))
   const unsupported = computed(() => active.value?.turnInput === 'unsupported')
-  const interrupt = computed(() => !multiple.value && !active.value?.bot.consultation && !control.value && mode.value === 'interrupt')
+  const interrupt = computed(() => !dshWorkbenchView.value && !multiple.value && !active.value?.bot.consultation && !control.value && mode.value === 'interrupt')
   const pendingRun = computed(() => !!channelOwner.value && !!pending[selected.value]?.some(i => i.job === active.value?.id))
-  const queueOnly = computed(() => unsupported.value || waiting.value || multiple.value || materials.value || other.value ||
+  const queueOnly = computed(() => !!dshQueue.value || unsupported.value || waiting.value || multiple.value || materials.value || other.value ||
     !!active.value?.bot.consultation || pendingRun.value)
   const queue = computed(() => !control.value && !interrupt.value && (queueOnly.value || mode.value === 'queue'))
   const action = computed<TurnGuide['mode']>(() => interrupt.value ? 'interrupt' : queue.value ? 'queue' : 'steer')
   const label = computed(() => control.value ? '立即停写' : interrupt.value ? '中止并发送' :
-    queue.value ? (unsupported.value ? '排队待确认' : '排队发送') : '追加给 ' + assistant.value)
+    queue.value ? (unsupported.value || dshQueue.value ? '排队待确认' : '排队发送') : '追加给 ' + assistant.value)
   // /guide resolves a textual @ independently of the ordinary channel route.
   // Use this same decision for the review, the interrupt dialog and the request.
   const destination = computed(() => {
@@ -113,6 +115,7 @@ export function useTurnSupplement(state: ReturnType<typeof useBots>, blocked: ()
     const job = active.value
     const draft = editor.value
     if (state.submissionBlocked.value || state.routeChanged.value) return '发送范围已变化，请先核对。'
+    if (dshQueue.value && control.value) return '需要停写时请停止本轮，排队内容不会中断当前任务。'
     if (linked() && !control.value) return '请在原消息继续，或解除关联后独立发送。'
     if (!preferencesReady.value) return '请先核对输入与发送设置。'
     if (!job || !draft || !running.value || blocked() || state.switchingTo.value || state.hasReceipt.value || draft.reviewDraft)

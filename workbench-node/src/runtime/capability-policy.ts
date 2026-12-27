@@ -13,6 +13,7 @@ export const BASE_CAPABILITIES = [
   'receipts',
   'bot-cli-v1',
   'dsh-view',
+  'dsh-runtime-only-v1',
   'protocol-append-only',
   'async-io-health-v1',
   'realtime-topics-v1',

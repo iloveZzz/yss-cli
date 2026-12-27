@@ -82,3 +82,4 @@ export {
 } from './shared/edit-server.js'
 
 export { createResultBatch, diagnosticPage, mergePage, type PageLedger } from './shared/context-page.js'
+export { assertAgentHost, captureAgentPolicy, dshOnlyMessage, withAgentPolicy, type AgentPolicy } from './agent-policy.js'

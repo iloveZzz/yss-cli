@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { dshWorkbenchView } from '@/services/workbench'
 import { MessageSquarePlus, ShieldAlert } from '@lucide/vue'
 import { agentHostLabels, isExecutableAgentHost } from '@/services/workbench-platform'
 import { Button } from '@/components/ui/button'
@@ -30,8 +31,9 @@ const isInvalidatedSession = computed(() => contextSession.value?.invalidatedNee
 <template>
   <div v-if="runtime && !isExecutableAgentHost(runtime.host) && !isInvalidatedSession" role="status"
     class="mx-4 mt-2 flex flex-wrap items-center gap-2 text-xs">
-    <span>{{ agentHostLabels[runtime.host] }} 已下线，历史记录只读。{{ isChannel ? '请在成员设置中更换运行时。' : '选择 Pi 或 DeepSeek Harness 后可在本话题继续。' }}</span>
-    <Button v-if="!isChannel && !readOnly && !conv.archived" size="sm" variant="outline" @click="emit('switchRuntime', $event)">切换运行时</Button>
+    <span v-if="dshWorkbenchView">仅供查阅。请使用 DSH 助手发起新对话，原历史和回执会保留。</span>
+    <span v-else>{{ agentHostLabels[runtime.host] }} 已下线，历史记录只读。{{ isChannel ? '请在成员设置中更换运行时。' : '选择 Pi 或 DeepSeek Harness 后可在本话题继续。' }}</span>
+    <Button v-if="!dshWorkbenchView && !isChannel && !readOnly && !conv.archived" size="sm" variant="outline" @click="emit('switchRuntime', $event)">切换运行时</Button>
   </div>
   <!-- FR-02.3 Category B Invalidation Banner -->
   <Transition name="bot-panel-reveal" appear>

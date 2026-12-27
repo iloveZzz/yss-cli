@@ -57,7 +57,7 @@ export function SessionReview({ link }: { link: Link }) {
       if (!send) {
         const current = await readCheckout(link.spec.id, AbortSignal.timeout(20_000))
         if (current.checkoutDigest !== link.checkoutDigest || current.specDigest !== link.specDigest) {
-          throw new Error('本机检出或采用版本已变化，请返回 Spec 重新核对。')
+          throw new Error('本机检出或规格版本已变化，请返回 Spec 重新核对。')
         }
         setCheckout(current)
       } else if (checkout) {
@@ -65,7 +65,7 @@ export function SessionReview({ link }: { link: Link }) {
         const response = await fetch('api/yss.workbench.review', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            sessionId: link.sessionId, specId: link.spec.id, specDigest: checkout.specDigest, checkoutDigest: checkout.checkoutDigest,
+            workspaceId: link.workspaceId, environmentId: link.environmentId, sessionId: link.sessionId, specId: link.spec.id, specDigest: checkout.specDigest, checkoutDigest: checkout.checkoutDigest,
             instruction, materials: files.map(({ name, text }) => ({ name, text })),
           }),
         })
@@ -91,7 +91,7 @@ export function SessionReview({ link }: { link: Link }) {
     <dialog ref={dialog} className="yss-session-edit" aria-labelledby={titleId}>
       <style>{sessionDialogStyles}</style>
       <h2 id={titleId}>只读核对</h2>
-      <p>{link.spec.title} · 本机模型验证</p>
+      <p>{link.spec.title} · DSH 原生会话</p>
       <label>本轮指令<textarea disabled={busy || submitted} value={instruction} onChange={event => {
         setInstruction(event.target.value)
         setCheckout(undefined)
@@ -111,11 +111,11 @@ export function SessionReview({ link }: { link: Link }) {
       {checkout && <section>
         <p>工程 <code>{checkout.projectRoot}</code></p>
         <p>检出 {checkout.checkout.branch ?? '分离 HEAD'} · <code>{checkout.checkout.head}</code></p>
-        <p>采用版本 <code>{checkout.specDigest}</code></p>
+        <p>{checkout.referenceOnly ? '稿本快照' : '采用版本'} <code>{checkout.specDigest}</code></p>
         <p>向当前模型发送本轮指令及选入文本。模型本轮无法调用工具，且请求不附带 DSH 会话日志。</p>
         <p>DeepSeek 接口可能同时收到 DSH 已启用插件的名称和版本。</p>
       </section>}
-      {!submitted && <button type="button" disabled={busy || !instruction.trim()} onClick={() => void verify(Boolean(checkout))}>
+      {!submitted && <button type="button" className="yss-confirm" disabled={busy || !instruction.trim()} onClick={() => void verify(Boolean(checkout))}>
         {checkout ? '发送只读核对' : '核对发送范围'}
       </button>}
       {notice && <p role="status">{notice}</p>}

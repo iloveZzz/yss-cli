@@ -18,7 +18,6 @@ const generatedLimit=16 * 1024 * 1024
 const recordKind = 'nodeSpecEdit'
 const reviewKind = 'specReadOnlyReview'
 const proposalKind = 'specDshProposal'
-const draftLinkKind = 'dshDraftLink'
 const unacceptedKind = 'specFileEditUnaccepted'
 const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const editShape = {
@@ -136,6 +135,20 @@ function checkoutBasis(workbench: Workbench, specId: string, scopedVersion?: str
 
 export function scopedCheckout(workbench: Workbench, specId: string, version: string) {
   return checkoutBasis(workbench,specId,version).data
+}
+
+// A draft can be referenced by a read-only DSH review. Its namespaced
+// snapshot is never accepted as an adopted version by the proposal/write path.
+export function dshSessionCheckout(workbench: Workbench, specId: string) {
+  const spec = workbench.spec(specId)
+  const source = workbench.source(specId)
+  const ctx = workbench.specLedgerContext(spec, getRoot(workbench.project(String(spec.projectId))))
+  const referenceOnly = !ctx.confirmations.length &&
+    !(ctx.ledger.scopes ?? []).some(event => ctx.renameChain.paths.has(event.specPath))
+  const current = referenceOnly
+    ? scopedCheckout(workbench, specId, sha256(JSON.stringify(['dsh-reference', specId, spec.sourcePath, source.digest])))
+    : specCheckout(workbench, specId)
+  return { ...current, sourceDigest: source.digest, referenceOnly }
 }
 
 export function specCheckout(workbench: Workbench, specId: string) {
@@ -291,53 +304,6 @@ export function specEdit(workbench: Workbench, input: unknown, scopedVersion?: s
   return editHistory(result)
 }
 
-const draftLinkInput = z.object({
-  specId: opaqueId,
-  specDigest: digest,
-  checkoutDigest: digest,
-  sessionId: z.string().min(1).max(250).nullable().optional(),
-}).strict()
-
-export function dshDraftLinks(workbench: Workbench, input: unknown) {
-  const parsed = draftLinkInput.parse(input)
-  const current = specCheckout(workbench, parsed.specId)
-  if (current.specDigest !== parsed.specDigest || current.checkoutDigest !== parsed.checkoutDigest) {
-    throw conflict('Spec 采用版本或检出已变化，请重新核对原生草稿。')
-  }
-  const store = workbench.store
-  if (parsed.sessionId) {
-    if (!validDshSessionId(parsed.sessionId, parsed.specId)) {
-      throw new WorkbenchError('INVALID_INPUT', 'DSH 原生草稿会话与 Spec 不匹配。')
-    }
-    const existing = store.extensionById(draftLinkKind, parsed.sessionId)
-    if (existing) {
-      if (existing.specId !== parsed.specId || existing.specDigest !== parsed.specDigest
-        || existing.checkoutDigest !== parsed.checkoutDigest || existing.sessionId !== parsed.sessionId) {
-        throw conflict('该原生草稿已关联其他检出。')
-      }
-    } else {
-      store.saveExtension(draftLinkKind, parsed.sessionId, {
-        specId: parsed.specId,
-        specDigest: parsed.specDigest,
-        checkoutDigest: parsed.checkoutDigest,
-        sessionId: parsed.sessionId,
-      })
-    }
-    return { sessionIds: [parsed.sessionId] }
-  }
-  const sessions: string[] = []
-  for (const saved of store.extensionRows(draftLinkKind)) {
-    if (saved.specId === parsed.specId
-      && saved.specDigest === parsed.specDigest
-      && saved.checkoutDigest === parsed.checkoutDigest
-      && typeof saved.sessionId === 'string'
-      && validDshSessionId(saved.sessionId, parsed.specId)) {
-      sessions.push(saved.sessionId)
-    }
-  }
-  return { sessionIds: sessions }
-}
-
 const reviewShape = {
   specId: opaqueId,
   requestId: identifier,
@@ -364,6 +330,7 @@ function reviewHistory(receipt: ModelRow) {
     id: receipt.id,
     runId: receipt.id,
     specDigest: checkout.specDigest,
+    referenceOnly: checkout.referenceOnly === true,
     host: receipt.dshSessionId ? 'dsh-desktop' : 'yss-cli',
     status: 'completed',
     updatedAt: receipt.createdAt,
@@ -400,9 +367,9 @@ export function specReview(workbench: Workbench, input: unknown) {
     || store.extensionById(proposalKind, parsed.requestId)) {
     throw conflict('请求 ID 已绑定编辑轮次。')
   }
-  const checkout = specCheckout(workbench, parsed.specId)
+  const checkout = dshSessionId ? dshSessionCheckout(workbench, parsed.specId) : specCheckout(workbench, parsed.specId)
   if (checkout.specDigest !== parsed.specDigest || checkout.checkoutDigest !== parsed.checkoutDigest) {
-    throw new WorkbenchError('CONCURRENT_CHANGE', '采用版本或检出已变化，请重新核对。', 409)
+    throw new WorkbenchError('CONCURRENT_CHANGE', '规格版本或检出已变化，请重新核对。', 409)
   }
   const receipt: ModelRow = {
     id: parsed.requestId,

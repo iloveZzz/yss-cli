@@ -1,3 +1,4 @@
+import { captureAgentPolicy, withAgentPolicy, type AgentPolicy } from '../../agent-runtime/index.js'
 import { retiredDelivery } from '../../../protocol/retired-delivery.js'
 import { z } from 'zod'
 import { assertWatcherTransition } from '../domain/watcher-state-machine.js'
@@ -24,7 +25,7 @@ export interface WatcherCheckLogEntry {
   summary: string
 }
 
-export interface StoredBotWatcher {
+export interface StoredBotWatcher extends AgentPolicy {
   id: string
   revision: number
   kind: WatcherKind
@@ -304,6 +305,7 @@ export class BotWatcherService {
 
     const now = new Date(nowMs).toISOString()
     const watcher: StoredBotWatcher = {
+      ...captureAgentPolicy(),
       id: newId(),
       revision: 1,
       kind: input.kind,
@@ -412,7 +414,7 @@ export class BotWatcherService {
           if (overrideOutcome?.summary) {
             summary = overrideOutcome.summary
           } else if (this.callbacks.runReadOnlyHeartbeatTurn) {
-            summary = await this.callbacks.runReadOnlyHeartbeatTurn(current)
+            summary = await withAgentPolicy(current, () => this.callbacks.runReadOnlyHeartbeatTurn!(current))
           } else {
             throw new WorkbenchError('NOT_READY', '未装配只读跟进执行回调，已禁止输出静态占位文案。', 503)
           }
@@ -562,6 +564,7 @@ export class BotWatcherService {
     }
     const updated: StoredBotWatcher = {
       ...w,
+      ...captureAgentPolicy(w),
       revision: w.revision + 1,
       status: 'active',
       pauseReason: null,

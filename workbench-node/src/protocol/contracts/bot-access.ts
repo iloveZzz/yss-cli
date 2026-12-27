@@ -29,6 +29,8 @@ export function conversationPermission(value: unknown, parent: BotPermission): B
 
 /** A request carries the originating conversation, never a reusable write approval. */
 export interface TaskAccess {
+  /** Persisted by the service for descendants and delayed delivery. */
+  dshOnly?: true
   conversationId: string
   permission: BotPermission
   revision: number

@@ -39,13 +39,13 @@ const canManagePi = computed(() => !dshWorkbenchView.value && !isStalled.value)
 const canRefresh = computed(() => !dshReadOnlyView.value && !isStalled.value)
 const testRequest = shallowRef<AbortController>()
 const testResult = shallowRef<{ ok: boolean; message: string }>()
-const needsExplicitModel = computed(() => !runtime.value.model && !props.allowPiDefault && runtime.value.host === 'pi')
+const needsExplicitModel = computed(() => !dshWorkbenchView.value && !runtime.value.model && !props.allowPiDefault && runtime.value.host === 'pi')
 const canTest = computed(() =>
   props.allowTest && !props.disabled && canRefresh.value
   && isExecutableAgentHost(runtime.value.host) && !needsExplicitModel.value && !loading.value,
 )
 const failureKind = computed(() =>
-  runtime.value.host === 'pi' && failure.value
+  !dshWorkbenchView.value && runtime.value.host === 'pi' && failure.value
     ? classifyPiNotReady({ available: false, message: failure.value })
     : 'other'
 )
@@ -57,7 +57,7 @@ watch([() => runtime.value.host, retry], ([host, attempt], _, cleanup) => {
   loading.value = false
   failure.value = ''
   if (!isExecutableAgentHost(host)) {
-    failure.value = agentHostLabels[host] + ' 已下线，请手动选择 Pi 或 DeepSeek Harness。'
+    failure.value = dshWorkbenchView.value ? '请为新会话选择 DeepSeek Harness。' : agentHostLabels[host] + ' 已下线，请手动选择 Pi 或 DeepSeek Harness。'
     return
   }
   loading.value = true

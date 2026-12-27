@@ -45,6 +45,16 @@ export function registerPublicChallengeRoute(app: Express, ctx: SystemRoutesCont
 export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void {
   registerAppearanceRoutes(app, ctx)
 
+  app.post('/api/settings/dsh-access', (request, response) => {
+    const caller = ctx.sessionView(request.get('authorization'))
+    if (caller?.kind !== 'owner' && caller?.kind !== 'local')
+      throw new WorkbenchError('FORBIDDEN', '请从 YSS 本机桌面或本地浏览器授权。', 403)
+    const { enabled } = wireObject({ enabled: z.boolean() }).parse(request.body)
+    if (enabled) ctx.capabilities.assertSupported('dsh-proposal')
+    ctx.views.setDshAccess(enabled)
+    response.json({ enabled: ctx.views.dshAccessEnabled })
+  })
+
   app.post('/api/dsh-view/grant', (request, response) => {
     const body = dshGrantSchema.parse(request.body)
     if (body.jobId !== undefined) {
@@ -58,14 +68,11 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
     if (body.specId !== undefined) ctx.workbench.spec(body.specId)
     const session = ctx.getSession()!
     const defaultReadOnly = ctx.capabilities.defaultDshReadOnly()
-    response.json(ctx.views.issueDsh(session.origin, body.specId ?? null, body.jobId ?? null, body.readOnly ?? defaultReadOnly))
+    response.json(ctx.views.issueDsh(session.origin, body.specId ?? null, body.jobId ?? null, defaultReadOnly || body.readOnly === true))
   })
 
   app.post('/api/dsh-view/draft-links', (request, response) => {
-    try {
-      response.json(ctx.specGovernance.dshDraftLinks(request.body))
-    } finally {
-    }
+    response.json(ctx.specGovernance.dshDraftLinks(request.body))
   })
 
   app.post('/api/dsh-view/notices', (request, response) => {
@@ -78,7 +85,14 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
 
   app.post('/api/local-view/grant', (request, response) => response.json(ctx.views.issueLocal(request.body ?? {})))
   app.post('/api/local-view/open', (request, response) => response.json(ctx.views.open(request.body, 'local')))
-  app.post('/api/dsh-view/open', (request, response) => response.json(ctx.views.open(request.body, 'dsh')))
+  app.post('/api/dsh-view/open', (request, response) => {
+    const view = ctx.views.open(request.body, 'dsh')
+    // Resolve the conversation from the verified job, never from the notification payload.
+    const job = view.jobId && ctx.jobLedger.findJob(view.jobId)
+    const bot = job ? job.bot as Record<string, unknown> | undefined : undefined
+    const conversationId = opaqueId.safeParse(bot?.conversationId)
+    response.json(conversationId.success ? { ...view, conversationId: conversationId.data } : view)
+  })
 
   app.post('/api/dsh-view/take', (request, response, next) => {
     const { bridge } = bridgeTakeSchema.parse(request.body)
@@ -97,8 +111,11 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
   })
 
   app.post('/api/dsh-view/handoff', (request, response) => response.json(
-    ctx.views.handoff(request.get('authorization') ?? '', request.body, (id, sessionId) => {
+    ctx.views.handoff(request.get('authorization') ?? '', request.body, (id, sessionId, sourceDigest) => {
       ctx.workbench.spec(id)
+      if (sourceDigest && ctx.workbench.source(id).digest !== sourceDigest) {
+        throw new WorkbenchError('CONCURRENT_CHANGE', '规格正文已变化，请刷新后重新核对。', 409)
+      }
       if (sessionId && !validDshSessionId(sessionId, id)) {
         throw new WorkbenchError('INVALID_INPUT', 'DSH 原会话与 Spec 不匹配。')
       }
@@ -123,6 +140,9 @@ export function registerViewRoutes(app: Express, ctx: SystemRoutesContext): void
     const { token: _credential, ...info } = session
     response.json({
       ...info,
+      ...(view?.kind === 'owner' || view?.kind === 'local' ? {
+        dshAccess: { enabled: ctx.views.dshAccessEnabled, supported: ctx.capabilities.canDeliver() },
+      } : {}),
       isDefaultDataDir: isDefaultWorkbenchDataDir(session.dataDir),
       capabilities,
       runtimeHealth,

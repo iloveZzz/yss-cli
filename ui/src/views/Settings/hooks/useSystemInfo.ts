@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { getSystem, type SystemInfo } from '@/services/workbench-platform'
-import { errorMessage } from '@/services/workbench'
+import { dshReadOnlyView, errorMessage } from '@/services/workbench'
 export function useSystemInfo() {
   const info = shallowRef<SystemInfo>()
   const readAt = shallowRef<string>()
@@ -8,7 +8,7 @@ export function useSystemInfo() {
   const error = shallowRef('')
   let controller: AbortController | undefined
   async function load(force: boolean) {
-    if (loading.value) return
+    if (loading.value || dshReadOnlyView.value) return
     const current = new AbortController()
     controller = current
     loading.value = true

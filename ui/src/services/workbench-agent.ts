@@ -1,4 +1,4 @@
-import { apiRequest, type SpecView, type SourceDocument } from './workbench'
+import { apiRequest, dshWorkbenchView, type SpecView, type SourceDocument } from './workbench'
 import type { AgentHost, DshRuntimeStatus, JsonObject, PiCommandExecution, PiModel, PiRuntimeStatus } from './workbench-platform'
 
 export type AgentWorkspaceMode = 'direct' | 'isolated'
@@ -160,9 +160,9 @@ export interface AgentModelOption extends PiModel {
   custom?: boolean
 }
 
-export const getPiModels = (signal?: AbortSignal, host: AgentHost = 'pi', refresh = false) => {
+export const getPiModels = (signal?: AbortSignal, host: AgentHost = dshWorkbenchView.value ? 'dsh' : 'pi', refresh = false) => {
   const query = new URLSearchParams()
-  if (host !== 'pi') query.set('host', host)
+  query.set('host', host)
   if (refresh) query.set('refresh', '1')
   const suffix = query.toString()
   return apiRequest<{ models: AgentModelOption[]; message?: string; configDir?: string; version?: string }>(`/api/agent/models${suffix ? `?${suffix}` : ''}`, { signal })
@@ -172,7 +172,7 @@ type RuntimeModel = { selectedModel?: PiModel }
 
 function runtimeQuery({ selectedModel }: RuntimeModel, host: AgentHost, refresh = false) {
   const query = new URLSearchParams()
-  if (host !== 'pi') query.set('host', host)
+  query.set('host', host)
   if (refresh) query.set('refresh', '1')
   if (selectedModel) {
     query.set('selectedProvider', selectedModel.provider)

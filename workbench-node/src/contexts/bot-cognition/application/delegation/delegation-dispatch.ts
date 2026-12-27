@@ -1,3 +1,4 @@
+import { assertAgentHost, captureAgentPolicy } from '../../../agent-runtime/index.js'
 import { BoardRuns } from './board-runs.js'
 import { conversationPermission } from '../../../../protocol/contracts/bot-access.js'
 import {
@@ -285,6 +286,7 @@ export class DelegationDispatcher {
 
     const runtime = asObj(asObj(targetBot.settings).runtime)
     const host = normalizeActiveAgentHost(runtime.host)
+    assertAgentHost(host, savedAccess(asObj(this.state.jobLedger.findJob(caller.jobId)?.bot).taskAccess))
     if (host && (caller.matterId || caller.channelId ? !getDefaultAgentRuntimeRegistry().get(host)?.channelCollaboration?.receiveDelegation
         : getDefaultAgentRuntimeRegistry().get(host)?.ordinaryOnly)) {
       throw new WorkbenchError('FORBIDDEN', '目标助手的运行宿主仅支持普通会话，不能跨 Bot 委派。', 403)
@@ -448,8 +450,11 @@ export class DelegationDispatcher {
     const target = asObj(targetBot.settings)
     const explicitCap = 'permissionCap' in input ? input.permissionCap : previous?.permissionCap
     const parent = asObj(this.state.jobLedger.findJob(caller.jobId)?.bot)
-    const sourceAccess = (kind === 'retry' && isolated ? savedAccess(isolated.sourceAccess) : undefined)
-      ?? savedAccess(parent.taskAccess)
+    const originAccess = savedAccess(parent.taskAccess)
+    const priorAccess = savedAccess(isolated?.sourceAccess)
+    const inherited = (kind === 'retry' ? priorAccess : undefined) ?? originAccess
+    const sourceAccess = inherited && { ...inherited, ...captureAgentPolicy(priorAccess, originAccess) }
+    assertAgentHost(asObj(target.runtime).host, sourceAccess)
     const origin = sourceAccess ? resolveDelegationPermission(currentAccess(this.state.directoryRepo, sourceAccess),
       conversationPermission(parent.accessMode, 'readOnly')) : 'readOnly'
     const permission = !checkout

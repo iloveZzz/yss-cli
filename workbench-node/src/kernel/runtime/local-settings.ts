@@ -22,9 +22,10 @@ async function tool(name: 'git' | 'gh' | 'glab', signal: AbortSignal) {
 }
 
 export async function localSystem(store: WorkbenchStore, version: string, signal: AbortSignal, force = false) {
-  const [tools, piProbe] = await Promise.all([
+  const registry = getDefaultAgentRuntimeRegistry()
+  const [tools, probe] = await Promise.all([
     Promise.all([tool('git', signal), tool('gh', signal), tool('glab', signal)]),
-    getDefaultAgentRuntimeRegistry().probe('pi', { dataDir: store.directory, force }),
+    registry.probe(registry.resolveDefaultHost(), { dataDir: store.directory, force }),
   ])
   const { databaseBytes, storage } = store.storageUsage()
   return {
@@ -32,6 +33,6 @@ export async function localSystem(store: WorkbenchStore, version: string, signal
       bundleDigest: null, source: buildIdentity() },
     channelCapabilities: getDefaultAgentRuntimeRegistry().channelCapabilities(),
     dataDir: store.directory, executable: process.execPath, databaseBytes, storage, tools,
-    pi: piProbe.status,
+    [probe.status.host]: probe.status,
   }
 }

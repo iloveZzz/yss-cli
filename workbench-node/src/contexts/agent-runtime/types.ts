@@ -1,3 +1,4 @@
+import { assertAgentHost } from './agent-policy.js'
 import { WorkbenchError } from '../../protocol.js'
 import type { EditServerHandle } from './shared/edit-server.js'
 
@@ -407,6 +408,7 @@ export function isLegacyReadOnlyHost(host: string): boolean {
 
 /** A saved retired host is an explicit choice, never an absent preference. */
 export function assertRuntimeNotRetired(host: unknown): void {
+  if (host != null && host !== '') assertAgentHost(host)
   if (typeof host === 'string' && isLegacyReadOnlyHost(host))
     throw new WorkbenchError('NOT_READY', '原运行时已下线，历史记录只读。请手动选择 Pi 或 DeepSeek Harness。', 409)
 }

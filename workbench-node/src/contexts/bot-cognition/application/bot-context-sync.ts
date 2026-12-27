@@ -1,3 +1,4 @@
+import { getDefaultAgentRuntimeRegistry } from '../../agent-runtime/index.js'
 import { fenceReferenceBlock } from '../domain/bot-memory-security.js'
 import { sha256 } from '../../../protocol.js'
 import { DOMAIN_EVENT_TYPES } from '../../../kernel/ports/cross-context-ports.js'
@@ -326,7 +327,7 @@ export class BotContextSyncService {
           updatedAt: now,
         }
       : {
-          host: 'pi',
+          host: getDefaultAgentRuntimeRegistry().resolveDefaultHost(),
           assistantId: String(conv.ownerId ?? ''),
           roundCount: 0,
           staticBaselineDigest: '',

@@ -1,9 +1,10 @@
 import { computed, shallowReadonly, shallowRef } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import { errorFeedback, expired, type ErrorFeedback } from '@/services/workbench'
+import { dshReadOnlyView, errorFeedback, expired, type ErrorFeedback } from '@/services/workbench'
 import { getHomes, removeHome, type HomeImport } from '@/services/workbench-engineering'
 
-const selectedHomeId = useLocalStorage('yss:workbench:home', '', { writeDefaults: false })
+const savedHomeId = useLocalStorage('yss:workbench:home', '', { writeDefaults: false })
+const selectedHomeId = computed(() => dshReadOnlyView.value ? '' : savedHomeId.value)
 const homes = shallowRef<HomeImport[]>()
 const loading = shallowRef(false)
 const error = shallowRef<ErrorFeedback>()
@@ -36,7 +37,7 @@ const homeIssue = computed(() => {
 })
 
 async function refreshHomes() {
-  if (expired.value) return
+  if (expired.value || dshReadOnlyView.value) return
   controller?.abort()
   const request = new AbortController()
   controller = request
@@ -60,14 +61,14 @@ async function removeRegistration(id: string, revision: string) {
   await removeHome(id, revision)
   // Discard older list requests and clear this scope even if the follow-up read fails.
   controller?.abort()
-  if (selectedHomeId.value === id) selectedHomeId.value = ''
+  if (savedHomeId.value === id) savedHomeId.value = ''
   homes.value = homes.value?.filter(home => home.id !== id)
   await refreshHomes()
 }
 
 export function useWorkbenchHomes() {
   function selectHome(id: string) {
-    if (!id || homes.value?.some(home => home.id === id)) selectedHomeId.value = id
+    if (!dshReadOnlyView.value && (!id || homes.value?.some(home => home.id === id))) savedHomeId.value = id
   }
 
   return {
