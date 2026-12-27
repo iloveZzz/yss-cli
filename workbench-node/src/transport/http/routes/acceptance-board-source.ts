@@ -93,17 +93,29 @@ export function save(ctx: Context, board: LocalBoard) {
   ctx.teamForgeRepo.save('acceptanceBoard', board.id, board)
 }
 export function channels(ctx: Context, board: LocalBoard, allowed: Set<string>) {
+  return channelEntries(ctx, board, allowed).map(entry => entry.channel)
+}
+
+// Keep capability details local to this synchronous selection. Only the
+// public channel projection may leave the server.
+export function channelEntries(ctx: Context, board: LocalBoard, allowed: Set<string>,
+  focus?: { channel?: string; reviewer?: string; verificationOnly?: boolean }) {
   const { catalog, conversations } = ctx.bots.catalog()
-  return catalog.channels.flatMap((c): BoardChannel[] => {
+  return catalog.channels.flatMap(c => {
+    if (focus?.channel && focus.channel !== c.id) return []
     const settings = fields(c.settings)
     const conv = conversations.find((t) => t.id === c.currentId && t.ownerId === c.id && !t.archived)
     if (!conv || c.archived) return []
     const rule = board.rules.find((r) => r.channel === c.id)
     const current = ctx.botMatters.context(String(conv.id), true)
+    const capabilities = new Map<string, ReturnType<NonNullable<typeof current.capability>>>()
     const members = current.memberIds.flatMap((bot) => {
-      const cap = current.capability?.(bot)
+      if (focus?.verificationOnly && focus.reviewer && focus.reviewer !== bot) return []
       const a = catalog.assistants.find((a) => a.id === bot && !a.archived)
-      if (!a || (cap?.projectId && !allowed.has(cap.projectId))) return []
+      if (!a) return []
+      const cap = current.capability?.(bot)
+      if (cap?.projectId && !allowed.has(cap.projectId)) return []
+      capabilities.set(bot, cap)
       const blocked =
         cap?.blocked ||
         (!cap?.hostCanAssign || !cap.tools.receive
@@ -127,19 +139,18 @@ export function channels(ctx: Context, board: LocalBoard, allowed: Set<string>) 
         },
       ]
     })
-    return [
-      {
-        id: String(c.id),
-        name: text(settings.name),
-        coordinator: current.hostId,
-        conversation: String(conv.id),
-        members,
-        projects: rule?.projects.filter((p) => allowed.has(p)) ?? [],
-        team: rule?.team ?? '',
-        sync: rule?.sync ?? false,
-        defaultBot: rule?.defaultBot ?? '',
-      },
-    ]
+    const channel: BoardChannel = {
+      id: String(c.id),
+      name: text(settings.name),
+      coordinator: current.hostId,
+      conversation: String(conv.id),
+      members,
+      projects: rule?.projects.filter((p) => allowed.has(p)) ?? [],
+      team: rule?.team ?? '',
+      sync: rule?.sync ?? false,
+      defaultBot: rule?.defaultBot ?? '',
+    }
+    return [{ channel, projectId: current.projectId, capabilities }]
   })
 }
 export function original(ctx: Context, conversation: string, job: string, channel: string, mode: 'live' | 'history' = 'live') {

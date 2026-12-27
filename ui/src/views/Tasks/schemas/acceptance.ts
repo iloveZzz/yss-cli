@@ -1,6 +1,6 @@
-import { attemptFinished } from '@/services/acceptance-board'
-import { editionControl, pausableRun as pausable } from '@/features/acceptance-board'
-import type { Inspection, ProgressRun, ProgressView } from '@yss/protocol/board-progress'
+import { attemptFinished, type Work } from '@/services/acceptance-board'
+import { canContinue, controlLabel, editionControl, pausableRun as pausable } from '@/features/acceptance-board'
+import type { Inspection, ProgressRun, ProgressTrial, ProgressView } from '@yss/protocol/board-progress'
 import { exiting, isActive, needsDecision, phaseNames, selectedScope, type outcomeRows, type ProgressIntent } from './delivery'
 
 import { clauseCells } from '@/domains/markdown'
@@ -10,9 +10,12 @@ export { pausable }
 export type Row = ReturnType<typeof outcomeRows>[number]
 export type Action = { label:string; icon:'pause'|'play'|'inspect'|'verify'; intent:ProgressIntent }
 
+export const recheckHeld = (run:ProgressRun) => !!run.precheckHold && canContinue(run)
+
 export function progressLabel(run: ProgressRun) {
   if (exiting(run)) return '确认退出中'
   if (run.blocker==='receipt' && run.phase==='paused') return '待核实'
+  if (run.precheckHold && (!run.needsDecision || run.renewal?.token)) return '待复验'
   if (needsDecision(run)) return '待决定'
   if (run.phase === 'blocked') {
     switch (run.blocker) {
@@ -36,12 +39,7 @@ export function controlAction(runs:ProgressRun[], whole = true): Action | undefi
   const control = editionControl(runs)
   if (!control) return
   const selected = control.runs
-  const verify = selected.every(r => r.config?.verificationOnly)
-  const pause = control.action==='pause'
-  const label = pause ? (whole && selected.length===runs.filter(pausable).length ? '暂停本版' : '暂停 '+selected.length+' 条') :
-    selected.some(r=>r.currentTarget) ? '按当前 Home 验收' :
-    verify ? (whole ? '继续本版验收' : '继续验收 '+selected.length+' 条') : '继续原委托 '+selected.length+' 条'
-  return {icon:pause ? 'pause' : 'play', label, intent:{action:control.action,runs:selected.map(r=>r.id)}}
+  return {icon:control.action==='pause' ? 'pause' : 'play', label:controlLabel(control,whole), intent:{action:control.action,runs:selected.map(r=>r.id)}}
 }
 
 export function editionActions(rows:Row[], view:ProgressView, whole = true) {
@@ -58,8 +56,18 @@ export function editionActions(rows:Row[], view:ProgressView, whole = true) {
     }
     const attention = runs.find(needsDecision) ?? runs.find(r => r.phase === 'failed') ??
       runs.find(r => r.phase === 'blocked') ?? runs.find(r => r.phase === 'paused')
+    if (attention && recheckHeld(attention)) return {
+      icon:'play',label:attention.currentTarget ? '按当前 Home 验收' : '修复后复验 '+attention.clause,
+      intent:{action:'resume',runs:[attention.id]},
+    }
+    if (attention?.renewal?.token) {
+      const related = attention.precheckHold ? [attention] :
+        runs.filter(r => r.renewal?.token && !r.precheckHold && r.renewal.group === attention.renewal?.group).slice(0,1000)
+      return { icon:'inspect', label:attention.precheckHold ? '修复后复验 '+attention.clause : related.length===1 ? '核对 '+attention.clause+' 委托' : '核对 '+related.length+' 条委托',
+        intent:{action:'renew',runs:related.map(r => r.id)} }
+    }
     if (attention) return {
-      icon:'inspect', label:attention.phase==='failed' ? '查看失败依据' : attention.blocker==='evidence' ? '查看证据缺口' : '查看原因',
+      icon:'inspect', label:attention.phase==='failed' ? '查看失败依据' : attention.blocker==='evidence' ? '查看证据缺口' : '查看 '+attention.clause+' 原因',
       intent:{action:'history',runs:[attention.id]},
     }
   }
@@ -76,6 +84,60 @@ export function statusCounts(runs:ProgressRun[]) {
     counts.set(label,(counts.get(label) ?? 0)+1)
   }
   return [...counts].map(([label,count])=>({label,count}))
+}
+
+export function verificationContext(c: Clause) {
+  const cells = c.cells ?? clauseCells(c.summary.split('\n')[0])
+  const field = (match:RegExp) => {
+    const index = c.headers?.findIndex(label => match.test(label)) ?? -1
+    return cells?.[index]?.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|\x60/g, '').trim()
+  }
+  return { steps: field(/操作|场景步骤|前置条件|验证步骤/), boundary: field(/覆盖边界|验证边界|验收依据|验证方式|实测要求/) }
+}
+
+export function trialSummary(trial:ProgressTrial) {
+  const partial = trial.partial
+  const service = trial.service
+  return [
+    trial.total+' 个用例',
+    service!==undefined && '服务实测 '+service,
+    service!==undefined && '工程实测 '+Math.max(0,trial.total-service-partial),
+    '局部证据 '+partial,
+    trial.failed ? '失败 '+trial.failed : '',
+    trial.skipped ? '跳过 '+trial.skipped : '',
+  ].filter(Boolean).join(' · ')
+}
+
+export function observationSummary(run:ProgressRun) {
+  const trial = run.evidence.findLast(e=>e.trial && e.receipt)?.trial
+  if (trial) return (trial.reused ? '复用上次实测' : '最近实测')+' · '+trialSummary(trial)
+  const jobs = run.jobs.filter(j=>j.job && j.status==='completed').length
+  if (jobs && !run.evidence.some(e=>e.receipt)) return '已完成 '+jobs+' 个作业，尚无可核验的实测回执。'
+}
+
+export function canRecord(run:ProgressRun, work?:Work) {
+  return !!work && !work.shared && !work.personal && !work.hidden && !work.unsynced && !work.blocked && !work.dispatchRequest &&
+    !work.originLink && !work.remoteOrigin && !work.deliveryHistory &&
+    work.stage!=='已结束' && !work.attempts.some(a=>!attemptFinished(a.status)) && !work.delivery?.some(d=>d.status==='running') &&
+    !exiting(run) && ['blocked','failed','paused'].includes(run.phase) && run.blocker!=='receipt' &&
+    work.delivery?.some(d=>d.run===run.id && d.version===work.scope?.version && d.clause===run.clause &&
+      ['blocked','failed','paused'].includes(d.status))
+}
+
+export function precheckNote(run:ProgressRun, work?:Work, heldOnly=false) {
+  if (!work?.scope || work.id!==run.task || work.shared || work.deliveryHistory) return
+  const version = work.scope.version
+  const match = work.log.findLast(l => l.finding?.run===run.id && l.finding.version===version && l.finding.clause===run.clause &&
+    (!heldOnly || (l.finding.category==='counterexample' && l.at>=run.updated)))
+  if (match?.finding) return { label:match.finding.category==='counterexample' ? '预验收反例' : '补充实测',
+    text:match.finding.observation, at:match.at, recorded:true, category:match.finding.category }
+  if (heldOnly) return
+  // Preserve a previous manual task update as context only. Never infer a verdict from prose.
+  if (work.scope.clauses.length!==1 || work.scope.clauses[0]!==run.clause) return
+  const manual = work.log.findLast(l=>!l.delivery)
+  if (!manual || manual.by!==work.owner || !manual.label.startsWith('等待中 · ')) return
+  if (work.log.some(l=>l.delivery?.run===run.id && l.delivery.version===version && l.at<=manual.at))
+    return { label:'任务说明', text:manual.label.slice('等待中 · '.length), at:manual.at, recorded:false }
 }
 
 export function describe(c: Clause) {
@@ -131,6 +193,8 @@ export function editionState(runs:ProgressRun[], total:number) {
   if (runs.length && runs.every(r=>r.phase==='stopped')) return '已撤销'
   if (runs.some(r=>r.phase==='failed')) return '已发现未通过项'
   if (runs.some(r=>r.blocker==='changed')) return '受测内容有变更'
+  if (runs.some(needsDecision)) return '有委托待核对'
+  if (runs.some(r=>r.precheckHold)) return '有反例待复验'
   if (runs.some(r=>r.blocker==='evidence')) return '等待补充证据'
   return runs.length ? '当前进度' : '尚未开始'
 }
@@ -140,9 +204,12 @@ export function nextStep(run?: ProgressRun) {
   if (exiting(run)) return '确认原作业退出后才能继续。'
   if (run.phase==='stopped') return '保留原作业和已有证据。'
   if (run.blocker==='receipt') return '核实原回执，避免重复派发。'
+  if (run.precheckHold && (run.renewal?.token || recheckHeld(run))) return '本条不随整组接续。修复后可单独复验。'
+  if (run.precheckHold && run.blocker==='evidence') return '已保留反例，等待受测内容更新或补充证据。'
   if (run.phase==='paused') return '先核对原作业与回执，再补查未覆盖的条件。'
   if (run.blocker==='changed') return '核对受测输入，保留有效观察，复验受影响的部分。'
   if (run.blocker==='interrupted') return '续办前先确认原作业已结束，保留已有证据。'
+  if (run.renewal?.token) return '沿用原分工继续验收，或只核对本条。'
   if (run.blocker==='access') return '核对频道与工程授权。'
   if (run.blocker==='evidence') return run.gap==='service' ? '等待真实服务证据，模拟结果不计为通过。' : '保留局部结果，等待新的有效证据。'
   if (run.phase==='failed') return '保留反例，修复后复验相同场景。'

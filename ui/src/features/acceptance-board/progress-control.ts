@@ -15,10 +15,14 @@ export function currentRuns(runs: ProgressRun[]) {
   return index
 }
 
-export function continuation(runs: ProgressRun[]) {
-  return runs.filter(r => r.config?.automatic && !r.needsDecision && !exitingRun(r) &&
+export function canContinue(r: ProgressRun) {
+  return !!r.config?.automatic && !r.needsDecision && !exitingRun(r) &&
     r.blocker!=='receipt' && r.blocker!=='access' &&
-    (r.phase==='paused' || (r.phase==='blocked' && (r.blocker==='changed' || r.blocker==='interrupted'))))
+    (r.phase==='paused' || (r.phase==='blocked' && (r.blocker==='changed' || r.blocker==='interrupted')))
+}
+
+export function continuation(runs: ProgressRun[]) {
+  return runs.filter(r => !r.precheckHold && canContinue(r))
 }
 
 export function editionControl(records:ProgressRun[]) {
@@ -31,6 +35,14 @@ export function editionControl(records:ProgressRun[]) {
   const ready = candidates.some(r=>r.currentTarget)
     ? candidates.filter(r=>r.config?.verificationOnly) : candidates
   if (ready.length) return {action:'resume' as const, runs:ready.slice(0,1000)}
+}
+
+export function controlLabel(control: NonNullable<ReturnType<typeof editionControl>>, whole = true) {
+  const {action, runs} = control
+  const count = runs.length+' 条'
+  if (action==='pause') return (whole ? '暂停本版 · ' : '暂停 ')+count
+  if (runs.some(r=>r.currentTarget)) return '按当前 Home 验收 '+count
+  return (runs.every(r=>r.config?.verificationOnly) ? '继续验收 ' : '继续原委托 ')+count
 }
 
 // A pause token follows the assignment, not every heartbeat. Resumption

@@ -123,6 +123,10 @@ export type BoardDelivery = {
   reason?: string
 }
 
+/** Operator observation only. It cannot certify a pass, fail a run or authorize work. */
+export type PrecheckFinding = {
+  version: string; run: string; clause: string; observation: string; category: 'observation' | 'counterexample'
+}
 export type Work = {
   deliveryHistory?: boolean
   signoffs?: Signoff[]
@@ -166,7 +170,7 @@ export type Work = {
   excerpts?: Pick<Proof, 'id' | 'kind' | 'combination' | 'observation'>[]
   proofs: Proof[]
   links: Adoption[]
-  log: { at: string; by: string; label: string; scope?: Scope; delivery?: BoardDelivery }[]
+  log: { at: string; by: string; label: string; scope?: Scope; delivery?: BoardDelivery; finding?: PrecheckFinding & { projects: string[] } }[]
   question?: { job: string; input: string; question: string; options: string[] }
   blocked?: string
   comparison?: string
@@ -258,6 +262,7 @@ export type BoardAction =
   | { kind: 'move'; parent: string; targetRevision?: number; descendants?: string[] }
   | { kind: 'remind'; done: boolean; previous?: string }
   | { kind: 'owner'; owner: string }
+  | ({ kind: 'finding' } & PrecheckFinding)
   | { kind: 'stage'; stage: Stage; reason: string; result?: Result }
   | { kind: 'verifyExit'; job: string; reason: string }
   | { kind: 'resumeSelf' }

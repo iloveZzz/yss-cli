@@ -22,7 +22,7 @@ import type { ProgressJob } from '@yss/protocol/board-progress'
 import { useBoardProgress } from '../hooks/useBoardProgress'
 import { controlRequest } from '@/features/acceptance-board'
 import ProgressAction from './ProgressAction.vue'
-import { editionActions, availableForVerification } from '../schemas/acceptance'
+import { editionActions, canRecord, availableForVerification } from '../schemas/acceptance'
 import { canResume, exiting, fullScope, currentReceipt, outcomeRows, inScope, selectedScope, requirementScope, type ProgressIntent, type ProgressPanel, type ProgressOperation } from '../schemas/delivery'
 import type { IntakeSession, IntakeView } from '../hooks/useIntake'
 import { takeBoardReturn, tripAccess, visitFromBoard, type BoardFrame, type ProgressDraft } from '../hooks/boardReturn'
@@ -162,6 +162,12 @@ function forgetRegistration(key: string) {
 async function checkRequest() {
   const cmd = uncertain.value
   const id = await retry()
+  if (id && cmd?.action.kind === 'finding') {
+    const panel = progressPanel.value
+    await refreshFinding()
+    if (panel?.mode==='finding' && progressPanel.value===panel) back()
+    feedback.value = cmd.action.clause+' 实测记录已保存，正式结论未变。'
+  }
   if (id && cmd?.action.kind === 'stage') {
     progressDrafts.delete(id)
     if (taskId.value === id) nonce.value++
@@ -186,7 +192,7 @@ const progressMode = 'Bot 推进'
 const origin = computed(() => mode.value === progressMode ? progressPanel.value?.origin : undefined)
 const deliveryEnabled = computed(() => props.active && !team.value && !version.value && !!data.value &&
   !!deliverySource.value?.version && !readError.value && (!props.reading || !!readable.value))
-const { view: delivery, reading: readingProgress, pending: advancing, notice: commandError, problem: deliveryError, read: readDelivery, submit: sendDelivery } =
+const { view: delivery, reading: readingProgress, pending: advancing, notice: commandError, problem: deliveryError, read: readDelivery, refreshFinding, submit: sendDelivery } =
   useBoardProgress(() => {
     const doc = deliverySource.value
     if (origin.value && props.active && !team.value && data.value && !readError.value)
@@ -265,7 +271,8 @@ async function executeDelivery(operation:ProgressOperation) {
     withdraw:'已撤回 '+accepted.size+' 条 · 原任务和证据保留',
     start:delivery.value.skipped?.length ? receipt : accepted.size ? 'Bot 已接手 '+accepted.size+' 条' : '无新增委托，请核对执行记录。',
     pause:'已暂停派发', stop:'已撤销委托',
-    resume:delivery.value.skipped?.length || !accepted.size ? receipt : '已继续 '+accepted.size+' 条', configure:operation.saveProduct?'已保存产品偏好，未授权新工作。':'已保存本版设置，未授权新工作。',
+    resume:delivery.value.skipped?.length || !accepted.size ? receipt :
+      operation.currentTargets ? accepted.size+' 条已接续，原任务和证据已保留。' : '已继续 '+accepted.size+' 条', configure:operation.saveProduct?'已保存产品偏好，未授权新工作。':'已保存本版设置，未授权新工作。',
   })[operation.action]
   if ((operation.action==='pause' || operation.action==='stop') && operation.runs)
     pauseReceipt.value = {stop:operation.action==='stop', ids:operation.runs}
@@ -374,6 +381,14 @@ function progressIntent(intent: ProgressIntent) {
     commandError.value = '执行凭证缺失，请刷新执行记录。'
     return
   }
+  if (intent.action === 'renew' || intent.action === 'finding') {
+    const task = data.value.tasks.find(t=>t.id===runs[0].task)
+    if (intent.action==='finding' && (runs.length!==1 || !canRecord(runs[0],task))) return
+    if (intent.action==='renew' && (runs.length>1000 || runs.some(r=>!r.renewal?.token || r.renewal.group!==runs[0].renewal?.group))) return
+    return deliverySheet({mode:intent.action, runs:intent.runs, tokens, scope:selectedScope(runs.map(r=>r.clause)),
+      currentTargets:intent.action==='renew' ? Object.fromEntries(runs.map(r=>[r.id,r.renewal!.token!])) : undefined,
+      taskRevision:task?.revision})
+  }
   if (intent.action === 'resume' && runs.every(r => r.config?.automatic)) {
     if (!runs.every(canResume)) {
       commandError.value = '原作业尚未结束或进度已变化，请刷新执行记录。'
@@ -389,6 +404,24 @@ function progressIntent(intent: ProgressIntent) {
     return
   }
   deliverySheet({mode:intent.action==='history'?'runs':intent.action, runs:intent.runs, tokens, scope:selectedScope(runs.map(r=>r.clause))})
+}
+async function recordFinding(observation:string, category:'observation'|'counterexample') {
+  const panel = progressPanel.value
+  const item = delivery.value?.runs.find(r=>r.id===panel?.runs?.[0])
+  const task = data.value?.tasks.find(t=>t.id===item?.task)
+  if (deliveryBusy.value || !canWrite.value || team.value || panel?.mode!=='finding') return
+  if (!item || !task?.scope || !canRecord(item,task) || item.token!==panel.tokens?.[item.id] ||
+      task.revision!==panel.taskRevision) {
+    error.value = '验收条件或任务已变化，请返回重新核对。'
+    return
+  }
+  const id = await run({kind:'finding',version:task.scope.version,run:item.id,clause:item.clause,observation,category},task)
+  if (id && progressPanel.value===panel) {
+    await refreshFinding()
+    if (progressPanel.value!==panel) return
+    back()
+    feedback.value = item.clause+(category==='counterexample' ? ' 反例' : ' 实测')+'已记入任务 #'+task.number+'，正式结论未变。'
+  }
 }
 function deliveryJob(job:ProgressJob, task:string) {
   visit({path:'/bots',query:{conversation:job.conversation,round:job.job,board:task || undefined}},route.fullPath)
@@ -559,7 +592,7 @@ const teams = computed(() => [
 ])
 
 const sheetTitle = computed(() =>
-  mode.value === progressMode && progressPanel.value ? ({scope:'核对推进范围',setup:'产品验收偏好',runs:'执行与验收依据',resume:'核对并继续',stop:'确认撤销范围',prepare:'准备独立验收'})[progressPanel.value.mode] :
+  mode.value === progressMode && progressPanel.value ? ({renew:'核对原委托',finding:'记录预验收实测',scope:'核对推进范围',setup:'产品验收偏好',runs:'执行与验收依据',resume:'核对并继续',stop:'确认撤销范围',prepare:'准备独立验收'})[progressPanel.value.mode] :
   mode.value === '建个人计划' && task.value ? '添加子任务' :
   mode.value === 'task' ? (task.value?.personal && task.value.responsibility !== '本人处理' ? '个人计划 #' : '任务 #') + (task.value?.number ?? '不可用') : mode.value === 'clause' ? clauseId.value :
     mode.value === '交办任务' || (mode.value === '准备 Bot 草稿' && !preparing.value) ? '交办任务' : mode.value,
@@ -700,7 +733,8 @@ function close(keepTarget = false) {
 }
 function returnFocus() {
   const dest = focus.value
-  const fallback = document.querySelector<HTMLElement>('.acb-navigation .acb-menu')
+  const fallback = document.querySelector<HTMLElement>('.task-page .results .groups [aria-pressed=true]') ??
+    document.querySelector<HTMLElement>('.acb-navigation .acb-menu')
   ;(dest?.isConnected && dest.getClientRects().length ? dest : fallback)?.focus({ preventScroll:true })
 }
 // In a history traversal the browser has already moved, whereas router.push
@@ -1093,7 +1127,7 @@ async function saveChannel(settings:ChannelSettings) {
         <ProgressDrawer v-if="progressPanel && delivery && (deliverySource || origin) && contextBoard && (canWrite || progressPanel.mode==='runs')" ref="progressDrawer"
           :can-write="canWrite"
           :key="progressPanel.mode + associationKey" :panel="progressPanel" :view="delivery" :board="contextBoard" :reader="origin ? undefined : deliverySource"
-          :busy="deliveryBusy" @open="open" @cancel="back" @progress="progressIntent" @submit="executeDelivery" @projects="registerImplementation"
+          :busy="deliveryBusy" @open="open" @cancel="back" @progress="progressIntent" @submit="executeDelivery" @record="recordFinding" @projects="registerImplementation"
           @channel="deliveryChannel" @verifier="deliveryVerifier" @job="deliveryJob" />
         <p v-else class="acb-scroll" role="status">{{deliveryError || '正在核实范围和权限…'}}</p>
         <ProjectForm v-if="!dshReadOnlyView && !origin && canWrite" v-model="registrationOpen" :revision="catalog?.revision"

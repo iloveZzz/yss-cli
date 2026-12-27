@@ -58,6 +58,7 @@ export function prepareResume(run: State, s: Session, carry: boolean, combinatio
 export function resetForCheck(run: State) {
   run.cycle++
   delete run.blocker
+  delete run.followUp
   delete run.gap
   run.step = 'current'
   run.candidates = {}

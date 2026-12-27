@@ -1,7 +1,7 @@
-import type { BoardContext } from './board-context.js'
-import type { Scope } from '../../../protocol/acceptance-board.js'
+import { active, canReadDelivery, pending, type BoardContext } from './board-context.js'
+import type { PrecheckFinding, Scope, Work } from '../../../protocol/acceptance-board.js'
 import type { ReaderClause, SpecReader } from '../../../protocol/spec-reader.js'
-import { conflict, fingerprint } from './team-protocol.js'
+import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
 export const subset = (small: string[], big: string[]) => small.every((id) => big.includes(id))
 export function removed(c: ReaderClause) {
@@ -97,4 +97,28 @@ export function impact(ctx: BoardContext, scope?: Scope) {
   } catch {
     return { blocked: '来源、条款或适用范围无法核实' }
   }
+}
+
+export function currentScope(ctx: BoardContext, t: Work) {
+  if (!t.scope) return true
+  try {
+    const s = t.scope
+    return ctx.reader(s.spec)?.version === s.version && bind(ctx, s, '', t.personal && !!t.parent)?.basis === s.basis
+  } catch {
+    return false
+  }
+}
+
+export function precheckFinding(ctx: BoardContext, t: Work, a: PrecheckFinding) {
+  const row = t.delivery?.find(d => d.version === a.version && d.run === a.run && d.clause === a.clause)
+  if (ctx.shared || !row || !canReadDelivery(ctx, row)) inaccessible()
+  if (t.dispatchRequest || active(t) || t.decisions.some(d => pending(d, ctx.now)) || !currentScope(ctx, t) ||
+      t.scope?.version !== a.version || !t.scope.clauses.includes(a.clause) || !['blocked', 'failed', 'paused'].includes(row.status))
+    conflict('验收范围或执行状态已变化，请重新核对该条款。')
+  const previous = t.log.findLast(l => l.finding?.run === a.run)?.finding
+  if (previous?.observation === a.observation &&
+      !(previous.category === 'observation' && a.category === 'counterexample'))
+    conflict('已记录相同的实测内容，无需重复保存。')
+  return { clause: a.clause, version: a.version, run: a.run, category: a.category,
+    observation: a.observation, projects: row.projects ?? t.projects }
 }

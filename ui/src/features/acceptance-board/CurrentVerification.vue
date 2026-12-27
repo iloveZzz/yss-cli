@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { readBoard, readProgress, submitProgress, type BoardSnapshot } from '@/services/acceptance-board'
 import { dshReadOnlyView, dshWorkbenchView, expired, errorMessage } from '@/services/workbench'
 import type { ProgressView } from '@yss/protocol/board-progress'
-import { controlRequest, currentRuns, editionControl, exitingRun } from './progress-control'
+import { controlLabel, controlRequest, currentRuns, editionControl, exitingRun } from './progress-control'
 
 const props = defineProps<{project?:string; channel?:string; conversation?:string; spec?:string; version?:string}>()
 const key = computed(()=>expired.value || dshReadOnlyView.value || dshWorkbenchView.value ? '' :
@@ -32,11 +32,9 @@ const data = computed(()=>{
   const relevant=control?.runs ?? draining
   if (props.channel && relevant.some(r=>r.config?.reviewChannel!==props.channel)) return
   const pause=control?.action==='pause'
-  const limited = relevant.every(r=>r.config?.verificationOnly)
   const status = draining.length ? (draining.some(r=>r.exitUnknown) ? '退出待核实' : '正在等待作业退出') :
     pause ? '正在推进' : rows.some(r=>r.phase==='paused') ? '已暂停' : '待核对变更'
-  return {item,status,control,start:false,label:pause ? '暂停本版' : relevant.some(r=>r.currentTarget) ? '按当前 Home 验收' :
-    limited ? '继续本版验收' : '继续原委托'}
+  return {item,status,control,start:false,label:control ? controlLabel(control) : ''}
 })
 function source(board:BoardSnapshot) {
   if (board.actor!=='local' || !board.members.some(m=>m.id===board.actor && m.roles.includes('manage'))) return

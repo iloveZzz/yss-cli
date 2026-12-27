@@ -40,7 +40,7 @@ export function previousObservation(e:Execution,key:string) {
 // No watcher or persisted dispatch permission. Only an already running,
 // read-only batch can follow a new signal once for a selected earlier AC.
 export function followUp(s:Session, completed:State, runs:State[]) {
-  const next=new Map<string,string>()
+  const next=new Map<string,Omit<NonNullable<State['followUp']>,'at'>>()
   const current=completed.checkedInput
   if (!s.batch || !s.binding.home || !s.config.verificationOnly || !current ||
       !s.batch.selected.has(completed.id) || completed.needsDecision ||
@@ -48,23 +48,39 @@ export function followUp(s:Session, completed:State, runs:State[]) {
         (ev.stage==='Home 验收' || ev.stage==='修复后复验'))) return next
   const candidates=runs.filter(r=>r.binding===completed.binding && r.config?.verificationOnly && !r.needsDecision &&
     r.id!==completed.id && s.batch!.selected.has(r.id) && !s.batch!.followed?.has(r.id) &&
-    r.phase==='blocked' && !r.pendingCheck && r.projects.every(p=>s.allowed.has(p)))
+    (r.phase==='blocked' || r.phase==='failed' && r.counterexamples?.length) &&
+    !r.pendingCheck && r.projects.every(p=>s.allowed.has(p)))
   for (const r of candidates) if (r.blocker==='changed' && r.checkedInput!==current)
-    next.set(r.id,'其他条款已核实新版本，正在补验。')
+    next.set(r.id,{reason:'其他条款已核实新版本。'})
   const gaps=candidates.filter(r=>r.blocker==='evidence' && r.checkedInput===current)
-  if (!gaps.length) return next
+  const failures=candidates.filter(r=>r.phase==='failed' && r.checkedInput && r.checkedInput!==current)
+  if ((!gaps.length && !failures.length) || !s.batch.measured?.size) return next
   for (const ev of completed.evidence) {
-    if (!ev.trial || ev.trial.reused || ev.combination!==current || !ev.receipt) continue
+    if (!ev.trial || ev.trial.reused || ev.combination!==current || !ev.receipt || !s.batch.measured.has(ev.receipt)) continue
     const trial=original(s.ctx,s.identity,completed,ev.receipt)
     if (!trial || trial.issue || trial.code===null) continue
+    const {project,plan} = ev.trial
+    const unseen = gaps.filter(r=>!r.evidence.some(prior=>prior.receipt===ev.receipt))
     for (const c of trial.cases) {
       if (c.partial || !c.assertions?.length) continue
       const refs=c.name.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g)
-      if (!refs) continue
-      for (const r of gaps) {
-        if (!refs.includes(r.clause.toUpperCase()) || r.gap==='service' && !c.service ||
-            r.evidence.some(prior=>prior.receipt===ev.receipt)) continue
-        next.set(r.id,'已有新的相关实测，正在核对缺口。')
+      const key=hash([project,trial.runner,c.path,c.name]).slice(0,16)
+      const ids=new Set(c.assertions.map(a=>a.id))
+      for (const r of unseen) {
+        if (next.has(r.id) || r.gap==='service' && !c.service || refs && !refs.includes(r.clause.toUpperCase())) continue
+        // Unnumbered cases can be traced through an earlier, individually
+        // checked assertion or a previously unavailable, identical test plan.
+        const known = r.evidence.some(old=>old.combination===current && (
+          old.check?.project===project && old.check.caseKey===key && ids.has(old.check.assertion) ||
+          r.gap==='environment' && plan && old.trial?.project===project && old.trial.plan===plan && !old.trial.total))
+        if (refs || known) next.set(r.id,{reason:'新实测与本条的证据缺口匹配。',source:ev.receipt})
+      }
+      if (!c.passed || trial.code!==0) continue
+      for (const r of failures) {
+        if (r.gap==='service' && !c.service || refs && !refs.includes(r.clause.toUpperCase())) continue
+        if (r.counterexamples?.some(f=>f.project===project && f.path===c.path && f.name===c.name &&
+            f.assertion && ids.has(f.assertion)))
+          next.set(r.id,{reason:'新版本已通过原失败断言。',source:ev.receipt})
       }
     }
   }

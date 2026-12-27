@@ -189,6 +189,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
     checked.value = false
     // Freeze the exact wire payload before a draft can be edited during a lost response.
     const sent: BoardCommand | undefined = command && JSON.parse(JSON.stringify(command))
+    let findingSaved = false
     ctrl?.abort()
     writing.value = true
     busy.value = false
@@ -200,6 +201,9 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
         if (identity.value !== id || generation !== current) return
         uncertain.value = undefined
         accept(result)
+        // A local finding returns the updated board without changing the
+        // Spec. The caller refreshes the affected progress separately.
+        findingSaved = sent.action.kind === 'finding'
         return result.task
       }
       return 'saved'
@@ -216,7 +220,7 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
       }
     } finally {
       writing.value = false
-      if (active()) void refresh()
+      if (active() && !findingSaved) void refresh()
     }
   }
   const run = (action: BoardAction, task?: Work, key = crypto.randomUUID() as string) => {

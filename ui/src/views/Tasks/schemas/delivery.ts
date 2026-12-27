@@ -10,7 +10,7 @@ export const phaseNames: Record<ProgressPhase, string> = {
   writing: '自动写回', retesting: '写回复验', repairing: '返修中', passed: '验收通过',
   blocked: '受阻', failed: '未通过', paused: '已暂停', stopped: '已撤销',
 }
-export const needsDecision = (r: ProgressRun) => !!r.needsDecision && (r.phase === 'blocked' || r.phase === 'failed')
+export const needsDecision = (r: ProgressRun) => !!r.needsDecision && !(r.precheckHold && r.renewal?.token) && (r.phase === 'blocked' || r.phase === 'failed')
 export const canAdvance = (r?: ProgressRun) => !r || (!exiting(r) && ['failed','blocked'].includes(r.phase))
 export const canResume = (r: ProgressRun) => !exiting(r) && r.blocker!=='receipt' && r.blocker!=='access' &&
   (r.phase === 'paused' || canAdvance(r))
@@ -31,7 +31,8 @@ export function blockerGroups<T>(rows:T[], key:(row:T)=>string | undefined) {
   return result
 }
 // Run collections always belong to one ledger (Spec + revision).
-export const runGroups = (runs:ProgressRun[]) => blockerGroups(runs, r => r.phase === 'blocked' && r.config && r.reason?.trim() ? JSON.stringify([r.reason.trim(), r.config, r.projects]) : undefined)
+export const runGroups = (runs:ProgressRun[]) => blockerGroups(runs, r => r.renewal?.group ??
+  (r.phase === 'blocked' && r.config && r.reason?.trim() ? JSON.stringify([r.reason.trim(), r.config, r.projects]) : undefined))
 export function recordLabel(rows:ReturnType<typeof outcomeRows>) {
   if (!rows.length || rows.some(row => !row.run)) return ''
   if (rows.some(row => row.run && needsDecision(row.run))) return '处理异常'
@@ -84,7 +85,9 @@ export function linkedWork(run: ProgressRun, tasks: Work[]) {
 export type ProgressOperation = Omit<ProgressRequest,'identity'|'version'|'spec'>
 export type ProgressPanel = {
   scope: ProgressScope
-  mode: 'scope' | 'setup' | 'runs' | 'resume' | 'prepare' | 'stop'
+  mode: 'scope' | 'setup' | 'runs' | 'resume' | 'prepare' | 'stop' | 'renew' | 'finding'
+  currentTargets?: Record<string,string>
+  taskRevision?: number
   initial?: string[]
   verificationOnly?: boolean
   revision?: string
@@ -115,4 +118,4 @@ export type ProgressIntent =
   | { action: 'inspect' | 'configure' | 'prepare'; scope: ProgressScope; initial?: string[]; outside?: string[] }
   | { action:'otherPreparation'; spec:string; version:string }
   | { action: 'original'; task: string; run:string; group?:string[] }
-  | { action: 'history' | 'pause' | 'stop' | 'resume'; runs: string[] }
+  | { action: 'history' | 'pause' | 'stop' | 'resume' | 'renew' | 'finding'; runs: string[] }

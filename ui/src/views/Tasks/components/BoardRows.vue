@@ -263,10 +263,17 @@ const edition = computed(() => props.delivery ? editionActions(validRows.value, 
 const hasOverview = computed(() => !!(props.local && props.delivery && props.reader && validRows.value.length &&
   (edition.value?.runs.length || supplements(props.reader,validRows.value).length)))
 const overview = computed(() => hasOverview.value && !browsing.value && !selected.value.length)
+const primary = computed(() => {
+  const general = edition.value?.primary
+  if (tab.value!=='scope' || general?.icon==='pause') return general
+  if (overview.value) return general?.intent.action==='renew' ? undefined : general
+  if (!props.delivery || !workspace.value) return
+  return editionActions(workspace.value.focusRows.filter(row=>row.valid),props.delivery,false).primary
+})
 const includesHidden = computed(() => {
   const current = edition.value
-  if (!current?.primary || !workspace.value || !(filters.scope.q.trim() || filters.scope.status)) return false
-  const action = current.primary.intent
+  if (!current || !primary.value || !workspace.value || !(filters.scope.q.trim() || filters.scope.status)) return false
+  const action = primary.value.intent
   const outside = new Set(workspace.value.outsideAllIds())
   if (action.action === 'auto') return action.scope.clauses?.some(id => outside.has(id)) ?? false
   if (action.action !== 'pause' && action.action !== 'resume') return false
@@ -479,25 +486,26 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       </div>
       <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="reader.frs.length" :view="local ? delivery : undefined" />
     </div>
-    <ProgressAction v-if="(tab==='scope'||editionView) && canStart && edition?.primary && validRows.length &&
-      ((!selected.length && !workspace?.selecting) || edition.primary.icon==='pause')"
-      :action="edition.primary" :busy="busy" :filtered="tab==='scope' && !overview && includesHidden" @progress="emit('progress',$event)" />
+    <ProgressAction v-if="(tab==='scope'||editionView) && canStart && primary && validRows.length &&
+      ((!selected.length && !workspace?.selecting) || primary.icon==='pause')"
+      :action="primary" :busy="busy" :filtered="tab==='scope' && !overview && includesHidden" @progress="emit('progress',$event)" />
     <div v-if="reader?.version" class="acb-line summaryline" role="status">
       <LoadingIndicator v-if="loadingProgress" active label="正在核对本版进度…" />
       <template v-else-if="local && delivery && validRows.length">
         <b>{{statusMessage}}</b>
-        <button v-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 项需要决定<ChevronRight /></button>
+        <span v-if="decisionCount && overview && tab==='scope'">{{decisionCount}} 组 · {{exceptions.length}} 条</span>
+        <button v-else-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 组待决定 · {{exceptions.length}} 条<ChevronRight /></button>
         <span v-else-if="observedCount && edition?.runs.some(r=>isActive(r))">{{observedCount}} 条已有实测记录</span>
         <span v-else-if="edition?.runs.length && !edition.runs.some(r=>isActive(r))">没有需要你决定的事项</span>
         <span v-if="validRows.length!==acs.length">另有 {{acs.length-validRows.length}} 条移出或待核实</span>
-        <strong><CheckCircle2 /> {{allPassed}} / {{validRows.length}} 通过</strong>
+        <strong><progress aria-label="本版验收通过" :value="allPassed" :max="validRows.length" /> {{allPassed}} / {{validRows.length}} 通过</strong>
       </template>
       <span v-else-if="!validRows.length">本版暂无有效验收条件</span>
       <span v-else>{{validRows.length}} 条有效验收条件{{local ? ' · 执行进度待核实' : ' · 团队或历史版本'}}</span>
     </div>
   </header>
   <template v-if="tab==='scope' && !loadingProgress">
-    <AcceptanceResults v-if="reader && overview" v-model="resultGroup" :reader="reader" :entries="validRows"
+    <AcceptanceResults v-if="reader && overview" v-model="resultGroup" :reader="reader" :entries="validRows" :can-write="canWrite" :busy="busy"
       @progress="emit('progress',$event)" @show-requirements="showRequirements" />
     <template v-else-if="reader">
     <button v-if="hasOverview && !selected.length" class="back-overview" @click="showOverview"><ListFilter />按原因查看</button>
@@ -809,7 +817,11 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 .edition-empty b { font-size:15px; }
 .manual h3 svg { width:16px; height:16px; vertical-align:middle; display:inline-block; }
 .manual h3 svg { align-self:center; }
-.summaryline strong { white-space:nowrap; }
+.summaryline strong { display:flex; align-items:center; gap:7px; white-space:nowrap; }
+.summaryline progress { appearance:none; width:96px; height:6px; border:0; border-radius:6px; overflow:hidden; background:var(--acb-line); }
+.summaryline progress::-webkit-progress-bar { background:var(--acb-line); }
+.summaryline progress::-webkit-progress-value { background:var(--acb-accent); }
+.summaryline progress::-moz-progress-bar { background:var(--acb-accent); }
 .summaryline svg { width:14px; height:14px; }
 .summaryline strong svg { color:var(--acb-accent); }
 @container (width < 640px) {

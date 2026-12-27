@@ -5,8 +5,8 @@ import { linkReferencedProducts } from './board-adoption.js'
 export { command } from './board-command.js'
 import { awaitingBotStart, attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
 import type { BoardCommand, BoardState, Decision, Scope, Work } from '../../../protocol/acceptance-board.js'
-import { bind, conditionsChanged, impact, subset } from './board-scope.js'
-import { available, claimScope, isDeliveryHistory, overlapReason } from './board-ownership.js'
+import { bind, conditionsChanged, currentScope, impact, precheckFinding, subset } from './board-scope.js'
+import { available, claimScope, isDeliveryHistory, overlapReason, owned } from './board-ownership.js'
 export { impact, removed } from './board-scope.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
@@ -172,15 +172,6 @@ function checkMove(ctx: BoardContext, tasks: Work[], root: Work, move: Extract<B
 function checkReviewer(state: BoardState, t: Work, executor: string) {
   if (reviewConflict(state.tasks,t,executor)) conflict('同一交付范围的实现者不能独立审查。')
 }
-function currentScope(ctx: BoardContext, t: Work) {
-  if (!t.scope) return true
-  try {
-    const s = t.scope
-    return ctx.reader(s.spec)?.version === s.version && bind(ctx, s, '', t.personal && !!t.parent)?.basis === s.basis
-  } catch {
-    return false
-  }
-}
 function canResumeSelf(ctx: BoardContext, t: Work) {
   // In a shared board the creator may change the owner while a human
   // is working. Assignment alone does not prove who actually took over.
@@ -236,6 +227,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
     return seen.task
   }
   let label: string
+  let finding: Work['log'][number]['finding']
   if (a.kind === 'create') {
     if (
       cmd.task ||
@@ -350,7 +342,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
       ((a.kind === 'submit' || a.kind === 'ask') && (ended || isDeliveryHistory(ctx, state, t)))
     if (claim && !available(ctx, state, t)) conflict(overlapReason)
     for (const d of t.decisions) {
-      if (a.kind === 'owner') continue
+      if (a.kind === 'owner' || a.kind === 'finding') continue
       if (!d.reuseAfterExit) continue
       const last = t.attempts.at(-1)
       if (a.kind === 'verifyExit' || (a.kind === 'assign' && a.executor === last?.bot) ||
@@ -452,6 +444,11 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         t.executor = a.executor
         t.next = '待确认只读执行'
         label = '关联频道与助手 · ' + a.channel + ' · ' + a.executor
+        break
+      case 'finding':
+        if (!owned(ctx, t)) inaccessible()
+        finding = precheckFinding(ctx, t, a)
+        label = a.clause + (a.category === 'counterexample' ? ' · 预验收反例 · ' : ' · 补充实测 · ') + a.observation
         break
       case 'stage':
         if (a.result === '成功' && !canFinishManually(ctx, t))
@@ -791,7 +788,7 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
   }
   t.revision++
   if (t.stage === '已结束') t.lastEndedRevision = t.revision
-  t.log.push({ at: now, by: actor, label, scope: a.kind === 'bind' || a.kind === 'create' ? t.scope : undefined })
+  t.log.push({ at: now, by: actor, label, finding, scope: a.kind === 'bind' || a.kind === 'create' ? t.scope : undefined })
   state.receipts.push({ key: cmd.key, actor, digest, task: t.id })
   return t.id
 }

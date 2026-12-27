@@ -7,6 +7,7 @@ import type { Reader } from '@/services/spec-reader'
 import type { BoardSnapshot } from '@/services/acceptance-board'
 import { linkedWork, memberName, runGroups, type ProgressIntent } from '../schemas/delivery'
 import { controlAction, progressLabel } from '../schemas/acceptance'
+import RenewalNotice from './RenewalNotice.vue'
 import ProgressHistory from './ProgressHistory.vue'
 import ProgressAction from './ProgressAction.vue'
 
@@ -52,13 +53,15 @@ const batches = computed(() => {
       <h3>{{ heading }} <small>{{ runs.length }} 条</small></h3>
       <ProgressAction v-if="action" :action="action" :busy="busy" @progress="emit('progress',$event)" />
     </header>
+    <RenewalNotice v-if="!ledger" :runs="runs" :can-write="canWrite" :busy="busy" @progress="emit('progress',$event)" />
     <section v-for="batch in batches" :key="batch.id">
       <div v-if="ledger && batches.length>1" class="batch-title">
         <small>{{ batch.issued ? new Date(batch.issued).toLocaleString() : '历史委托' }} · {{ batch.count }} 条</small>
       </div>
       <Collapsible v-for="group in batch.groups" :key="group.key+':'+group.entries.length" :default-open="group.entries.length===1">
         <CollapsibleTrigger v-if="group.entries.length>1" class="group-trigger">
-          <b>{{ group.entries.length }} 条同一原因</b><span>{{ group.reason }}</span><ChevronDown />
+          <b>{{ group.entries.length }} 条{{group.entries[0].run.renewal ? '委托明细' : '同一原因'}}</b>
+          <span v-if="!group.entries[0].run.renewal">{{ group.reason }}</span><ChevronDown />
         </CollapsibleTrigger>
         <CollapsibleContent>
           <div v-for="{run, task, title, actor, written, counterexample} in group.entries" :key="run.id" class="run-entry">

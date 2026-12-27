@@ -1,6 +1,6 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
 import type { ProgressConfig } from '../../../protocol/board-progress.js'
-import { channels, load } from './acceptance-board-source.js'
+import { channelEntries, load } from './acceptance-board-source.js'
 import { hash, type Binding, type Seat, type Session } from './board-progress-model.js'
 
 type Scope = Omit<Session, 'config' | 'binding'>
@@ -11,14 +11,12 @@ type Choice = { channel?: string; reviewer?: string; verificationOnly?: boolean 
 // or the list of all projects visible on this device.
 function select(s: Scope, ids: Set<string>, choice: Choice) {
   const {ctx, identity, allowed, source} = s
-  const eligible = channels(ctx, load(ctx, identity), allowed).flatMap(c => {
-    if (c.sync || (choice.channel && c.id !== choice.channel) || !ctx.bots.isChannelOwner(c.id)) return []
-    const channel = ctx.botMatters.context(c.conversation, true)
-    if (!ids.has(channel.projectId)) return []
+  const eligible = channelEntries(ctx, load(ctx, identity), allowed, choice).flatMap(({ channel: c, projectId, capabilities }) => {
+    if (c.sync || !ctx.bots.isChannelOwner(c.id) || !ids.has(projectId)) return []
     const task = ctx.bots.queuedAccess(c.conversation).taskAccess
     const members = c.members.flatMap(m => {
       if (!ids.has(m.project) || !m.deliveryTag) return []
-      const cap = channel.capability?.(m.id)
+      const cap = capabilities.get(m.id)
       if (!cap?.tools.files || cap.blocked || cap.folderScope === 'blocked' || cap.dedicated) return []
       const seat: Seat = {channel:c.id, conversation:c.conversation, project:m.project, bot:m.id, tag:m.deliveryTag}
       const developer = cap.permission === 'fullAccess' && cap.tools.canRequestWrite && cap.profile !== 'test'
@@ -35,7 +33,7 @@ function select(s: Scope, ids: Set<string>, choice: Choice) {
         Number(/^(developer|backend|frontend|engineer)$/.test(a.profile)))[0]?.seat : undefined
     return [{review:reviewer.seat, developer, command:full && reviewer.permission === 'fullAccess' &&
       reviewer.scope !== 'selected', permission:task.permission, accessRevision:String(task.revision),
-      rank: (channel.projectId === source ? 32 : 0) + reviewer.rank + Number(full)*4}]
+      rank: (projectId === source ? 32 : 0) + reviewer.rank + Number(full)*4}]
   }).sort((a,b) => b.rank-a.rank || a.review.channel.localeCompare(b.review.channel))
   const match = eligible[0]
   if (!match) conflict('该产品没有可接收任务的本机频道成员，请核对当前频道的工程和成员权限。')
@@ -85,6 +83,7 @@ export async function resolveAutomatic(s: Scope, choice: Choice) {
   return session
 }
 
+export const seatChanged = '频道、成员或权限已变化，已停止本轮操作。'
 export function assertAutomatic(s: Session) {
   const home = s.binding.home!
   const {rank, review, ...permissions} = select(s, new Set(Object.keys(s.binding.checkouts)), {
@@ -92,7 +91,7 @@ export function assertAutomatic(s: Session) {
   })
   if (hash(review) !== hash(s.binding.review) ||
       hash(permissions) !== hash({developer:home.developer,command:home.command,permission:home.permission,
-        accessRevision:home.accessRevision})) conflict('频道、成员或权限已变化，已停止本轮操作。')
+        accessRevision:home.accessRevision})) conflict(seatChanged)
 }
 
 export async function bindAutomatic(s: Omit<Session, 'binding'>) {

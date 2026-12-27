@@ -5,7 +5,7 @@ import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
 import type { ProgressConfig, ProgressHome, ProgressOption, ProgressRequest } from '../../../protocol/board-progress.js'
 import { conflict, id, inaccessible } from '../../../contexts/team-forge/index.js'
 import { delegationTree as git } from '../../../contexts/execution-sandbox/index.js'
-import { channels, load } from './acceptance-board-source.js'
+import { channelEntries, channels, load } from './acceptance-board-source.js'
 import { bindAutomatic } from './board-progress-autonomy.js'
 import { hash, type Binding, type Seat, type Services, type Session } from './board-progress-model.js'
 
@@ -152,8 +152,8 @@ export function options(
   source: string,
   home?: ProgressHome
 ): ProgressOption[] {
-  const owned = channels(ctx, load(ctx, identity), allowed).filter(c => ctx.bots.isChannelOwner(c.id))
-  const list = owned.filter(c => !c.sync)
+  const owned = channelEntries(ctx, load(ctx, identity), allowed).filter(({ channel }) => ctx.bots.isChannelOwner(channel.id))
+  const list = owned.filter(({ channel }) => !channel.sync)
   const testers = new Set(ctx.bots.catalog().catalog.assistants.flatMap((a) =>
     !a.archived && (a.settings as { profile?: string } | undefined)?.profile === 'test' ? [String(a.id)] : []
   ))
@@ -182,16 +182,15 @@ export function options(
       unbound: project === source && unbound.length ? unbound : undefined,
       testable: (project === source || related) && verifiers.some(v => v.reportsAcceptance),
       readOnly,
-      channels: list.flatMap((c) => {
+      channels: list.flatMap(({ channel: c, capabilities }) => {
         if (!c.members.some(m => m.project === project)) return []
-        const channel = ctx.botMatters.context(c.conversation, true)
         const ready = c.members.some((m) => m.project === project && m.id === c.coordinator &&
           m.deliveryTag && (m.available || m.blocked === '正在执行其他工作'))
         const development = !readOnly && ready && !!c.coordinator && canDevelop(ctx, project, c.id, c.coordinator)
         const members = c.members
           .filter((m) => m.project === project && m.deliveryTag && (m.available || m.blocked === '正在执行其他工作'))
           .map((m) => {
-            const seat = channel.capability?.(m.id)
+            const seat = capabilities.get(m.id)
             return {
               id: m.id,
               name: m.name,
@@ -210,7 +209,7 @@ export function options(
   })
   for (const p of result) {
     const ready = p.channels.filter(c => c.ready)
-    const synced = owned.some(c => c.sync && c.members.some(m => m.project === p.project))
+    const synced = owned.some(({ channel: c }) => c.sync && c.members.some(m => m.project === p.project))
     if (!ready.length) p.reason = synced ? '已同步团队的频道不能用于本机自动执行，请另选本机频道。' : '缺少同工程的可用频道协调人。'
     else if (!ready.some(c => c.members.some(m => m.id !== c.coordinator))) p.reason = '缺少独立验收成员。'
     else if (!p.verifiers.some(v => v.reportsAcceptance)) p.reason = '缺少逐条验收方法。'

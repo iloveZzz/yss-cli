@@ -7,7 +7,8 @@ import { readableProjects } from './spec-reader.js'
 import { authorize, load, localContext } from './acceptance-board-source.js'
 import { attemptFinished } from '../../../protocol/acceptance-board.js'
 import { reconcile } from './board-progress-recovery.js'
-import { currentTarget, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book } from './board-progress-model.js'
+import { modelRenewal } from './board-progress-renewal.js'
+import { attached, currentTarget, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book } from './board-progress-model.js'
 import { homeVersion } from './board-progress-home-tests.js'
 import { bind } from './board-progress-config.js'
 import { visible } from './board-progress-preferences.js'
@@ -30,10 +31,17 @@ export function registerProgressDetails(app:Express,ctx:Services,path:string) {
     if (!run?.config?.automatic || !visible(run.config,allowed) || !run.projects.every(p=>allowed.has(p))) inaccessible()
     await ctx.botMatters.capabilities.prepare()
     const binding=await bind({ctx,identity,spec,version,source:view.projectId,allowed,access,config:run.config})
-    const sameScope=run.homeScope && run.homeScope===verificationScope({ctx,identity,spec,version,source:view.projectId,
-      allowed,access,config:run.config,binding})
-    if ((!sameScope && hash(binding)!==run.binding) || identity!==authorize(ctx,req) ||
-        localContext(ctx,allowed).reader(spec)?.version!==version) inaccessible()
+    const session={ctx,identity,spec,version,source:view.projectId,allowed,access,config:run.config,binding}
+    if (identity!==authorize(ctx,req) || localContext(ctx,allowed).reader(spec)?.version!==version) inaccessible()
+    if (hash(binding)!==run.binding && (!run.homeScope || run.homeScope!==verificationScope(session))) {
+      // The local owner can still inspect this exact archived receipt when
+      // only the model changed. This never renews execution authority.
+      const board=load(ctx,identity)
+      const current=board.progress?.find(b=>b.spec===spec && b.version===version)?.runs.find(r=>r.id===runId)
+      const task=board.tasks.find(t=>t.id===run.task)
+      if (!current || hash(current)!==hash(run) || !task || !attached(board,run) ||
+          !modelRenewal(run,session,task)) inaccessible()
+    }
     const result=originalTrial(ctx,identity,run,receipt)
     if (!result) inaccessible()
     let rows=result.cases
@@ -89,18 +97,23 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
   const verified = new Map<string, Session>()
   const replacements = new Map<string, Session>()
   const digests = new Map<string, string>()
+  // Several historical signatures may refer to the same current setup.
+  // Reuse that lookup only while rendering this response.
+  const resolved = new Map<string, Session>()
   for (const [signature, config] of bindings) {
     try {
       const draft = {...context,config}
-      const binding = await bind(draft)
-      const session = { ...draft, binding }
-      if (hash(binding) !== signature) {
-        if (config.automatic && config.verificationOnly) replacements.set(signature,session)
-        continue
-      }
-      verified.set(signature, session)
+      const key = hash(config)
+      const session = resolved.get(key) ?? { ...draft, binding: await bind(draft) }
+      resolved.set(key, session)
+      const replaced = hash(session.binding) !== signature
+      if (replaced) {
+        if (!config.automatic || !config.verificationOnly) continue
+        replacements.set(signature,session)
+      } else verified.set(signature, session)
       let clean: string | undefined
       for (const r of book.runs) {
+        if (replaced && !(r.homeScope && r.blocker==='evidence')) continue
         if (r.binding !== signature || !r.projects.every(p => allowed.has(p)) ||
             !(r.phase === 'passed' || (r.step === 'current' && !pending.has(r.id) && (r.waitingFor ||
               (r.config?.automatic && r.checkedInput && (r.phase==='failed' || r.phase==='blocked' && r.blocker==='evidence')))))) continue
@@ -129,6 +142,7 @@ export function projectStatus(ctx:Services,r:State,session:Session|undefined,lat
   if (!session && !pending && r.config?.automatic && r.phase!=='stopped') {
     run.currentTarget=latestHome && currentTarget(r,latestHome)
     if (!run.currentTarget && !(r.homeScope && latestHome && r.homeScope===verificationScope(latestHome))) {
+      if (run.reason) run.priorReason = run.reason
       run.blocker='access'
       run.reason='原频道、分支或工程范围无法核实，已保留原记录。'
       run.needsDecision=true

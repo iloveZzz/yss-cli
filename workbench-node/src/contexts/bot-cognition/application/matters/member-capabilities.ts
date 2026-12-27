@@ -122,6 +122,17 @@ export class MemberCapabilities {
   }
 
   describe(ctx: MatterContext, id: string, matter?: ChannelMatter, override?: string | null, includeDirectories = false) {
+    return this.inspect(ctx, id, matter, override, includeDirectories).result
+  }
+
+  /** Compare one historical selection. Never change the configured model or grant execution. */
+  compareDeliveryModel(ctx: MatterContext, id: string, previous: { provider: string; id: string }) {
+    const { result, selected, tagFor } = this.inspect(ctx, id)
+    if (result.blocked || !selected || (previous.id === selected.id && previous.provider === selected.provider)) return
+    return { current: selected, tag: result.deliveryTag, previousTag: tagFor({ provider: previous.provider, id: previous.id }) }
+  }
+
+  private inspect(ctx: MatterContext, id: string, matter?: ChannelMatter, override?: string | null, includeDirectories = false) {
     const cfg = this.config(id)
     const target = runtimeTarget(cfg)
     const channel = asArray(this.ports.directory.find('botCatalog','main')?.channels).find(c => c.id === ctx.channelId)
@@ -216,17 +227,18 @@ export class MemberCapabilities {
     }
     if (blocked) result.blocked = blocked
     const endpoint = port?.channelServiceTag?.(this.ports.dataDir)
-    const identity = [ctx.channelId, id, host, target.selectedModel, endpoint]
+    const identity = (model: Target['selectedModel']) => [ctx.channelId, id, host, model, endpoint]
     result.service = [port?.displayName, target.selectedModel?.provider, result.model].filter(Boolean).join(' / ')
-    result.deliveryTag = sha256(JSON.stringify(['channel-delivery', identity, cfg.profile,
+    const tagFor = (model: Target['selectedModel']) => sha256(JSON.stringify(['channel-delivery', identity(model), cfg.profile,
       opts.defaultSandbox, projectId && opts.folders[projectId],
       ...(channel?.scenarioHome ? [product, productEntries.map(e => opts.folders[String(e.projectId)]), ctx.projectsByMember, ctx.coordinationOnlyIds] : []),
       ctx.projectId, projectId, result.folderScope,
       result.projectSource, conv.checkout, conv.contextStart, ...(assignedRoot ? [assignedRoot] : [])]))
+    result.deliveryTag = tagFor(target.selectedModel)
     if (port?.supportsIsolatedChannelSelection && target.selectedModel && endpoint && !blocked)
-      result.selectorTag = sha256(JSON.stringify(['channel-selector-text', identity]))
+      result.selectorTag = sha256(JSON.stringify(['channel-selector-text', identity(target.selectedModel)]))
 
-    return result
+    return { result, selected: target.selectedModel, tagFor }
   }
 
   async verify(ctx: MatterContext, id: string, matter?: ChannelMatter) {

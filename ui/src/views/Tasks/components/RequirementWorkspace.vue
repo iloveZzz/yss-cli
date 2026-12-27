@@ -8,12 +8,12 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { describe } from '../schemas/acceptance'
 import type { Reader } from '@/services/spec-reader'
 import { workStatus } from '@/services/acceptance-board'
 import { isActive, needsDecision, outcomes, selectedScope, type outcomeRows, type ProgressIntent } from '../schemas/delivery'
 import ClauseActions from './ClauseActions.vue'
-import { availableForVerification, progressLabel, statusCounts, statusLabel } from '../schemas/acceptance'
+import { availableForVerification, canRecord, describe, observationSummary, precheckNote, progressLabel,
+  recheckHeld, statusCounts, statusLabel, verificationContext } from '../schemas/acceptance'
 
 type Row = ReturnType<typeof outcomeRows>[number]
 const props = defineProps<{
@@ -119,6 +119,11 @@ const visible = computed(() => new Set(matched.value.flatMap(g => g.hits.map(row
 const outside = computed(() => selected.value.filter(id => !visible.value.has(id)))
 const active = computed(() => matched.value.find(group => group.fr.id === current.value) ?? matched.value[0])
 const rows = computed(() => active.value?.hits ?? [])
+const work = (row:Row) => row.work.find(w=>!w.deliveryHistory && w.id===row.run?.task)
+const note = (row:Row) => row.run && precheckNote(row.run,work(row))
+watch(() => rows.value.length===1 ? rows.value[0].c.id : '', id => {
+  if (id && !expanded.value.includes(id)) expanded.value = [...expanded.value,id]
+},{immediate:true})
 const selectable = computed(() => rows.value.filter(workable))
 const choosing = ref(false)
 const selecting = computed(() => props.canWrite && (choosing.value || !!selected.value.length))
@@ -189,7 +194,7 @@ function locate(id: string) {
   })
 }
 defineExpose({
-  locate, selecting, openList,
+  locate, selecting, openList, focusRows:rows,
   showMatches: () => { mobileList.value=true; side.value?.querySelector('.fr-list')?.scrollTo(0,0) },
   outsideIds: () => outside.value,
   outsideAllIds: () => props.entries.filter(row=>row.valid && !visible.value.has(row.c.id)).map(row=>row.c.id),
@@ -247,6 +252,7 @@ function command(action: 'history', run: ProgressRun) {
             <span>{{ group.fr.title }}
               <small v-if="group.hits.some(hasDecision)" class="warn">待决定</small>
               <small v-else-if="group.hits.some(r=>r.outcome==='未通过')" class="warn">未通过</small>
+              <small v-else-if="group.hits.some(r=>phase(r)==='待复验')" class="warn">待复验</small>
             </span>
             <CircleCheck v-if="group.rows.length && group.passed===group.rows.length" class="green" aria-label="已通过" />
             <Clock3 v-else-if="group.hits.some(r=>r.run && isActive(r.run))" class="green" aria-label="执行中" />
@@ -300,11 +306,29 @@ function command(action: 'history', run: ProgressRun) {
               </button>
             </CollapsibleTrigger>
             <CollapsibleContent class="points">
+              <template v-if="verificationContext(row.c).steps && verificationContext(row.c).steps!==describe(row.c)">
+                <small>验证操作</small><p>{{verificationContext(row.c).steps}}</p>
+              </template>
               <template v-if="describe(row.c)"><small>预期结果</small><p>{{ describe(row.c) }}</p></template>
+              <template v-if="verificationContext(row.c).boundary">
+                <small>验证范围</small><p>{{verificationContext(row.c).boundary}}</p>
+              </template>
+              <div v-if="note(row)" class="finding">
+                <b>{{note(row)?.label}} · 任务 #{{work(row)?.number}}</b>
+                <p>{{note(row)?.text}}</p>
+              </div>
               <p v-if="obstacle(row)" class="warn">{{ obstacle(row) }}</p>
+              <p v-if="row.run && observationSummary(row.run)" class="quiet">{{observationSummary(row.run)}}</p>
+              <p v-if="row.run?.priorReason && !row.run.renewal">上次原因 · {{row.run.priorReason}}</p>
               <p v-if="row.run?.reason" class="excerpt">{{ row.run.reason }}</p>
               <p v-if="row.run?.evidence.some(e=>e.stage==='自动写回' && e.result==='passed' && e.receipt)">本机已写回</p>
               <div class="tools">
+                <Button v-if="row.run && canStart && canRecord(row.run,work(row))" variant="outline" :disabled="busy"
+                  @click="emit('progress',{action:'finding',runs:[row.run.id]})">记录实测</Button>
+                <Button v-if="row.run?.renewal?.token && canStart && rows.length>1" variant="outline" :disabled="busy"
+                  @click="emit('progress',{action:'renew',runs:[row.run.id]})">{{row.run.precheckHold ? '修复后复验' : '只核对本条'}}</Button>
+                <Button v-else-if="row.run && canStart && rows.length>1 && recheckHeld(row.run)" variant="outline" :disabled="busy"
+                  @click="emit('progress',{action:'resume',runs:[row.run.id]})">{{row.run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}</Button>
                 <Button v-if="row.run" variant="outline" @click="command('history',row.run)">执行依据</Button>
                 <Button v-else-if="!selecting && available(row)" variant="outline" :disabled="busy" @click="verify([row.c.id])">验收此项</Button>
                 <Button variant="ghost" @click="emit('clause',row.c.id)">原文与关联工作</Button>

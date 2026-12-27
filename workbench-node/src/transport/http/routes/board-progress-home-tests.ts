@@ -1,5 +1,5 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
-import { discoverNativeTests, nativeEnvironment, observeNativeTest, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
+import { discoverNativeTests, nativeEnvironment, observeNativeTest, selectTestClasses, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
 import { hash, type Execution, type Session, type TestCommand } from './board-progress-model.js'
 import { archive, measureOnce, previousObservation, trialReceipt, type Trial } from './board-progress-observations.js'
 import { now } from './acceptance-board-source.js'
@@ -75,8 +75,11 @@ export function measurements(e:Execution, baseline:Version) {
     // transcribe a 60-class Maven selector or invent a command line.
     const selector = (p:NativePlan) => ['test',hash([project,baseline.digest,p.browser?.digest ?? p.argv]).slice(0,20)]
     if (argv[0]==='discover' && (argv.length===1 || (argv.length===2 && /^[1-9][0-9]{0,5}$/.test(argv[1])))) {
-      const entries=available.map(p=>({runner:p.runner,argv:selector(p),count:p.files.length,recommended:p.recommended,
-        tests:p.files.slice(0,12).map(f=>f.split('/').pop()!.slice(0,90))}))
+      const entries=available.map(p=>{
+        const classes=p.runner==='maven' || p.runner==='postgresql'
+        return {runner:p.runner,argv:selector(p),count:p.files.length,recommended:p.recommended,
+          tests:p.files.slice(0,classes?60:12).map((f,i)=> (classes?(i+1)+' ':'')+f.split('/').pop()!.slice(0,classes?50:90))}
+      })
       const {entries:plans,next}=page(entries,Number(argv[1] ?? 0))
       await check()
       return JSON.stringify({plans,total:entries.length,nextArgv:next?['discover',next]:undefined})
@@ -104,6 +107,14 @@ export function measurements(e:Execution, baseline:Version) {
     // A matching unit test is useful alongside a shared service trial; it
     // must not hide the latter from a differently named requirement.
     if (prepare && !argv.length) {
+      // Re-enter the same guarded command with the measured class selection.
+      // A matching receipt should not launch the entire module on recheck.
+      const target=run.followUp?.source && e.batch?.measured?.get(run.followUp.source)
+      if (target && target.argv.length>2) {
+        if (project!==target.project || prepare==='scripts') return ''
+        const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:target.argv})
+        return raw ? JSON.stringify([JSON.parse(raw)]) : ''
+      }
       const plans=new Set([broad ? native.find(p=>p.postgres) : undefined,
         native.find(p=>p.recommended) ?? (broad && native.length===1 ? native[0] : undefined)])
       const summaries=[]
@@ -115,7 +126,8 @@ export function measurements(e:Execution, baseline:Version) {
       }
       return summaries.length ? JSON.stringify(summaries) : ''
     }
-    const plan = (prepare ? native : available).find(p=>hash(selector(p))===hash(argv))
+    const group = (prepare ? native : available).find(p=>hash(selector(p))===hash(argv.slice(0,2)))
+    const plan = group && selectTestClasses(group,argv.slice(2))
     if (prepare && !plan) return ''
     if (!plan) conflict('仅允许执行该仓发现的测试命令。')
     const combined = AbortSignal.any([signal,e.signal])
@@ -147,7 +159,8 @@ export function measurements(e:Execution, baseline:Version) {
       // A measurement belongs to this identity, assignment and exact runner.
       // Only an OS-enforced single-project scope can outlive an unrelated edit.
       const planKey=hash([plan.runner,plan.browser?.digest ?? plan.argv,plan.files])
-      const key = hash(['trial-v5',e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
+      const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v6' : 'trial-v5'
+      const key = hash([schema,e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
         project,dependency(baseline),planKey,environment.stamp])
       const prior = cache.get(key) ?? (independent ? previousObservation(e,key) : undefined)
       if (!prior && ++cost>12) conflict('本条已达本轮测试次数上限。')
@@ -175,13 +188,15 @@ export function measurements(e:Execution, baseline:Version) {
       })
       const failed = cases.filter(c=>!c.passed).length
       const partial = cases.filter(c=>c.partial).length
+      const service = cases.filter(c=>!c.partial && c.service).length
       const skipped = 'skipped' in result ? result.skipped : undefined
       if (!run.evidence.some(r=>r.receipt===receipt && r.combination===baseline.digest)) {
+        if (e.batch && !reused) (e.batch.measured ??= new Map()).set(receipt,{project,argv:[...argv]})
         run.evidence.push({stage:member.entry+' · '+plan.runner,at:now(),result:'unverified',
           detail:(reused?'复用实测 · ':'')+(result.issue ||
             '执行 '+cases.length+' 个用例，失败 '+failed+' 个'+(skipped?'，另跳过 '+skipped+' 个':'')+'，局部证据 '+partial+' 个。'),
           trial:{key,project,runner:plan.runner,plan:planKey,repeatedErrors,environment:environment.stamp,scope:independent?'project':'home',
-            reused,total:cases.length,failed,partial,skipped},
+            reused,total:cases.length,failed,partial,service,skipped},
           combination:baseline.digest,versions:baseline.versions,receipt})
         e.save()
       }
@@ -189,7 +204,7 @@ export function measurements(e:Execution, baseline:Version) {
         assertions:assertions?.slice(0,16),assertionCount:assertions?.length}))
         .sort((a,b)=>Number(a.passed)-Number(b.passed) || Number(a.partial)-Number(b.partial) ||
           Number(b.name.includes(run.clause))-Number(a.name.includes(run.clause)))
-      const summary={receipt,code:result.code,issue:result.issue,total:rows.length,failed,partial,skipped,reused,repeatedErrors}
+      const summary={receipt,code:result.code,issue:result.issue,total:rows.length,failed,partial,service,skipped,reused,repeatedErrors}
       const get=(offset:number)=>{
         const {entries,next}=page(rows,offset)
         return JSON.stringify({...summary,cases:entries,nextArgv:next?['cases',receipt,next]:undefined})

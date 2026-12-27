@@ -49,7 +49,7 @@ export type {
 export type { SandboxLeaseRepository } from './infrastructure/sandbox-lease-repository.js'
 export type { CuaToolCallResult } from './infrastructure/cua-client.js'
 export { homeCommandAvailable, runHomeCommand } from './application/home-command.js'
-export { discoverNativeTests, nativeEnvironment, observeNativeTest, type NativePlan, type TestObservation } from './application/home-tests.js'
+export { discoverNativeTests, nativeEnvironment, observeNativeTest, selectTestClasses, type NativePlan, type TestObservation } from './application/home-tests.js'
 export {
   buildBuiltinGuiGuidance,
   checkAppRedline,

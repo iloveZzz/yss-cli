@@ -82,6 +82,17 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     if (!context || expired.value || pending.value || reading.value) return
     await load(context)
   }
+  // A finding changes the task revision behind a confirmation. Discard
+  // any earlier poll and refresh the counts and tokens before returning.
+  async function refreshFinding() {
+    const context = current()
+    if (!context || expired.value || pending.value) return
+    const ticket = generation
+    query?.abort()
+    pending.value = true
+    try { await load(context) }
+    finally { if (generation === ticket) pending.value = false }
+  }
   async function submit(operation: Operation) {
     const context = current()
     if (!context || expired.value || !view.value || pending.value) return false
@@ -132,5 +143,5 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   useEventListener(window, 'focus', wake)
   useEventListener(document, 'visibilitychange', wake)
   onScopeDispose(clear)
-  return { view, pending, reading, notice, problem, read, submit }
+  return { view, pending, reading, notice, problem, read, refreshFinding, submit }
 }

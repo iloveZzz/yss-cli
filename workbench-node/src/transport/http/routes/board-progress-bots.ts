@@ -195,7 +195,7 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
   }
 }
 
-export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch) {
+function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch) {
   const { attempt, prompt } = original(e.ctx, job.conversation, job.job, job.channel)
   if (
     attempt.bot !== job.bot ||
@@ -253,6 +253,19 @@ export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch) {
     bot.delegation
   )
     conflict('验收回执必须来自独立的只读作业。')
+  return { row, bot, attempt }
+}
+
+export function inspectionModel(ctx: Session['ctx'], job: Dispatch) {
+  if (job.stage !== 'Home 验收' || !job.homeProjects?.length || !job.job) return
+  const { bot } = originalJob({ ctx }, job)
+  const model = fields(fields(bot.requestedRuntime).model)
+  if (typeof model.provider === 'string' && typeof model.id === 'string')
+    return { provider: model.provider, id: model.id }
+}
+
+export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch) {
+  const { row, attempt } = originalJob(e, job)
   const reply = text(row.replyExcerpt)
   // The search excerpt can also be shortened in the middle by the history
   // projection. Never validate that text as though it were an original answer.

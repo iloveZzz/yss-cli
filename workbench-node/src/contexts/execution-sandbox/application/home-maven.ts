@@ -3,7 +3,7 @@ import { lstat, open, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { sha256 } from '../../../protocol.js'
-import { assertionLocations, type Assertion } from './home-assertions.js'
+import { assertionLocations, javaTestSource, type Assertion } from './home-assertions.js'
 import { safePath, safeText } from '../worktree/verification-sources.js'
 
 type Failure = { failureLine?:number; errorCode?:string }
@@ -159,13 +159,14 @@ export async function readMavenCases(root: string, files: string[], suffix: stri
         const simulated = /\b(?:mock\w*|spy\w*|stub\w*|fake\w*|wiremock\w*|inmemory\w*|testdouble\w*)\b|模拟|桩数据/i.test(source)
         // Database availability alone says nothing about the service path.
         // Require a live server, a client call in this case and an HTTP check.
-        const http = /@SpringBootTest\s*\([^)]*\bRANDOM_PORT\b/.test(source) &&
-          /\bHttpClient\b/.test(source) && /\.send(?:Async)?\s*\(/.test(source)
+        const java = javaTestSource(source)
+        const http = /@SpringBootTest\s*\([^)]*\bRANDOM_PORT\b/.test(java.code) &&
+          /\bHttpClient\b/.test(java.code) && /\.send(?:Async)?\s*\(/.test(java.code)
         for (const row of rows) {
           if (row.outcome === 'skipped') continue
           const methodName=/^([\p{L}_$][\p{L}\p{N}_$]*)(?:\([\w., $[\]]*\)\[\d+\])?$/u.exec(row.name)?.[1]
           if (!methodName) continue
-          const methods=[...source.matchAll(new RegExp('\\bvoid\\s+' + methodName.replaceAll('$', '[$]') + '\\s*\\(', 'g'))]
+          const methods=[...java.code.matchAll(new RegExp('\\bvoid\\s+' + methodName.replaceAll('$', '[$]') + '\\s*\\(', 'g'))]
           if (methods.length!==1) {
             // Reported but inherited/ambiguous bodies have no reliable line.
             const title=name.split('.').at(-1)!+'.'+row.name
@@ -174,8 +175,8 @@ export async function readMavenCases(root: string, files: string[], suffix: stri
             continue
           }
           const [method]=methods
-          const body = source.slice(method.index).split(/\n\s*}/, 1)[0]
-          const assertions=assertionLocations(path,source,method.index,method.index+body.length)
+          const body = java.method(method.index)
+          const assertions=assertionLocations(path,source,method.index,method.index+body.length,body)
             .filter(a=>row.outcome==='passed' || a.line===row.failureLine)
           const partial = simulated || !assertions.length
           const service=http && /\b(?:request|send|post|get|put|patch|delete)\s*\(\s*"(?:(?:GET|POST|PUT|PATCH|DELETE)"|\/api\/)/.test(body) &&

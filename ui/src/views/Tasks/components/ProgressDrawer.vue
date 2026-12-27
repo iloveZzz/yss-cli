@@ -2,7 +2,8 @@
 import { computed, useTemplateRef } from 'vue'
 import { ArrowUpRight, Bot, ChevronRight, CircleCheck, CircleDashed, CircleX, FolderGit2, Pause, Play, Settings2, Square } from '@lucide/vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { progressLabel } from '../schemas/acceptance'
+import PrecheckPanel from './PrecheckPanel.vue'
+import { canRecord, precheckNote, progressLabel, recheckHeld, trialSummary } from '../schemas/acceptance'
 import { Button } from '@/components/ui/button'
 import type { ProgressEvidence, ProgressJob, ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import type { BoardSnapshot } from '@/services/acceptance-board'
@@ -21,7 +22,7 @@ const props = defineProps<{
   panel: ProgressPanel; view: ProgressView; reader?: Reader; board: BoardSnapshot; busy: boolean; canWrite: boolean
 }>()
 const emit = defineEmits<{
-  progress:[action:ProgressIntent]; projects:[]; submit:[operation:ProgressOperation]; cancel:[]; open:[id:string]
+  progress:[action:ProgressIntent]; record:[text:string,category:'observation'|'counterexample']; projects:[]; submit:[operation:ProgressOperation]; cancel:[]; open:[id:string]
   job:[job:ProgressJob, task:string]; channel:[project:string]; verifier:[project:string, acceptance:boolean]
 }>()
 const plan = useTemplateRef<InstanceType<typeof ProgressPlan>>('plan')
@@ -67,7 +68,9 @@ const lastRuns = computed(() => latestRuns(props.view.runs))
 defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
 </script>
 <template>
-  <ProgressPlan v-if="panel.mode!=='runs' && !tracked" ref="plan" :panel="panel" :view="view" :reader="reader" :board="board" :busy="busy"
+  <PrecheckPanel v-if="panel.mode==='renew' || panel.mode==='finding'" :panel="panel" :runs="runs" :view="view" :reader="reader"
+    :board="board" :busy="busy" @record="(text,category)=>emit('record',text,category)" @submit="emit('submit',$event)" @cancel="emit('cancel')" />
+  <ProgressPlan v-else-if="panel.mode!=='runs' && !tracked" ref="plan" :panel="panel" :view="view" :reader="reader" :board="board" :busy="busy"
     @submit="emit('submit',$event)" @cancel="emit('cancel')" @open="emit('open',$event)" @progress="emit('progress',$event)"
     @channel="emit('channel',$event)" @projects="emit('projects')" @verifier="(project,acceptance)=>emit('verifier',project,acceptance)" />
   <div v-else class="acb-scroll delivery-detail" tabindex="-1">
@@ -87,6 +90,7 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
             任务 #{{linkedWork(run,board.tasks)?.number}}
           </button>
         </div>
+        <p v-if="run.followUp" class="run-reason">自动补验 · {{localTime(run.followUp.at)}} · {{run.followUp.reason}}</p>
         <small v-if="run.config?.automatic">{{memberName(view,run.config.reviewer)}} · {{ run.config.verificationOnly ? '仅验收' : '研发与验收' }}</small>
         <Collapsible v-if="run.reason.length>110" class="run-reason" :class="{attention:needsDecision(run)}">
           <CollapsibleTrigger class="reason-toggle">查看完整原因<ChevronRight class="disclosure" /></CollapsibleTrigger>
@@ -94,8 +98,18 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
           <CollapsibleContent><p>{{run.reason}}</p></CollapsibleContent>
         </Collapsible>
         <p v-else-if="run.reason" class="run-reason" :class="{attention:needsDecision(run)}">{{run.reason}}</p>
+        <p v-if="run.priorReason && run.priorReason!==run.reason" class="run-reason">上次记录 · {{run.priorReason}}</p>
+        <template v-for="note in [precheckNote(run,linkedWork(run,board.tasks))]" :key="note?.at">
+          <p v-if="note">{{note.label}} · {{note.text}}</p>
+        </template>
         <small v-if="!run.config?.automatic && run.round && canResume(run)">继续复验保留原返修次数。</small>
         <div v-if="canWrite && lastRuns.get(run.clause)?.id === run.id" class="acb-line">
+          <Button v-if="run.renewal?.token" :disabled="busy" @click="emit('progress',{action:'renew',runs:[run.id]})">{{run.precheckHold ? '修复后复验' : '核对本条委托'}}</Button>
+          <Button v-else-if="recheckHeld(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
+            {{run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}
+          </Button>
+          <Button v-if="canRecord(run,linkedWork(run,board.tasks))" variant="outline" :disabled="busy"
+            @click="emit('progress',{action:'finding',runs:[run.id]})">记录实测</Button>
           <Button v-if="!run.config?.automatic && (isActive(run) || run.phase==='waiting')" variant="outline" :disabled="busy" @click="emit('progress',{action:'pause',runs:[run.id]})"><Pause />暂停</Button>
           <Button v-else-if="!run.config?.automatic && canResume(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
             <Play />{{run.phase==='failed' ? '核对反例并复验' : view.authorizedClauses?.includes(run.clause) ? '继续推进' : '重新授权并继续'}}
@@ -158,6 +172,7 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
               :run="run.id" :receipt="item.check.source" :check="item.receipt" />
             <small v-if="item.missing?.length">未覆盖的检查项 {{item.missing.join('、')}}</small>
             <p v-for="(text,index) in item.missingText" :key="index">预期 {{item.missing?.[index]}} · {{text}}</p>
+            <p v-if="item.trial && item.trial.service!==undefined">{{trialSummary(item.trial)}}</p>
             <small v-if="item.trial">{{item.trial.scope==='project'?'工程独立观察':'按整个 Home 核对'}} · {{item.trial.reused?'复用已有实测':'本次执行'}}</small>
             <small v-for="issue in item.trial?.repeatedErrors" :key="issue.code">{{issue.count}} 个用例返回相同错误 · {{issue.code}}，先核对共同前提。</small>
             <TrialCases v-if="item.trial && item.receipt && reader?.version" :spec="reader.specId" :version="reader.version" :run="run.id" :receipt="item.receipt" />

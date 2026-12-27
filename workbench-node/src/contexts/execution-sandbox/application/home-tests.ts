@@ -101,6 +101,21 @@ export async function discoverNativeTests(root:string, files:string[], target?:{
   return plans
 }
 
+// Only the positions of classes in this exact server-generated plan may
+// narrow it. No additional Maven argument or model-provided path is used.
+export function selectTestClasses(plan:NativePlan, positions:string[]): NativePlan | undefined {
+  if (!positions.length) return plan
+  if ((plan.runner!=='maven' && plan.runner!=='postgresql') || positions.length>plan.files.length ||
+      positions.some(n=>!/^([1-9]|[1-5]\d|60)$/.test(n))) return
+  const picks = new Set(positions.map(Number))
+  const files = plan.files.filter((_,i)=>picks.has(i+1))
+  if (files.length!==positions.length) return
+  const moduleIndex = plan.argv.indexOf('-pl')
+  const [batch] = mavenBatches(moduleIndex<0 ? '' : plan.argv[moduleIndex+1], files)
+  if (!batch || batch.files.length!==files.length) return
+  return { ...plan, argv:batch.argv, files }
+}
+
 async function readCases(root:string, plan:NativePlan, output:string) {
   const rows:TestObservation[] = []
   let skipped=0

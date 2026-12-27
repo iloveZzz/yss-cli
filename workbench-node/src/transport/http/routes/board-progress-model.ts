@@ -82,11 +82,13 @@ export const pauseToken = (run:State) =>
 
 // A commit is a test input, not a new identity or a new write permission.
 // Keep the original actor, worktrees, branches, Home membership and seats pinned.
-export function verificationScope(s:Session) {
+export function verificationScope(s:Session, comparisonTag?:string) {
   const {binding,config}=s
   if (!binding.home?.command || !binding.locations || !config.automatic || !config.verificationOnly ||
       binding.home.developer || config.targets.length || binding.home.permission!=='fullAccess') return
-  return hash([s.identity,s.spec,s.version,config,{...binding,checkouts:binding.locations}])
+  const review = comparisonTag ? { ...binding.review, tag: comparisonTag } : binding.review
+  return hash([s.identity,s.spec,s.version,config,{...binding,checkouts:binding.locations,
+    review,host:comparisonTag ? review : binding.host}])
 }
 
 // Old records do not carry that narrower scope. Never infer a grant from a
@@ -99,6 +101,22 @@ export function currentTarget(r:State,s:Session) {
       r.jobs.some(j=>j.channel!==s.binding.review.channel || j.bot!==s.binding.review.bot ||
         j.conversation!==s.binding.review.conversation || j.stage!=='Home 验收')) return
   return hash(['verify-current',hash(r),s.identity,s.spec,s.version,s.binding,verificationScope(s)])
+}
+
+export function attached(board: Board, run: State) {
+  const task = board.tasks.find((t) => t.id === run.task)
+  if (task?.scope?.spec !== run.spec || task.scope.version !== run.version || !task.scope.clauses.includes(run.clause))
+    return
+  return task.delivery?.find(
+    (d) =>
+      d.run === run.id &&
+      d.version === run.version &&
+      d.clause === run.clause &&
+      (d.partial
+        ? (!task.executor || task.executor === 'human' || (task.executor === d.bot && task.channel === d.channel)) &&
+          !!d.projects?.length && d.projects.every((project) => run.projects.includes(project))
+        : d.bot === task.executor && d.channel === task.channel)
+  )
 }
 
 export function canInspectCurrent(r:State,s:Session,command:ProgressRequest) {
@@ -137,13 +155,13 @@ export function projectRun(run: State): ProgressRun {
     run.config?.automatic && !run.needsDecision && run.evidence.at(-1)?.detail === reason &&
     run.evidence.at(-1)?.result === 'unverified' ? 'evidence' : undefined) : undefined
   return { id, clause, task, phase, reason, round, updated, projects, evidence, jobs, blocker, needsDecision: run.needsDecision,
-    config:run.config, batch:run.batch, issued:run.issued, token:hash(run), gap:run.gap ?? (blocker==='evidence' && /真实.{0,5}服务|服务.{0,5}实测|联调环境/.test(reason) ? 'service' : undefined), events:run.events,
+    followUp:run.followUp, config:run.config, batch:run.batch, issued:run.issued, token:hash(run), gap:run.gap ?? (blocker==='evidence' && /真实.{0,5}服务|服务.{0,5}实测|联调环境/.test(reason) ? 'service' : undefined), events:run.events,
     pauseToken:active(run) ? pauseToken(run) : undefined }
 }
 export type Session = {
   // An interactive command can cover multiple clauses. Neither this cache nor
   // the selected set survives a new command, restart, or revoked authorization.
-  batch?: { selected: Set<string>; observations: Map<string, string>; sessions?: Map<string, Session>; followed?:Set<string> }
+  batch?: { selected: Set<string>; observations: Map<string, string>; sessions?: Map<string, Session>; followed?:Set<string>; measured?:Map<string,{project:string; argv:string[]}> }
   ctx: Services
   identity: string
   allowed: Set<string>

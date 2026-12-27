@@ -148,6 +148,7 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
       }
       const cmd = input?.command
       const action = cmd?.action
+      if (selected && action?.kind === 'finding') inaccessible()
       if (action?.kind === 'attempt' || action?.kind === 'receive' || action?.kind === 'adopt') inaccessible()
       const personal =
         action?.kind === 'create'

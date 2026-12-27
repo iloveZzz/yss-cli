@@ -83,6 +83,7 @@ export type ProgressTrial = {
   repeatedErrors?:{code:string; count:number}[]
   total:number
   partial:number
+  service?:number
   failed:number
   skipped?:number
   reused:boolean
@@ -110,6 +111,11 @@ export type ProgressRun = {
   pauseToken?: string
   /** Explicit, current-Home verification for a pre-upgrade, read-only assignment. */
   currentTarget?: string
+  /** An explicit comparison, limited to an unchanged original inspection scope. */
+  renewal?: { group: string; previous: string; current: string; token?: string }
+  precheckHold?: boolean
+  priorReason?: string
+  followUp?: { at: string; reason: string; source?: string }
   gap?: 'service'|'assertion'|'environment'
   events?: { at:string; action:'start'|'resume'|'pause'|'stop'; batch:string }[]
   needsDecision?: boolean

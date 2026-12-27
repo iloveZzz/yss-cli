@@ -35,7 +35,8 @@ export function canReadDelivery(ctx: BoardContext, row: BoardDelivery) {
 export function deliveryProjection(ctx: BoardContext, task: Work, manage: boolean) {
   return {
     delivery: task.delivery?.filter((d) => canReadDelivery(ctx, d)),
-    log: manage ? task.log.filter((l) => !l.delivery || canReadDelivery(ctx, l.delivery)) : [],
+    log: manage ? task.log.filter((l) => (!l.delivery || canReadDelivery(ctx, l.delivery)) &&
+      (!l.finding || (!ctx.shared && l.finding.projects.every(p => ctx.can(ctx.actor, p, 'view'))))) : [],
   }
 }
 

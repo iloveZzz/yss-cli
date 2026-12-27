@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { AlertTriangle, CircleCheck, Clock3 } from '@lucide/vue'
 import { workStatus, type Work } from '@/services/acceptance-board'
-const props = defineProps<{ task: Work }>()
+const props = defineProps<{ task: Work; nextShownBelow?: boolean }>()
 const issue = computed(() => {
   const t = props.task
   if (t.blocked) return t.blocked
@@ -26,7 +26,7 @@ const issue = computed(() => {
       <strong>任务{{ task.stage }}{{ task.stage === '已结束' ? ' · ' + workStatus(task) : '' }}</strong>
       <small>负责人 · {{ task.owner === 'local' ? '我' : task.owner }}</small>
     </div>
-    <p>{{ task.stage === '已结束' ? task.next : issue || task.next }}</p>
+    <p v-if="!nextShownBelow || issue || task.stage === '已结束'">{{ task.stage === '已结束' ? task.next : issue || task.next }}</p>
     <small v-if="task.stage === '已结束' && issue">{{ issue }}</small>
     <small v-if="task.unsynced">尚未同步，恢复连接后核对原请求</small>
     <slot />

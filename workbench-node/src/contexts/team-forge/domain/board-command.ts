@@ -81,6 +81,8 @@ export const command = z.strictObject({
       signoffs: signoffs.optional(),
     }),
     z.strictObject({ kind: z.literal('defineSignoffs'), signoffs }),
+    z.strictObject({ kind: z.literal('finding'), version: id, run: id, clause: id, observation: note,
+      category: z.enum(['observation', 'counterexample']) }),
     z.strictObject({
       kind: z.literal('bind'),
       ...binding,
