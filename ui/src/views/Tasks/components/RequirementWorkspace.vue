@@ -200,9 +200,21 @@ defineExpose({
   outsideAllIds: () => props.entries.filter(row=>row.valid && !visible.value.has(row.c.id)).map(row=>row.c.id),
 })
 watch(() => active.value?.fr.id, () => { showGoal.value = false; pane.value?.scrollTo(0, 0) })
-function openList() {
+function openList(anchor?:string) {
+  // Keep the open condition in context without clearing a filter or hiding the list on small screens.
+  if (anchor) {
+    const target = matched.value.find(g=>g.fr.id===current.value && g.hits.some(r=>r.c.id===anchor)) ??
+      matched.value.find(g=>g.hits.some(r=>r.c.id===anchor))
+    if (target) {
+      current.value=target.fr.id
+      expanded.value=toggle(expanded.value,[anchor],true)
+    }
+  }
   mobileList.value = true
-  void nextTick(() => side.value?.querySelector('input')?.focus())
+  void nextTick(() => {
+    side.value?.querySelector('input')?.focus()
+    if (anchor) side.value?.querySelector<HTMLElement>('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
+  })
 }
 function clearFilters(focus = true) {
   query.value = status.value = ''

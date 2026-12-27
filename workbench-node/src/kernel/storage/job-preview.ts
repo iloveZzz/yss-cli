@@ -31,7 +31,12 @@ function compare(left: string, right: string) {
 }
 
 function scopedJobs(store: WorkbenchStore, projectId?: string) {
-  const jobs = store.extensionRows('job').filter(historicalJob).map(job => jobRecord.parse(job))
+  const jobs = store.extensionRows('job').filter(historicalJob).map(job => {
+    // Old maintenance receipts have no project roots. Read them in place
+    // without rewriting the receipt or relaxing validation for project jobs.
+    const local = job.kind === 'backup' || job.kind === 'restore' || job.kind === 'storageMaintenance'
+    return jobRecord.parse(local && job.roots === undefined ? { ...job, roots: [] } : job)
+  })
   if (projectId === undefined) return jobs
   const project = store.find('projects', projectId)
   if (!project?.active) return []

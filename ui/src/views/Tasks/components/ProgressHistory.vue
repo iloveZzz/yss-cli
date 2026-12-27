@@ -54,7 +54,7 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
 </script>
 <template>
   <div class="timeline">
-    <header><h3>执行时间线</h3><span v-if="last">最近更新 {{stamp(last)}}</span></header>
+    <header><h3>执行时间线</h3><span v-if="last">执行更新于 {{stamp(last)}}</span></header>
     <ol v-if="events.length">
       <li v-for="item in events" :key="item.key">
         <time :datetime="item.at">{{stamp(item.at)}}</time>

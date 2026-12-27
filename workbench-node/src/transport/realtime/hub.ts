@@ -127,8 +127,14 @@ export class RealtimeHub {
       }
       const writeNow = () => {
         if (response.writableEnded || response.destroyed) return
-        if (!verify()) return
-        if (!response.write(JSON.stringify(this.ctx.sourceState(request.get('authorization'))) + '\n')) {
+        // The coalescing timer runs outside Express's error boundary.
+        try {
+          if (!verify()) return
+          if (!response.write(JSON.stringify(this.ctx.sourceState(request.get('authorization'))) + '\n')) {
+            response.destroy()
+          }
+        } catch {
+          if (!response.headersSent) return response.status(503).end()
           response.destroy()
         }
       }
@@ -476,9 +482,14 @@ export class RealtimeHub {
           return valid
         }
         const pushLegacy = () => {
-          if (!check()) return
-          if (topicDisposers.size > 0) return
-          sendSafe(this.ctx.sourceState(credential))
+          if (ws.readyState !== ws.OPEN) return
+          try {
+            if (!check() || topicDisposers.size > 0) return
+            sendSafe(this.ctx.sourceState(credential))
+          } catch {
+            // A failed projection must not bring down every desktop session.
+            ws.close(1011, 'Workbench state unavailable')
+          }
         }
         offAnyChange = this.ctx.bus.onAny(pushLegacy)
         offVerify = this.ctx.bus.onVerify(() => { check() })

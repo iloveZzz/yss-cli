@@ -24,7 +24,7 @@ import {
   Inbox,
   SlidersHorizontal,
 } from '@lucide/vue'
-import { editionActions, editionState, supplements } from '../schemas/acceptance'
+import { editionActions, editionState, statusLabel, supplements } from '../schemas/acceptance'
 import AcceptanceResults from './AcceptanceResults.vue'
 import EditionContext from './EditionContext.vue'
 import ProgressAction from './ProgressAction.vue'
@@ -62,13 +62,15 @@ const progressMissing = computed(() => readerMissing.value || (!!props.reader?.v
 const router = useRouter()
 const route = useRoute()
 const workspace = ref<InstanceType<typeof RequirementWorkspace>>()
+const resultList = ref<InstanceType<typeof AcceptanceResults>>()
 const browsing = ref(false)
 const resultGroup = ref('')
 async function showRequirements(id?:string) {
+  const anchor = resultList.value?.currentClause()
   browsing.value=true
   await nextTick()
   if (id) workspace.value?.locate(id)
-  else workspace.value?.openList()
+  else workspace.value?.openList(anchor)
 }
 function showOverview() {
   browsing.value=false
@@ -266,7 +268,16 @@ const overview = computed(() => hasOverview.value && !browsing.value && !selecte
 const primary = computed(() => {
   const general = edition.value?.primary
   if (tab.value!=='scope' || general?.icon==='pause') return general
-  if (overview.value) return general?.intent.action==='renew' ? undefined : general
+  if (overview.value) {
+    if (general?.intent.action!=='renew') return general
+    // After setting aside an exception, offer the original preview for one unambiguous remaining group.
+    if (resultGroup.value!=='待复验' || decisionCount.value!==1 ||
+        !validRows.value.some(row=>row.run && statusLabel(row.run)==='待复验')) return
+    const ids = new Set(general.intent.runs)
+    if (ids.size===exceptions.value.length && exceptions.value.every(r=>ids.has(r.id) && !r.precheckHold && r.renewal?.token))
+      return {...general,label:'核对另外 '+ids.size+' 条委托'}
+    return
+  }
   if (!props.delivery || !workspace.value) return
   return editionActions(workspace.value.focusRows.filter(row=>row.valid),props.delivery,false).primary
 })
@@ -404,6 +415,7 @@ const totals = computed(() => ({
   inbox: progressMissing.value ? undefined : decisionTotal.value,
 }))
 defineExpose({totals,rememberView, outsideIds: () => workspace.value?.outsideIds() ?? [],
+  showFinding: (run:string) => resultList.value?.showFinding(run),
   locate: (id:string) => showRequirements(id), showClause: (id:string) => switchTab('scope',id)})
 const kanban = computed(() => f.value.mode === '看板')
 const planGroups = computed(() => {
@@ -493,7 +505,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       <LoadingIndicator v-if="loadingProgress" active label="正在核对本版进度…" />
       <template v-else-if="local && delivery && validRows.length">
         <b>{{statusMessage}}</b>
-        <span v-if="decisionCount && overview && tab==='scope'">{{decisionCount}} 组 · {{exceptions.length}} 条</span>
+        <span v-if="decisionCount && overview && tab==='scope'">{{decisionCount}} 组 · 涉及 {{exceptions.length}} 条</span>
         <button v-else-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 组待决定 · {{exceptions.length}} 条<ChevronRight /></button>
         <span v-else-if="observedCount && edition?.runs.some(r=>isActive(r))">{{observedCount}} 条已有实测记录</span>
         <span v-else-if="edition?.runs.length && !edition.runs.some(r=>isActive(r))">没有需要你决定的事项</span>
@@ -505,7 +517,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     </div>
   </header>
   <template v-if="tab==='scope' && !loadingProgress">
-    <AcceptanceResults v-if="reader && overview" v-model="resultGroup" :reader="reader" :entries="validRows" :can-write="canWrite" :busy="busy"
+    <AcceptanceResults v-if="reader && overview" ref="resultList" v-model="resultGroup" :reader="reader" :entries="validRows" :can-write="canWrite" :busy="busy"
       @progress="emit('progress',$event)" @show-requirements="showRequirements" />
     <template v-else-if="reader">
     <button v-if="hasOverview && !selected.length" class="back-overview" @click="showOverview"><ListFilter />按原因查看</button>

@@ -22,7 +22,7 @@ import type { ProgressJob } from '@yss/protocol/board-progress'
 import { useBoardProgress } from '../hooks/useBoardProgress'
 import { controlRequest } from '@/features/acceptance-board'
 import ProgressAction from './ProgressAction.vue'
-import { editionActions, canRecord, availableForVerification } from '../schemas/acceptance'
+import { editionActions, canRecord, progressLabel, promotableObservation, availableForVerification } from '../schemas/acceptance'
 import { canResume, exiting, fullScope, currentReceipt, outcomeRows, inScope, selectedScope, requirementScope, type ProgressIntent, type ProgressPanel, type ProgressOperation } from '../schemas/delivery'
 import type { IntakeSession, IntakeView } from '../hooks/useIntake'
 import { takeBoardReturn, tripAccess, visitFromBoard, type BoardFrame, type ProgressDraft } from '../hooks/boardReturn'
@@ -161,12 +161,10 @@ function forgetRegistration(key: string) {
 }
 async function checkRequest() {
   const cmd = uncertain.value
+  const panel = progressPanel.value
   const id = await retry()
   if (id && cmd?.action.kind === 'finding') {
-    const panel = progressPanel.value
-    await refreshFinding()
-    if (panel?.mode==='finding' && progressPanel.value===panel) back()
-    feedback.value = cmd.action.clause+' 实测记录已保存，正式结论未变。'
+    await findingSaved(cmd.action,id,panel)
   }
   if (id && cmd?.action.kind === 'stage') {
     progressDrafts.delete(id)
@@ -385,9 +383,20 @@ function progressIntent(intent: ProgressIntent) {
     const task = data.value.tasks.find(t=>t.id===runs[0].task)
     if (intent.action==='finding' && (runs.length!==1 || !canRecord(runs[0],task))) return
     if (intent.action==='renew' && (runs.length>1000 || runs.some(r=>!r.renewal?.token || r.renewal.group!==runs[0].renewal?.group))) return
-    return deliverySheet({mode:intent.action, runs:intent.runs, tokens, scope:selectedScope(runs.map(r=>r.clause)),
+    const panel:ProgressPanel = {mode:intent.action, runs:intent.runs, tokens, scope:selectedScope(runs.map(r=>r.clause)),
       currentTargets:intent.action==='renew' ? Object.fromEntries(runs.map(r=>[r.id,r.renewal!.token!])) : undefined,
-      taskRevision:task?.revision})
+      taskRevision:task?.revision}
+    if (intent.action==='finding' && intent.promote) {
+      const saved = promotableObservation(runs[0],task)
+      if (mode.value || props.reading || props.view!=='scope' || !task?.scope || task.scope.spec!==reader.value?.specId ||
+          task.scope.version!==reader.value?.version || !saved || saved.revision!==intent.promote.revision ||
+          saved.token!==intent.promote.token || saved.observation!==intent.promote.observation) {
+        error.value = '任务或实测已变化，请核对最新记录。'
+        return
+      }
+      return void recordFinding(saved.observation,'counterexample',panel)
+    }
+    return deliverySheet(panel)
   }
   if (intent.action === 'resume' && runs.every(r => r.config?.automatic)) {
     if (!runs.every(canResume)) {
@@ -405,8 +414,8 @@ function progressIntent(intent: ProgressIntent) {
   }
   deliverySheet({mode:intent.action==='history'?'runs':intent.action, runs:intent.runs, tokens, scope:selectedScope(runs.map(r=>r.clause))})
 }
-async function recordFinding(observation:string, category:'observation'|'counterexample') {
-  const panel = progressPanel.value
+async function recordFinding(observation:string, category:'observation'|'counterexample', inline?:ProgressPanel) {
+  const panel = inline ?? progressPanel.value
   const item = delivery.value?.runs.find(r=>r.id===panel?.runs?.[0])
   const task = data.value?.tasks.find(t=>t.id===item?.task)
   if (deliveryBusy.value || !canWrite.value || team.value || panel?.mode!=='finding') return
@@ -415,13 +424,34 @@ async function recordFinding(observation:string, category:'observation'|'counter
     error.value = '验收条件或任务已变化，请返回重新核对。'
     return
   }
-  const id = await run({kind:'finding',version:task.scope.version,run:item.id,clause:item.clause,observation,category},task)
-  if (id && progressPanel.value===panel) {
-    await refreshFinding()
-    if (progressPanel.value!==panel) return
-    back()
-    feedback.value = item.clause+(category==='counterexample' ? ' 反例' : ' 实测')+'已记入任务 #'+task.number+'，正式结论未变。'
+  feedback.value = ''
+  const command = {kind:'finding' as const,version:task.scope.version,run:item.id,clause:item.clause,observation,category}
+  const id = await run(command,task)
+  if (id) await findingSaved(command,id,inline ? undefined : panel)
+}
+async function findingSaved(command:Extract<BoardAction,{kind:'finding'}>, id:string, panel?:ProgressPanel) {
+  const current = () => props.active && !team.value && progressPanel.value===panel &&
+    data.value?.tasks.find(t=>t.id===id && t.scope?.version===command.version)
+  if (!current()) return
+  await refreshFinding()
+  const task = current()
+  if (!task) return
+  const counter = command.category==='counterexample'
+  // Stay in nested task and evidence views. Only follow a direct save on this edition's results.
+  if (counter && !props.reading && props.view==='scope' && !stack.value.length && (!mode.value || panel?.mode==='finding') &&
+    task.scope?.spec===reader.value?.specId && command.version===reader.value?.version) {
+    const saved = await rows.value?.showFinding(command.run)
+    if (!current()) return
+    if (saved) {
+      if (panel) focus.value = saved
+      else saved.focus({preventScroll:true})
+      saved.scrollIntoView({block:'nearest'})
+    }
   }
+  if (panel?.mode==='finding') back()
+  const status = delivery.value?.runs.find(r=>r.id===command.run)
+  const result = counter && status?.precheckHold && progressLabel(status)==='待复验' ? '，已单列待复验' : !status ? '，进度待刷新' : ''
+  feedback.value = command.clause+(counter ? ' 反例' : ' 实测')+'已记入任务 #'+task.number+result+'。正式结论未变。'
 }
 function deliveryJob(job:ProgressJob, task:string) {
   visit({path:'/bots',query:{conversation:job.conversation,round:job.job,board:task || undefined}},route.fullPath)
@@ -763,6 +793,7 @@ function show(next: string, id = '', clause = '') {
   mode.value = next
   if (stack.value.length) void nextTick(() => {
     pane()?.scrollTo(0,0)
+    if (next===progressMode && progressPanel.value?.mode==='finding' && pane()?.querySelector('textarea:focus')) return
     document.querySelector<HTMLElement>('.acb-back')?.focus({preventScroll:true})
   })
   taskId.value = id
@@ -1127,7 +1158,7 @@ async function saveChannel(settings:ChannelSettings) {
         <ProgressDrawer v-if="progressPanel && delivery && (deliverySource || origin) && contextBoard && (canWrite || progressPanel.mode==='runs')" ref="progressDrawer"
           :can-write="canWrite"
           :key="progressPanel.mode + associationKey" :panel="progressPanel" :view="delivery" :board="contextBoard" :reader="origin ? undefined : deliverySource"
-          :busy="deliveryBusy" @open="open" @cancel="back" @progress="progressIntent" @submit="executeDelivery" @record="recordFinding" @projects="registerImplementation"
+          :busy="deliveryBusy" :uncertain="!!uncertain && !writing" @open="open" @cancel="back" @progress="progressIntent" @submit="executeDelivery" @record="recordFinding" @projects="registerImplementation"
           @channel="deliveryChannel" @verifier="deliveryVerifier" @job="deliveryJob" />
         <p v-else class="acb-scroll" role="status">{{deliveryError || '正在核实范围和权限…'}}</p>
         <ProjectForm v-if="!dshReadOnlyView && !origin && canWrite" v-model="registrationOpen" :revision="catalog?.revision"

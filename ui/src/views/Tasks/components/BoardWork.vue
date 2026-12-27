@@ -94,6 +94,14 @@ const currentDelivery = computed(() => t.value.delivery?.map(item => {
     reason:run?.phase === 'passed' ? '' : run?.reason ?? item.reason, renewal:run?.renewal?.token, held:run?.precheckHold,
     note:run && precheckNote(run,t.value) }
 }))
+const heldFinding = computed(() => currentDelivery.value?.some(item=>item.held && item.note?.recorded))
+const earlierWait = computed(() => {
+  const task = t.value
+  if (!heldFinding.value || task.stage!=='等待中' || task.blocked || !task.next || task.delivery?.length!==1 || task.scope?.clauses.length!==1) return false
+  const last = task.log.at(-1)
+  return last?.finding?.category==='counterexample' && last.finding.run===task.delivery[0].run &&
+    last.finding.observation!==task.next && task.log.findLast(entry=>!entry.finding)?.label==='等待中 · '+task.next
+})
 const ended = computed(() => t.value.stage === '已结束')
 const last = computed(() => t.value.attempts.at(-1))
 const source = shallowRef<Reader>()
@@ -181,7 +189,7 @@ const offerBot = computed(() => props.canAdvance && manage.value && !isPrivatePl
 const primaryAction = computed(() => {
   if (delivering.value || t.value.deliveryHistory || ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
   if (pendingBot.value || (!t.value.personal && !t.value.executor && t.value.stage === '待开始')) return ''
-  if (t.value.stage === '等待中') return '解除等待'
+  if (t.value.stage === '等待中') return heldFinding.value ? '仅解除任务等待' : '解除等待'
   if (t.value.stage === '待开始') return t.value.personal ? '开始跟进' : '开始处理'
   return t.value.stage === '待确认' ? '查看并更新进度' : '更新进度'
 })
@@ -375,7 +383,8 @@ function sendReview() {
     >
     <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
     <small v-if="t.deliveryHistory">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
-    <BoardStatus v-else :task="t" :next-shown-below="currentDelivery?.some(item => item.note?.recorded && item.note.text === t.next)">
+    <BoardStatus v-else :task="t" :next-shown-below="earlierWait || currentDelivery?.some(item => item.note?.recorded && item.note.text === t.next)">
+      <details v-if="earlierWait"><summary>查看原等待说明</summary><p class="whitespace-pre-line">{{t.next}}</p></details>
       <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
       <small v-if="t.completion">本轮完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}</small>
       <span v-if="t.comparison">{{ t.comparison }}</span>
@@ -689,7 +698,8 @@ function sendReview() {
             关联 {{ p.scenario }} · {{ p.observation }}
           </button>
         </details>
-        <small v-else class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' : '暂无关联证据') }}</small>
+        <small v-else class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' :
+          currentDelivery?.some(item=>item.note?.recorded) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>
         <details v-if="manage && !t.personal && team && (!ended || t.result === '成功')">
           <summary>送验指定分支</summary>
           <div class="acb-box">

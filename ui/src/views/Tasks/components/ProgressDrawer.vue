@@ -19,7 +19,7 @@ import ProgressPlan from './ProgressPlan.vue'
 import ProgressList from './ProgressList.vue'
 
 const props = defineProps<{
-  panel: ProgressPanel; view: ProgressView; reader?: Reader; board: BoardSnapshot; busy: boolean; canWrite: boolean
+  panel: ProgressPanel; view: ProgressView; reader?: Reader; board: BoardSnapshot; busy: boolean; canWrite: boolean; uncertain?: boolean
 }>()
 const emit = defineEmits<{
   progress:[action:ProgressIntent]; record:[text:string,category:'observation'|'counterexample']; projects:[]; submit:[operation:ProgressOperation]; cancel:[]; open:[id:string]
@@ -69,7 +69,7 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
 </script>
 <template>
   <PrecheckPanel v-if="panel.mode==='renew' || panel.mode==='finding'" :panel="panel" :runs="runs" :view="view" :reader="reader"
-    :board="board" :busy="busy" @record="(text,category)=>emit('record',text,category)" @submit="emit('submit',$event)" @cancel="emit('cancel')" />
+    :board="board" :busy="busy" :uncertain="uncertain" @record="(text,category)=>emit('record',text,category)" @submit="emit('submit',$event)" @cancel="emit('cancel')" />
   <ProgressPlan v-else-if="panel.mode!=='runs' && !tracked" ref="plan" :panel="panel" :view="view" :reader="reader" :board="board" :busy="busy"
     @submit="emit('submit',$event)" @cancel="emit('cancel')" @open="emit('open',$event)" @progress="emit('progress',$event)"
     @channel="emit('channel',$event)" @projects="emit('projects')" @verifier="(project,acceptance)=>emit('verifier',project,acceptance)" />

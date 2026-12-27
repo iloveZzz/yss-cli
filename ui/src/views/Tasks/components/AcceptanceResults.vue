@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { CheckCircle2, ChevronDown, CircleAlert, CirclePause, Clock3, FileSearch, Flag, GitCompare, ListChecks, Activity } from '@lucide/vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Button } from '@/components/ui/button'
 import type { Reader } from '@/services/spec-reader'
 import RenewalNotice from './RenewalNotice.vue'
-import { canRecord, describe, nextStep, observationSummary, precheckNote, recheckHeld, statusLabel, supplements, verificationContext, type Row } from '../schemas/acceptance'
-import { type ProgressIntent } from '../schemas/delivery'
+import { canRecord, describe, nextStep, observationSummary, precheckNote, promotableObservation, recheckHeld, statusLabel, supplements, verificationContext, type Row } from '../schemas/acceptance'
+import { runGroups, type ProgressIntent } from '../schemas/delivery'
 
 const props = defineProps<{ reader:Reader; entries:Row[]; busy:boolean; canWrite:boolean }>()
 const emit = defineEmits<{ showRequirements:[clause?:string]; progress:[intent:ProgressIntent] }>()
 const selected = defineModel<string>({required:true})
 const open = ref('')
+const detail = useTemplateRef<HTMLElement>('detail')
 const allRows = ref(false)
 const findings = computed(()=>supplements(props.reader,props.entries))
 const priority = ['待决定','未通过','待复验','执行中','待派发','确认退出中','已暂停','执行中断','待核对变更','缺服务证据','缺少证据','待核实','待验收','验收通过']
@@ -32,7 +34,10 @@ const groups = computed(() => {
     buckets.set(key,list)
   }
   const order = (label:string) => priority.includes(label) ? priority.indexOf(label) : priority.length
-  return [...buckets].map(([label,rows])=>({label,rows})).sort((a,b)=>order(a.label)-order(b.label))
+  return [...buckets].map(([label,rows])=>({
+    label, rows,
+    decisions: label==='待决定' ? runGroups(rows.flatMap(r=>r.run ? [r.run] : [])).length : 0,
+  })).sort((a,b)=>order(a.label)-order(b.label))
 })
 const group = computed(() => groups.value.find(g=>g.label===selected.value) ?? groups.value[0])
 const independent = computed(()=>!!findings.value.length && (selected.value==='补验发现' || (!selected.value &&
@@ -48,7 +53,7 @@ const caption = computed(() => {
     return [...counts].map(([name,n])=>name+' '+n).join(' · ')
   }
   const tasks = new Set(rows.value.map(item=>item.row.run?.task).filter(Boolean))
-  return rows.value.length+' 条'+(tasks.size?' · '+tasks.size+' 项任务':'')
+  return (group.value?.decisions ? '涉及 ' : '')+rows.value.length+' 条'+(tasks.size?' · '+tasks.size+' 项任务':'')
 })
 const active = computed(()=>independent.value?'补验发现':group.value?.label)
 const tones:Record<string,string>={'待复验':'error','未通过':'error','执行中':'active','待决定':'alert','缺服务证据':'gap','缺少证据':'gap','待派发':'active','验收通过':'done'}
@@ -60,6 +65,11 @@ const compact = computed(() => rows.value.length>5 && (active.value==='待派发
 const featured = computed(() => rows.value.filter(({row}) =>
   note(row) || row.outcome==='未通过' || (active.value==='待决定' && !row.run?.renewal?.token)))
 const displayRows = computed(() => compact.value && !allRows.value ? featured.value : rows.value)
+const promotion = computed(() => {
+  if (!props.canWrite || independent.value) return undefined
+  const row = displayRows.value.find(item=>item.key===open.value)?.row
+  return row?.run && promotableObservation(row.run,work(row))
+})
 watch([active,()=>props.reader.specId,()=>props.reader.version],()=>{
   allRows.value=false
   const first=independent.value || rows.value.length===1 || active.value==='待复验' ? rows.value[0] : compact.value && featured.value[0]
@@ -69,6 +79,19 @@ function currentTask(row:Row) {
   const task = work(row)
   return task ? (note(row)?.recorded ? note(row)?.label+' · ' : note(row) ? '有说明 · ' : '')+'任务 #'+task.number : ''
 }
+// Follow an explicit save only. Background updates must not change the operator's selection.
+async function showFinding(id:string) {
+  const entry = props.entries.find(r=>r.run?.id===id)
+  if (!entry?.run?.precheckHold || statusLabel(entry.run)!=='待复验') return
+  selected.value='待复验'
+  await nextTick()
+  if (active.value!=='待复验' || !rows.value.some(item=>item.row.run?.id===id)) return
+  open.value=entry.c.id
+  await nextTick()
+  return Array.from(detail.value?.querySelectorAll<HTMLElement>('[data-result-id]') ?? [])
+    .find(el=>el.dataset.resultId===entry.c.id)
+}
+defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>item.key===open.value)?.row.c.id})
 </script>
 <template>
   <div class="results-frame">
@@ -80,7 +103,7 @@ function currentTask(row:Row) {
         </div>
         <div class="groups">
           <button v-for="item in groups" :key="item.label" :data-tone="tones[item.label]" :aria-pressed="active===item.label" @click="selected=item.label">
-            <component :is="icon(item.label)" aria-hidden="true" />{{item.label}}<span>{{item.rows.length}}</span>
+            <component :is="icon(item.label)" aria-hidden="true" />{{item.label}}<span>{{ item.decisions ? item.decisions+' 组' : item.rows.length+' 条' }}</span>
           </button>
           <div v-if="findings.length" class="independent">
             <h3>独立补验</h3>
@@ -90,7 +113,7 @@ function currentTask(row:Row) {
         </div>
         <button class="browse" @click="emit('showRequirements')"><ListChecks aria-hidden="true" />按需求查看</button>
       </aside>
-      <section class="detail" aria-label="验收明细">
+      <section ref="detail" class="detail" aria-label="验收明细">
         <header aria-live="polite">
           <h2>{{ independent ? '待复核的补验发现' : group?.label }}</h2><small>{{caption}}</small>
         </header>
@@ -133,6 +156,8 @@ function currentTask(row:Row) {
               </template>
             </dl>
             <div class="links">
+              <Button v-if="promotion && row.run && open===key" variant="outline" size="sm" :disabled="busy"
+                @click="emit('progress',{action:'finding',runs:[row.run.id],promote:promotion})">将这条实测记为反例并单列</Button>
               <button v-if="row.run && canWrite && canRecord(row.run,work(row))" :disabled="busy"
                 @click="emit('progress',{action:'finding',runs:[row.run.id]})">记录实测</button>
               <button v-if="row.run?.renewal?.token && canWrite" :disabled="busy"

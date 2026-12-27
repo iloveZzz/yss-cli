@@ -1,5 +1,5 @@
 import { attemptFinished, type Work } from '@/services/acceptance-board'
-import { canContinue, controlLabel, editionControl, pausableRun as pausable } from '@/features/acceptance-board'
+import { canContinue, controlLabel, editionControl, hasPendingRequest, pausableRun as pausable } from '@/features/acceptance-board'
 import type { Inspection, ProgressRun, ProgressTrial, ProgressView } from '@yss/protocol/board-progress'
 import { exiting, isActive, needsDecision, phaseNames, selectedScope, type outcomeRows, type ProgressIntent } from './delivery'
 
@@ -109,15 +109,17 @@ export function trialSummary(trial:ProgressTrial) {
 }
 
 export function observationSummary(run:ProgressRun) {
-  const trial = run.evidence.findLast(e=>e.trial && e.receipt)?.trial
+  const trial = run.evidence.findLast(e=>e.trial?.total && e.receipt)?.trial
   if (trial) return (trial.reused ? '复用上次实测' : '最近实测')+' · '+trialSummary(trial)
+  const pending = run.evidence.filter(e=>e.result==='unverified').length
+  if (pending) return pending+' 条记录待核实，本条暂无可核验的用例回执。'
   const jobs = run.jobs.filter(j=>j.job && j.status==='completed').length
   if (jobs && !run.evidence.some(e=>e.receipt)) return '已完成 '+jobs+' 个作业，尚无可核验的实测回执。'
 }
 
 export function canRecord(run:ProgressRun, work?:Work) {
   return !!work && !work.shared && !work.personal && !work.hidden && !work.unsynced && !work.blocked && !work.dispatchRequest &&
-    !work.originLink && !work.remoteOrigin && !work.deliveryHistory &&
+    !work.originLink && !work.remoteOrigin && !work.deliveryHistory && !hasPendingRequest(work) &&
     work.stage!=='已结束' && !work.attempts.some(a=>!attemptFinished(a.status)) && !work.delivery?.some(d=>d.status==='running') &&
     !exiting(run) && ['blocked','failed','paused'].includes(run.phase) && run.blocker!=='receipt' &&
     work.delivery?.some(d=>d.run===run.id && d.version===work.scope?.version && d.clause===run.clause &&
@@ -138,6 +140,15 @@ export function precheckNote(run:ProgressRun, work?:Work, heldOnly=false) {
   if (!manual || manual.by!==work.owner || !manual.label.startsWith('等待中 · ')) return
   if (work.log.some(l=>l.delivery?.run===run.id && l.delivery.version===version && l.at<=manual.at))
     return { label:'任务说明', text:manual.label.slice('等待中 · '.length), at:manual.at, recorded:false }
+}
+
+// Only the operator's explicit, current observation can be promoted in place.
+// A task description, an old result or a model response is context only.
+export function promotableObservation(run:ProgressRun, work?:Work) {
+  if (!run.token || run.precheckHold || !canRecord(run,work) || !work) return
+  const note = precheckNote(run,work)
+  if (note?.category!=='observation' || note.at<run.updated || !note.text.trim()) return
+  return { token:run.token, revision:work.revision, observation:note.text }
 }
 
 export function describe(c: Clause) {

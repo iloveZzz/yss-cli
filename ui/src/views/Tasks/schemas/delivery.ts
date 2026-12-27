@@ -118,4 +118,5 @@ export type ProgressIntent =
   | { action: 'inspect' | 'configure' | 'prepare'; scope: ProgressScope; initial?: string[]; outside?: string[] }
   | { action:'otherPreparation'; spec:string; version:string }
   | { action: 'original'; task: string; run:string; group?:string[] }
-  | { action: 'history' | 'pause' | 'stop' | 'resume' | 'renew' | 'finding'; runs: string[] }
+  | { action: 'finding'; runs:string[]; promote?:{ token:string; revision:number; observation:string } }
+  | { action: 'history' | 'pause' | 'stop' | 'resume' | 'renew'; runs: string[] }

@@ -222,6 +222,7 @@ function recordLocalAdminJob(
     kind: input.kind,
     title: input.title,
     status: 'completed',
+    roots: [],
     createdAt: now,
     updatedAt: now,
     finishedAt: now,
