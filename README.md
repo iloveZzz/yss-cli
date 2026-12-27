@@ -41,6 +41,10 @@ CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件]
 
 ## 近期版本
 
+`4.4.2` 内嵌 Template 提交 `136dac32`。新建 Vue 工程默认采用 Grok 浅色主题，支持切换强调色和主题效果。同步更新 OpenUI、A2UI、原型复核技能及 CLI 安装升级指引。
+
+`4.4.1` 内嵌 Template 提交 `0f04b269`。新增 `yss scaffold ddd7` 生成带 ACL 模块的七模块工程，新增 `yss license` 离线查阅许可证。工作台命令调整为按规格原文、需求与验收及 Playbook 查阅，旧版进度及生命周期命令已移除。
+
 `4.4.0` 内嵌 Template `5.31.0`，支持用 `--into-empty` 在独立空目录生成 Java 和 Vue 工程，支持离线记录 Spec 批准决定。前端和测试工程默认安装原型复核技能。
 
 `4.3.0` 内嵌 Template `5.30.0`，新增 OpenUI 业务原型技能，支持声明式字段改稿。
