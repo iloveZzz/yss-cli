@@ -41,6 +41,8 @@ CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件]
 
 ## 近期版本
 
+`4.4.3` 内嵌 Template 提交 `2bc88d5c`，更新 `setup-yss-harness` 双平台安装与同步指引。Java 脚手架默认候选配方采用 Spring Boot `4.2.1` 和 Java `17`。新建 Vue 工程使用 Vue `3.5.48` 和 pnpm `10.34.10`。既有应用沿用自身依赖。
+
 `4.4.2` 内嵌 Template 提交 `136dac32`。新建 Vue 工程默认采用 Grok 浅色主题，支持切换强调色和主题效果。同步更新 OpenUI、A2UI、原型复核技能及 CLI 安装升级指引。
 
 `4.4.1` 内嵌 Template 提交 `0f04b269`。新增 `yss scaffold ddd7` 生成带 ACL 模块的七模块工程，新增 `yss license` 离线查阅许可证。工作台命令调整为按规格原文、需求与验收及 Playbook 查阅，旧版进度及生命周期命令已移除。
