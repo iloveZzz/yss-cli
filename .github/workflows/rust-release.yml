@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  YSS_TEMPLATE_COMMIT: 2bc88d5c029d395b57718f019c36a9503fbd5217
+  YSS_TEMPLATE_COMMIT: d40d58362cbd3ecec7dd24c5fb6f6bb21ad07b7f
 
 jobs:
   plugin:
