@@ -65,6 +65,10 @@ export type ProgressPhase =
   | 'paused'
   | 'stopped'
 export type ProgressJob = {
+  /** Local rule check in a live authorized job, before dispatching a model. */
+  structured?: boolean
+  /** Reference to a completed review, never an extra dispatch. */
+  sharedFrom?: string
   channel?: string
   project: string
   bot: string
@@ -72,6 +76,11 @@ export type ProgressJob = {
   conversation: string
   stage: string
   status: string
+}
+export type TrialReadback = {
+  before:Record<string,Record<string,number|boolean>>
+  after:Record<string,Record<string,number|boolean>>
+  screenshots:{name:string;digest:string}[]
 }
 export type ProgressTrial = {
   key:string
@@ -89,6 +98,8 @@ export type ProgressTrial = {
   reused:boolean
 }
 export type ProgressEvidence = {
+  /** Objective checks complete. A named role must still report their experience. */
+  experience?: string
   trial?:ProgressTrial
   missing?:number[]
   missingText?:string[]
@@ -115,7 +126,14 @@ export type ProgressRun = {
   gapUpdate?: { group: string; projects: string[]; model?: string }
   taskRevision?: number
   /** An explicit comparison, limited to an unchanged original inspection scope. */
-  renewal?: { group: string; previous: string; current: string; token?: string }
+  renewal?: { group: string; previous: string; current: string; token?: string; branch?: string }
+  /** A verified historical receipt. Never counted as a current pass. */
+  priorPass?: boolean
+  /** Recommendation only. An input change alone does not suggest a batch rerun. */
+  testUpdate?: 'candidate' | 'unknown'
+  testGroup?: string
+  /** A local observation was recorded this round. It is not a sign-off. */
+  experienceRecorded?: boolean
   precheckHold?: boolean
   priorReason?: string
   followUp?: { at: string; reason: string; source?: string }
@@ -139,6 +157,8 @@ export type ProgressRun = {
 }
 export type Preparation = {
   verificationOnly?: string[]
+  /** Kept for later, never authority to dispatch. Includes the source of a partial selection. */
+  awaitingReceiver?: { clause: string; requirement?: string }[]
   revision: string
   clauses: string[]
   updated: string
@@ -153,12 +173,16 @@ export type Inspection = {
   observations: number
 }
 export type ProgressView = {
+  /** Null means no eligible automatic receiver. An absent preview is inconclusive. */
+  receiver?: { channel: string; member: string } | null
+  /** Retained by this submission, never included in accepted runs. */
+  retained?: string[]
   members?: {project:string;entry:string;role:string;readOnly:boolean}[]
   home?: ProgressHome
   product?: { id: string; name: string; revision: string; saved: boolean }
   /** Freshness of the saved verification-only setup. Never grants permission. */
   verificationKey?: string
-  otherPreparations?: { spec: string; version: string; count: number }[]
+  otherPreparations?: { spec: string; version: string; count: number; retained?: number }[]
   preparation?: Preparation
   inspection?: Inspection[]
   recommended?: ProgressConfig
@@ -183,6 +207,7 @@ export type ProgressRequest = {
   verificationOnly?: boolean
   tokens?: Record<string, string>
   currentTargets?: Record<string,string>
+  testGroup?: string
   channel?: string
   action: 'auto' | 'associate' | 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
   scope?: ProgressScope

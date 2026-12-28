@@ -48,7 +48,8 @@ const trials = computed(()=>{
     errors:[...errors].sort((a,b)=>b[1]-a[1])}
 })
 const unverified=computed(()=>props.runs.flatMap(r=>r.evidence).filter(e=>
-  ['Home 验收','修复后复验'].includes(e.stage) && e.result==='unverified').length)
+  ['Home 验收','修复后复验'].includes(e.stage) && e.result==='unverified' && !e.experience).length)
+const rules=computed(()=>new Set(props.runs.flatMap(r=>r.jobs.filter(j=>j.job && j.structured).map(j=>j.job))).size)
 const status = computed(()=>{
   const totals = new Map<string,number>()
   for (const job of jobs.value) {
@@ -83,7 +84,7 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
       {{expanded?'收起早期记录':'展开早期 '+(events.length-5)+' 条记录'}}
     </button>
     <footer>
-      <span v-if="jobs.length">{{jobs.length}} 次作业 · {{status}}</span>
+      <span v-if="jobs.length">{{status}}<template v-if="rules"> · 其中规则核对 {{rules}}</template></span>
       <span v-else>暂无关联作业</span>
       <span v-if="unverified">未验证答复 {{unverified}}</span>
       <span v-if="trials.count">{{trials.count}} 份实测回执 · {{trials.cases}} 用例次</span>

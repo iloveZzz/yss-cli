@@ -8,7 +8,7 @@ import type { ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import { recordedFinding } from '@yss/protocol/acceptance-board'
 import type { BoardSnapshot } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
-import { canReview, canRecord, describe, observationSummary, precheckNote, precheckNotes, verificationContext } from '../schemas/acceptance'
+import { canReview, canRecord, describe, experienceRole, observationSummary, precheckNote, precheckNotes, verificationContext } from '../schemas/acceptance'
 import { linkedWork, memberName, projectName, type ProgressIntent, type ProgressOperation, type ProgressPanel } from '../schemas/delivery'
 import { actualChannel } from '../schemas/collaboration'
 
@@ -17,6 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ progress:[intent:ProgressIntent]; submit:[operation:ProgressOperation]; record:[text:string,category:'observation'|'counterexample']; cancel:[] }>()
 const first = computed(() => props.runs[0])
+const role = computed(() => first.value && experienceRole(first.value))
 const change = computed(() => first.value?.renewal)
 const task = computed(() => first.value && linkedWork(first.value,props.board.tasks))
 const clause = computed(() => props.reader?.acs.find(c => c.id===first.value?.clause))
@@ -39,6 +40,7 @@ const hint = computed(() => {
   if (props.busy) return '正在保存并更新验收范围…'
   if (promote.value) return '实测已保存，可直接记为反例，修复后单独复验。'
   if (duplicate.value) return '本轮已记录相同内容。'
+  if (role.value && !text.value.trim()) return '只记录本人反馈，无需重跑。'
   return '不派发，不改变正式结论。保存反例后，本条不随整组接续。'
 })
 const untouched = computed(() => props.runs.length>0 && props.runs.length===props.panel.runs?.length &&
@@ -61,7 +63,7 @@ const valid = computed(() => untouched.value && (props.panel.mode==='finding'
 const other = computed(() => props.view.runs.filter(r=>!props.panel.runs?.includes(r.id)))
 const tasks = computed(() => new Set(props.runs.map(r=>r.task)).size)
 const held = computed(() => other.value.filter(r=>r.precheckHold))
-const waiting = computed(() => other.value.filter(r=>r.blocker==='evidence' && !r.precheckHold))
+const waiting = computed(() => other.value.filter(r=>r.blocker==='evidence' && !experienceRole(r) && !r.precheckHold))
 const evidenceHint = computed(() => {
   const n = props.runs.filter(r=>r.evidence.some(e=>e.receipt && e.trial?.total)).length
   if (n) return n+' 条有实测用例回执，覆盖范围以逐条依据为准。'
@@ -117,9 +119,11 @@ function confirm(category?:'observation'|'counterexample') {
       </template>
     </template>
     <template v-else-if="panel.mode==='renew' && change && first">
-      <h3>验收助手更换了模型</h3>
+      <h3>{{change.branch ? '核对当前验收配置' : '验收助手更换了模型'}}</h3>
       <p v-if="job">{{actualChannel(board,view,job)}} · {{memberName(view,job.bot)}}</p>
-      <div class="model-diff">
+      <p v-else-if="first.config">{{board.channels.find(c=>c.id===first.config?.reviewChannel)?.name}} · {{memberName(view,first.config.reviewer)}}</p>
+      <p v-if="change.branch">{{change.previous}}，仅按以下配置接续未完成项。<br><strong>{{change.current}} · {{change.branch}}</strong></p>
+      <div v-else class="model-diff">
         <small>原模型</small><span>{{change.previous}}</span>
         <ArrowDown aria-hidden="true" />
         <small>当前模型</small><strong>{{change.current}}</strong>
@@ -149,11 +153,12 @@ function confirm(category?:'observation'|'counterexample') {
           <small>{{verificationContext(clause).boundary}}</small>
         </CollapsibleContent>
       </Collapsible>
-      <label :for="inputId">实测现象</label>
+      <p v-if="role" class="safe"><ShieldCheck aria-hidden="true" />实测已齐。仅由指定的{{role}}体验后反馈，不代替签收。</p>
+      <label :for="inputId">{{role ? '范围、责任和下一步能否辨认？' : '实测现象'}}</label>
       <small v-if="earlier">上轮记录已保留，请填写本轮实测结果。</small>
       <small v-else-if="previous">已带入{{previous.label}}，输入新内容会另存一条，原记录保留。</small>
-      <Textarea ref="input" :id="inputId" v-model="text" rows="6" maxlength="3000" :disabled="busy"
-        :aria-describedby="inputId+'-help'" placeholder="做了什么，实际发生了什么？可附错误码或验证环境。" />
+      <Textarea ref="input" :id="inputId" v-model="text" :rows="role ? 2 : 6" maxlength="3000" :disabled="busy"
+        :aria-describedby="inputId+'-help'" :placeholder="role ? '如有不清楚的地方，写下具体位置。' : '做了什么，实际发生了什么？可附错误码或验证环境。'" />
       <small :id="inputId+'-help'"><span role="status">{{hint}}</span> {{text.length}} / 3000</small>
     </template>
   </div>
@@ -167,8 +172,10 @@ function confirm(category?:'observation'|'counterexample') {
       <Play aria-hidden="true" />{{busy ? '正在核对…' : '确认并接续 '+runs.length+' 条'}}
     </Button>
     <template v-else>
-      <Button variant="outline" :disabled="busy || !valid || !text.trim() || (!!duplicate && !promote)" @click="confirm('counterexample')">{{promote ? '记为反例' : '保存反例'}}</Button>
-      <Button :disabled="busy || !valid || !text.trim() || !!duplicate" @click="confirm('observation')">保存实测</Button>
+      <Button v-if="!role || text.trim()" variant="outline" :disabled="busy || !valid || !text.trim() || (!!duplicate && !promote)" @click="confirm('counterexample')">{{promote ? '记为反例' : '保存反例'}}</Button>
+      <Button v-if="role && !first?.experienceRecorded && !text.trim()" :disabled="busy || !valid"
+        @click="text='本人已体验，能辨认范围、责任和下一步。'; confirm('observation')">已体验，三项均清楚</Button>
+      <Button v-else :disabled="busy || !valid || !text.trim() || !!duplicate" @click="confirm('observation')">{{role ? '保存反馈' : '保存实测'}}</Button>
     </template>
   </div>
 </template>

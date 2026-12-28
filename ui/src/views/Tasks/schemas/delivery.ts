@@ -1,6 +1,6 @@
 import type { ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
 import type { Work } from '@/services/acceptance-board'
-import {activeRun as isActive, currentRuns as latestRuns, exitingRun as exiting} from '@/features/acceptance-board'
+import {activeRun as isActive, canContinue, currentRuns as latestRuns, exitingRun as exiting} from '@/features/acceptance-board'
 export {isActive,latestRuns,exiting}
 import { removed, type progress } from './board'
 
@@ -10,10 +10,12 @@ export const phaseNames: Record<ProgressPhase, string> = {
   writing: '自动写回', retesting: '写回复验', repairing: '返修中', passed: '验收通过',
   blocked: '受阻', failed: '未通过', paused: '已暂停', stopped: '已撤销',
 }
+export const phaseName = (run:ProgressRun) => run.phase==='waiting' && run.config?.automatic
+  ? '等待频道空闲' : phaseNames[run.phase]
 export const needsDecision = (r: ProgressRun) => !!r.needsDecision && !(r.precheckHold && r.renewal?.token) && (r.phase === 'blocked' || r.phase === 'failed')
 export const canAdvance = (r?: ProgressRun) => !r || (!exiting(r) && ['failed','blocked'].includes(r.phase))
-export const canResume = (r: ProgressRun) => !exiting(r) && r.blocker!=='receipt' && r.blocker!=='access' &&
-  (r.phase === 'paused' || canAdvance(r))
+export const canResume = (r: ProgressRun) => r.config?.automatic ? canContinue(r) :
+  !exiting(r) && r.blocker!=='receipt' && r.blocker!=='access' && (r.phase === 'paused' || canAdvance(r))
 // Merge only an identical, known blocker. Failed checks still require individual review.
 export function blockerGroups<T>(rows:T[], key:(row:T)=>string | undefined) {
   const groups = new Map<string, T[]>()
@@ -36,7 +38,7 @@ export const runGroups = (runs:ProgressRun[]) => blockerGroups(runs, r => r.rene
 export function recordLabel(rows:ReturnType<typeof outcomeRows>) {
   if (!rows.length || rows.some(row => !row.run)) return ''
   if (rows.some(row => row.run && needsDecision(row.run))) return '处理异常'
-  if (rows.some(row => row.run && canResume(row.run))) return '恢复推进'
+  if (rows.every(row => row.run && row.run.testUpdate!=='unknown' && canResume(row.run))) return '恢复推进'
   return '查看记录'
 }
 export function projectName(view: ProgressView, id: string) {
@@ -69,7 +71,7 @@ export function resultRow(row: ClauseRow, run?: ProgressRun) {
       : run?.phase === 'blocked' || (!run && work.some(w => w.blocked)) ? '受阻' : '未验证'
   const manual = work.find(w => w.stage !== '已结束' && (w.responsibility === '本人处理' || w.executor === 'human'))
   const history = work.find(w => w.stage !== '已结束') || work[0]
-  const step = run ? phaseNames[run.phase] : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
+  const step = run ? phaseName(run) : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
     : manual ? '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
       : history.stage === '待开始' ? '待开始' : history.stage
   const reason = run ? run.reason : (!row.valid ? c.summary : history?.blocked || history?.next) || ''
@@ -98,7 +100,7 @@ export type ProgressPanel = {
   outside?: string[]
 }
 export const fullScope: ProgressScope = { kind: 'all' }
-export const selectedScope = (ids: string[]): ProgressScope => ({ kind:'selected', clauses:[...new Set(ids)] })
+export const selectedScope = (ids: string[], requirement?: string): ProgressScope => ({ kind:'selected', clauses:[...new Set(ids)], requirement })
 export const requirementScope = (id: string): ProgressScope => ({ kind:'requirement', requirement:id })
 // A saved receipt can outlive the version the progress endpoint accepts.
 export function currentReceipt(task: Work, version: string, reader?: {specId:string; version?:string}) {
@@ -114,7 +116,10 @@ export function takeover(ids:string[], selected:string[]): ProgressIntent {
 }
 
 export type ProgressIntent =
-  | { action:'auto'; scope:ProgressScope; verificationOnly?:boolean }
+  | { action:'channel' }
+  | { action:'self'; clauses:string[]; requirement?:string; resume?:string; single?:boolean }
+  | { action:'retain'; scope:ProgressScope; single?:boolean }
+  | { action:'auto'; scope:ProgressScope; verificationOnly?:boolean; single?:boolean }
   | { action: 'inspect' | 'configure' | 'prepare'; scope: ProgressScope; initial?: string[]; outside?: string[] }
   | { action:'otherPreparation'; spec:string; version:string }
   | { action: 'original'; task: string; run:string; group?:string[] }

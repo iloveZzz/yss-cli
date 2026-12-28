@@ -112,7 +112,15 @@ export async function currentTree(root: string, head: string) {
     read(root, ['diff','--relative','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',head,'--','.']),
     read(root, ['ls-files','--others','--exclude-standard','-z','--','.']),
   ])
-  const files = rows(entries).map(line => line.slice(line.indexOf('\t')+1))
+  // File names can suggest a focused recheck. Reuse object ids and the
+  // existing dirty-file reads. A preview never opens additional files.
+  const tests = new Map<string,string>()
+  const named = /(?:^|\/)[^/]*\bAC-[A-Z0-9-]+[^/]*(?:\.(?:test|spec)\.[cm]?[jt]sx?|Tests?\.java)$/i
+  const files = rows(entries).map(line => {
+    const path = line.slice(line.indexOf('\t')+1)
+    if (named.test(path)) tests.set(path,line)
+    return path
+  })
   const changed = [...new Set([...rows(dirty), ...rows(untracked)])].sort()
   const digest = createHash('sha256').update(head).update(entries)
   if (changed.length > 20000) refuse('本机改动过多，无法可靠核对受测版本。')
@@ -124,7 +132,7 @@ export async function currentTree(root: string, head: string) {
       const stat = await lstat(full).catch(err => {
         if (err.code !== 'ENOENT') throw err
       })
-      if (!stat) return [path,null]
+      if (!stat) { tests.delete(path); return [path,null] }
       if (!stat.isFile() || (remaining -= stat.size) < 0 || await realpath(full) !== full)
         refuse('改动含链接、子模块或超大文件，未将其当作已核实的源码。')
       const file = await open(full,'r')
@@ -133,12 +141,14 @@ export async function currentTree(root: string, head: string) {
         if (meta.dev !== stat.dev || meta.ino !== stat.ino) refuse('核对期间文件已替换。')
         const content = createHash('sha256')
         for await (const chunk of file.createReadStream({autoClose:false})) content.update(chunk)
-        return [path,meta.mode,content.digest('hex')]
+        const stamp = content.digest('hex')
+        if (named.test(path)) tests.set(path,stamp)
+        return [path,meta.mode,stamp]
       } finally { await file.close() }
     }))
     digest.update(JSON.stringify(part))
   }
-  return { snapshot:digest.digest('hex'), files: [...new Set([...files,...rows(untracked)])] }
+  return { snapshot:digest.digest('hex'), files: [...new Set([...files,...rows(untracked)])], tests }
 }
 
 export type LocalChange = { path: string; base: Image; index: Image; working: Image }

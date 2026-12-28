@@ -1,19 +1,32 @@
 import type { observeNativeTest } from '../../../contexts/execution-sandbox/index.js'
 import { hash, type Execution, type Services, type Session, type State } from './board-progress-model.js'
 import { load } from './acceptance-board-source.js'
+import { sha256 } from '../../../protocol.js'
+import type { TrialReadback } from '../../../protocol/board-progress.js'
 
-export type Trial = Awaited<ReturnType<typeof observeNativeTest>>
+export type Trial = Awaited<ReturnType<typeof observeNativeTest>> & {readback?:TrialReadback}
 const kind='acceptanceObservation'
 const recordId=(identity:string,receipt:string)=>hash([kind,identity,receipt])
 export const trialReceipt=(key:string,result:Trial)=>hash([key,result])
 
 // Only structured data already validated by the runner. No stdout, source,
 // environmental values, prompt, model text or credentials in this collection.
-export function archive(e:Execution, key:string, result:Trial) {
+export function archive(e:Execution, key:string, result:Trial, images?:Map<string,Buffer>) {
   const receipt=trialReceipt(key,result)
   const id=recordId(e.identity,receipt)
+  for (const {digest} of result.readback?.screenshots ?? []) {
+    const png=images?.get(digest)
+    if (!png || sha256(png)!==digest) throw new Error('本次截图与实测记录不一致。')
+    const imageId=hash([id,digest])
+    e.ctx.teamForgeRepo.save('acceptanceScreenshot',imageId,{id:imageId,data:png.toString('base64')})
+  }
   e.ctx.teamForgeRepo.save(kind,id,{id,receipt,key,result})
   return receipt
+}
+// Call only after authorizing the exact run and verifying its original trial.
+export function trialImage(ctx:Services, identity:string, receipt:string, digest:string) {
+  const row=ctx.teamForgeRepo.find('acceptanceScreenshot',hash([recordId(identity,receipt),digest]))
+  if (typeof row?.data==='string' && sha256(Buffer.from(row.data,'base64'))===digest) return row.data
 }
 
 export function original(ctx:Services, identity:string, run:State, receipt:string) {
@@ -46,13 +59,15 @@ export function followUp(s:Session, completed:State, runs:State[]) {
       !s.batch.selected.has(completed.id) || completed.needsDecision ||
       !completed.evidence.some(ev=>ev.combination===current && ev.versions && !ev.trial &&
         (ev.stage==='Home 验收' || ev.stage==='修复后复验'))) return next
-  const candidates=runs.filter(r=>r.binding===completed.binding && r.config?.verificationOnly && !r.needsDecision &&
+  // A first precheck can reuse evidence in the original pass, but a later
+  // signal must not quietly enqueue another handoff for that same request.
+  const candidates=runs.filter(r=>!r.firstCheck && r.binding===completed.binding && r.config?.verificationOnly && !r.needsDecision &&
     r.id!==completed.id && s.batch!.selected.has(r.id) && !s.batch!.followed?.has(r.id) &&
     (r.phase==='blocked' || r.phase==='failed' && r.counterexamples?.length) &&
     !r.pendingCheck && r.projects.every(p=>s.allowed.has(p)))
   for (const r of candidates) if (r.blocker==='changed' && r.checkedInput!==current)
     next.set(r.id,{reason:'其他条款已核实新版本。'})
-  const gaps=candidates.filter(r=>r.blocker==='evidence' && r.checkedInput===current)
+  const gaps=candidates.filter(r=>r.blocker==='evidence' && !r.evidence.at(-1)?.experience && r.checkedInput===current)
   const failures=candidates.filter(r=>r.phase==='failed' && r.checkedInput && r.checkedInput!==current)
   if ((!gaps.length && !failures.length) || !s.batch.measured?.size) return next
   for (const ev of completed.evidence) {

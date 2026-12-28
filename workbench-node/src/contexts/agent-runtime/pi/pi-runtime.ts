@@ -399,6 +399,7 @@ type LocalPiProbe = Omit<PiProbeResult, 'models'> & { launch: PiLaunch | null, m
 type PiProbeOptions = { force?: boolean, selectedModel?: { provider: string, id: string } | null }
 
 export interface PiPromptOptions {
+  reviewSchema?: Record<string,unknown>
   dataDir: string
   runId: string
   contextControl?: boolean
@@ -1136,6 +1137,7 @@ export async function runPiRpcPrompt(options: PiPromptOptions): Promise<PiPrompt
       extPath,
       buildPiEditExtensionSource(options.editServer.port, options.editServer.token, {
         control,
+        reviewSchema:options.readOnly && !externalExtensions ? options.reviewSchema : undefined,
         legacyProjection: !options.contextControl,
         contextTools: options.editServer.contextTools,
         searchFileTools: options.editServer.searchFileTools,

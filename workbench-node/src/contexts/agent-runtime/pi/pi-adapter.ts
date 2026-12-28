@@ -62,6 +62,7 @@ const PI_TOOL_MAP: Readonly<Record<AgentCanonicalTool, string>> = {
 export class PiExecutionAdapter implements AgentExecutionPort {
   readonly contextBoundary = 'model' as const
   readonly automatedSandboxMode = 'required' as const
+  readonly preparedReviewThinkingLevel = 'minimal'
   readonly automation = controlledAutomation
   readonly nativeSubagent = noNativeSubagent
   readonly channelCollaboration = channelCollaboration
@@ -224,6 +225,7 @@ export class PiExecutionAdapter implements AgentExecutionPort {
       dataDir: request.dataDir,
       runId: request.runId,
       contextControl: request.contextControl,
+      reviewSchema: request.reviewSchema,
       attemptId: request.attemptId,
       privateCwd: request.privateCwd,
       workingDir: request.workingDir,

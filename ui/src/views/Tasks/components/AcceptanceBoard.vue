@@ -13,7 +13,7 @@ import { progressReceipt, workStatus, boardCombinations, type BoardAction, type 
 import { ProjectForm } from '@/features/project-management'
 import { useWorkbenchCatalog } from '@/hooks/useWorkbenchReads'
 import { useProjectScope } from '@/hooks/useProjectScope'
-import { canManage, useBoard, takeVerification } from '@/features/acceptance-board'
+import { canManage, remainingSelection, useBoard, takeVerification } from '@/features/acceptance-board'
 import { choices, names, progress, removed } from '../schemas/board'
 import ClauseActions from './ClauseActions.vue'
 import BoardRows from './BoardRows.vue'
@@ -22,7 +22,7 @@ import type { ProgressJob } from '@yss/protocol/board-progress'
 import { useBoardProgress } from '../hooks/useBoardProgress'
 import { controlRequest } from '@/features/acceptance-board'
 import ProgressAction from './ProgressAction.vue'
-import { editionActions, canReview, canRecord, progressLabel, promotableObservation, availableForVerification } from '../schemas/acceptance'
+import { editionActions, canReview, canRecord, progressLabel, promotableObservation, availableForVerification, verificationAction } from '../schemas/acceptance'
 import { canResume, exiting, fullScope, currentReceipt, outcomeRows, inScope, selectedScope, requirementScope, type ProgressIntent, type ProgressPanel, type ProgressOperation } from '../schemas/delivery'
 import type { IntakeSession, IntakeView } from '../hooks/useIntake'
 import { takeBoardReturn, tripAccess, visitFromBoard, type BoardFrame, type ProgressDraft } from '../hooks/boardReturn'
@@ -163,6 +163,7 @@ async function checkRequest() {
   const cmd = uncertain.value
   const panel = progressPanel.value
   const id = await retry()
+  if (cmd?.action.kind==='resumeSelf' || (cmd?.action.kind==='create' && cmd.action.startSelf)) void refreshFinding()
   if (id && cmd?.action.kind === 'finding') {
     await findingSaved(cmd.action,id,panel)
   }
@@ -215,7 +216,7 @@ const channelLabel = computed(()=>{
   if (!id) return ''
   return data.value?.channels.find(c=>c.id===id)?.name || context.options.flatMap(p=>p.channels).find(c=>c.id===id)?.name
 })
-const readingAction = computed(() => pageDelivery.value && editionActions(readingRows.value,pageDelivery.value,false).primary)
+const readingActions = computed(() => pageDelivery.value && editionActions(readingRows.value,pageDelivery.value,false,readingScope.value.requirement))
 const currentClause = computed(() => detailReader.value?.specId === deliverySource.value?.specId &&
   detailReader.value?.version === deliverySource.value?.version ? deliveryRows.value.find(row => row.c.id === clauseId.value) : undefined)
 const currentRun = computed(() => currentClause.value?.run)
@@ -239,7 +240,7 @@ function deliverySheet(panel:ProgressPanel) {
   if (mode.value !== progressMode || panel.mode !== progressPanel.value?.mode) show(progressMode)
   progressPanel.value = panel
 }
-async function executeDelivery(operation:ProgressOperation) {
+async function executeDelivery(operation:ProgressOperation, fromRow=false) {
   if (!canWrite.value || (!origin.value && !deliveryEnabled.value) || deliveryBusy.value ||
       (origin.value && ['auto','start','prepare','withdraw'].includes(operation.action))) return
   feedback.value = ''
@@ -256,7 +257,7 @@ async function executeDelivery(operation:ProgressOperation) {
   }
   const accepted = new Set(delivery.value.accepted)
   if (['auto','start','prepare'].includes(operation.action) && !props.reading) {
-    selected.value = selected.value.filter(id => !accepted.has(id))
+    selected.value = remainingSelection(selected.value,[...accepted,...(delivery.value.retained ?? [])],fromRow)
   }
   if (mode.value === progressMode && progressPanel.value?.mode !== 'runs') back()
   if (operation.action === 'auto' && mode.value === '交办任务' && accepted.size) close()
@@ -266,9 +267,10 @@ async function executeDelivery(operation:ProgressOperation) {
   const receipt = progressReceipt(delivery.value, true)
   feedback.value = ({
     auto:receipt,
-    prepare:accepted.size+' 条待准备 · 暂未派发',
+    prepare:props.reading || props.view!=='scope' || !operation.verificationOnly ?
+      '已保留 '+accepted.size+' 条 · 未派发' : '',
     withdraw:'已撤回 '+accepted.size+' 条 · 原任务和证据保留',
-    start:delivery.value.skipped?.length ? receipt : accepted.size ? 'Bot 已接手 '+accepted.size+' 条' : '无新增委托，请核对执行记录。',
+    start:delivery.value.skipped?.length ? receipt : accepted.size ? '已登记 '+accepted.size+' 条' : '无新增委托，请核对执行记录。',
     pause:'已暂停派发', stop:'已撤销委托',
     resume:delivery.value.skipped?.length || !accepted.size ? receipt :
       filling ? '已提交 '+accepted.size+' 条补验，可在执行记录查看进度。' : operation.currentTargets ? accepted.size+' 条已接续，原任务和证据已保留。' : '已继续 '+accepted.size+' 条', configure:operation.saveProduct?'已保存产品偏好，未授权新工作。':'已保存本版设置，未授权新工作。',
@@ -357,16 +359,39 @@ function progressIntent(intent: ProgressIntent) {
   commandError.value = ''
   const snapshot = delivery.value
   if (!snapshot) return
+  if (intent.action === 'channel') return deliveryChannel(deliverySource.value?.projectId ?? '')
+  if (intent.action === 'self') {
+    if (origin.value || linking.value || mode.value || !intent.clauses.length || intent.clauses.length>200 ||
+        intent.clauses.some(id => outsideIds.value.includes(id))) return
+    if (!intent.resume) {
+      if (intent.single) single.value=intent.clauses[0]
+      beginSelf(intent.clauses,false,true,false,intent.requirement)
+      if (!mode.value) single.value=undefined
+      return
+    }
+    const work = data.value.tasks.find(t => t.id===intent.resume)
+    if (!work?.canResumeSelf || !work.scope || work.scope.spec!==deliverySource.value?.specId ||
+        work.scope.version!==deliverySource.value?.version || work.scope.clauses.length!==intent.clauses.length ||
+        work.delivery?.length || !intent.clauses.every(id=>work.scope!.clauses.includes(id))) {
+      error.value = '原任务已变化，请核对本人任务。'
+      return
+    }
+    if (intent.single) single.value=intent.clauses[0]
+    open(work.id)
+    void action({kind:'resumeSelf'},work)
+    return
+  }
   if ('scope' in intent) {
     const {scope, action} = intent
     const revision = snapshot.preparation?.revision
-    if (action === 'auto') {
+    if (action === 'auto' || action === 'retain') {
       const rows = deliveryRows.value.filter(row => row.valid && inScope(row, scope))
       if (!rows.length || (scope.kind === 'selected' && rows.length !== new Set(scope.clauses).size)) {
         error.value = '所选验收条件已变化，请核对当前规格。'
         return
       }
-      void executeDelivery({ action, scope, revision, verificationOnly:intent.verificationOnly })
+      void executeDelivery(action==='retain' ? {action:'prepare',scope,revision,verificationOnly:true}
+        : {action,scope,revision,verificationOnly:intent.verificationOnly},intent.single)
       return
     }
     const {initial, outside} = intent
@@ -497,6 +522,8 @@ async function restoreProjects(panel:ProgressPanel,doc:{specId:string;version?:s
 }
 const settingsProject = ref('')
 function deliveryChannel(project:string) {
+  if (project && !team.value && data.value && !data.value.channels.length && pageDelivery.value?.receiver===null)
+    return manageChannel(undefined,project)
   settingsProject.value = project
   show('协作设置')
 }
@@ -894,7 +921,7 @@ function open(id: string, request = '') {
 }
 function finishCreate(id:string,a:Extract<BoardAction,{kind:'create'}>, key:string) {
   if (key === batchCreation && !a.parent && reader.value?.specId === a.spec && reader.value.version === a.version)
-    selected.value = selected.value.filter(i => !a.clauses.includes(i))
+    selected.value = remainingSelection(selected.value,a.clauses)
   const inline = mode.value === 'task' && taskId.value === a.parent
   if (a.personal && a.parent && (inline || (stack.value.at(-1)?.task === a.parent && mode.value === '建个人计划'))) {
     if (!inline) {
@@ -924,9 +951,23 @@ function finishCreate(id:string,a:Extract<BoardAction,{kind:'create'}>, key:stri
 }
 async function action(a: BoardAction, t = task.value, key?: string) {
   feedback.value = ''
+  const self = a.kind==='resumeSelf' || (a.kind==='create' && a.startSelf) ? a : undefined
+  if (self && !team.value) {
+    const scope = self.kind==='create' ? self : t?.scope
+    const entry = pageDelivery.value?.preparation
+    const inView = pageDelivery.value && scope && scope.spec===deliverySource.value?.specId && scope.version===deliverySource.value?.version
+    const revision = inView ? entry?.awaitingReceiver?.some(item => scope.clauses.includes(item.clause)) && entry.revision
+      : self.kind==='resumeSelf' && t?.preparationRevision
+    if (revision) a = {...self, preparationRevision:revision}
+  }
   if (a.kind === 'create' && !uncertain.value && !writing.value)
     batchCreation = !single.value && !props.reading && (props.view === 'scope' || mode.value === '建个人计划') ? key : undefined
+  const fromRow = !!single.value
   const id = await run(a, a.kind === 'create' ? undefined : t, key)
+  if (self && !team.value) {
+    if (id && a.kind==='resumeSelf') selected.value = remainingSelection(selected.value,t?.scope?.clauses ?? [],fromRow)
+    void refreshFinding()
+  }
   if (id && a.kind === 'stage') progressDrafts.delete(id)
   if (a.kind === 'remind') {
     if (id) feedback.value = a.done ? '个人提醒已处理，任务进度不变。' : '已加入待处理提醒，任务进度不变。'
@@ -965,7 +1006,7 @@ const selfOptions = computed(() => {
   const common = refs.filter(f=>selfRows.value.every(c=>c.frRefs?.includes(f)))
   return (common.length ? common : refs).map(value=>({value,label:value+' '+(selfSource.value?.frs.find(f=>f.id===value)?.title ?? '')}))
 })
-function beginSelf(ids:string[], independent = false, review = true, fromBot = false) {
+function beginSelf(ids:string[], independent = false, review = true, fromBot = false, source?:string) {
   const b = data.value, doc = selfSource.value
   if (!b || !doc?.version || !canWrite.value || writing.value || uncertain.value || !ids.length) return
   if (linking.value) {
@@ -980,18 +1021,22 @@ function beginSelf(ids:string[], independent = false, review = true, fromBot = f
     if (!hidden && !fromBot && live.length===1 && !only.originLink && only.owner===b.actor && !only.blocked &&
         ids.every(id=>only.scope?.clauses.includes(id))) return open(only.id)
     selfProject.value = b.projects.find(p=>p.id===doc.projectId)?.id ?? (b.projects.length===1 ? b.projects[0].id : '')
-    selfPrimary.value = selfOptions.value.length===1 ? selfOptions.value[0].value : ''
+    selfPrimary.value = source && selfOptions.value.some(o=>o.value===source) ? source :
+      selfOptions.value.length===1 ? selfOptions.value[0].value : ''
     if (mode.value!=='我来处理') show('我来处理')
     if (hidden || fromBot || selfMatches.value.length || !selfPrimary.value || !selfProject.value) return
   }
   const first = selfRows.value[0]
   if (!first || !selfOptions.value.some(o => o.value === selfPrimary.value) ||
       !b.projects.some(p => p.id === selfProject.value) || selfRows.value.length !== ids.length) return
-  const title = first.title.replace(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi,'').trim().slice(0,80)
+  const subject = first.title.replace(/^(?:AC|FR)(?:-[A-Z0-9]+)+[\s:：·-]*/i,'').trim()
+  const requirement = doc.frs.find(f=>f.id===selfPrimary.value)?.title.trim()
+  const name = ids.length===1 && subject && subject.length<=28 ? subject : requirement || subject || '所选条款'
+  const label = ids.length===1 ? first.id : selfPrimary.value+' · '+ids.length+' 条'
   void action({ kind:'create',startSelf:true,independent,personal:!!team.value,
     owner:b.actor,projects:[selfProject.value],channel:'',parent:'',responsibility:'本人处理',
     spec:doc.specId,version:doc.version,primary:selfPrimary.value,clauses:[...ids],
-    title:'复验：'+(title || '所选条款')+(ids.length>1?'等 '+ids.length+' 条':''),
+    title:((independent?'复验 ':'核对 ')+label+' · '+name).slice(0,100),
     product:'逐条核对验收条件，记录进展和待解决的问题。',needsAcceptance:false,
   },undefined,crypto.randomUUID())
 }
@@ -1033,9 +1078,10 @@ function showSettings() {
   settingsProject.value = ''
   show('协作设置')
 }
-function manageChannel(conversation?:string) {
+function manageChannel(conversation?:string, verificationProject?:string) {
   visit({path:'/bots',query:{conversation},state:{boardChannelSetup:true,
-    boardCollaborationProject:conversation ? undefined : settingsProject.value || undefined}}, route.fullPath)
+    boardCollaborationProject:conversation ? undefined : verificationProject || settingsProject.value || undefined,
+    boardVerificationOnly:!!verificationProject}}, route.fullPath)
 }
 async function saveChannel(settings:ChannelSettings) {
   if (await configure(settings)) {
@@ -1052,7 +1098,8 @@ async function saveChannel(settings:ChannelSettings) {
       </button>
       <Button v-else-if="deliveryError" variant="ghost" size="sm" @click="readDelivery"><RefreshCw />重试读取进度</Button>
       <small v-else role="status">正在核对进度…</small>
-      <ProgressAction v-if="readingAction" :action="readingAction" :busy="deliveryBusy" @progress="progressIntent" />
+      <ProgressAction v-if="readingActions?.primary" :action="readingActions.primary" :busy="deliveryBusy" @progress="progressIntent" />
+      <ProgressAction v-if="readingActions?.pause" :action="readingActions.pause" :busy="deliveryBusy" @progress="progressIntent" />
       <small v-if="!mode && (handoff || deliveryHint)" role="status">{{deliveryHint || handoff}}</small>
     </template>
     <ClauseActions v-if="team && canWrite && readable && readingIds.length" :label="reading.clause" full @choose="startReading" />
@@ -1127,6 +1174,7 @@ async function saveChannel(settings:ChannelSettings) {
     @project-change="team ? (project = $event) : router.push({ query: { ...route.query, project: $event || undefined } })"
     @open="open"
     @clause="clause"
+    @source="source"
     @compose="compose"
     @single="startSingle"
     @remind="(t) => action({ kind: 'remind', done: !t.reminderDone }, t)"
@@ -1154,7 +1202,8 @@ async function saveChannel(settings:ChannelSettings) {
         <SheetTitle>{{ sheetTitle }}</SheetTitle>
         <SheetDescription class="ms-auto inline-flex items-center gap-1">
           <LockKeyhole v-if="!team" class="size-3" />{{
-          preparing ? '仅本页暂存' : team && !task?.personal && mode !== '建个人计划' ? '团队共享摘要 · ' + data.actor : '本机可见'
+          preparing ? '仅本页暂存' : mode==='我来处理' || mode==='建个人计划' || task?.personal ? '仅本人可见' :
+            team ? '团队共享摘要 · ' + data.actor : '本机可见'
         }}</SheetDescription></SheetHeader
       >
       <div v-if="error" role="alert">{{ error }} <Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
@@ -1224,11 +1273,12 @@ async function saveChannel(settings:ChannelSettings) {
           :board="data"
           :task="task"
           :team="team"
-          :busy="writing || dispatching || !!uncertain"
+          :busy="deliveryBusy"
           @refresh="refresh"
           @configure-channel="configureChannel"
           @dispatch="dispatch(task)"
           :can-advance="canWrite && deliveryEnabled && !!delivery && task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version"
+          :missing-receiver="pageDelivery?.receiver === null"
           :selected="selected"
           :runs="task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version ? pageDelivery?.runs : undefined"
           @progress="progressIntent"
@@ -1255,7 +1305,8 @@ async function saveChannel(settings:ChannelSettings) {
           </div>
           <div v-if="(canWrite || currentRun) && deliveryEnabled && ac.valid && detailReader.version===deliverySource?.version && detailReader.specId===deliverySource?.specId" class="acb-line">
             <Button v-if="currentRun" variant="outline" @click="progressIntent({action:'history',runs:[currentRun.id]})">查看验收依据</Button>
-            <Button v-if="canWrite && freshClause" :disabled="!delivery || deliveryBusy" @click="progressIntent({action:'auto',scope:selectedScope([ac.c.id]),verificationOnly:true})">验收此项</Button>
+            <ProgressAction v-if="canWrite && freshClause && pageDelivery" :busy="deliveryBusy"
+              :action="verificationAction([ac.c.id],pageDelivery,'验收此项',ac.c.frRefs?.find(id=>id===rows?.activeRequirement),true)" @progress="progressIntent" />
           </div>
           <p v-if="ac.c.cells?.length">
             {{ ac.c.cells[ac.c.headers?.findIndex((h) => h.includes('可观察结果')) ?? -1] || ac.c.cells[2] }}

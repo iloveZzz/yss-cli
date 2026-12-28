@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Ellipsis, FileText, NotebookPen, Bot } from '@lucide/vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-defineProps<{ label: string; full?: boolean; extra?: boolean }>()
+const props=defineProps<{ label: string; full?: boolean; extra?: boolean; secondary?: boolean }>()
 const emit = defineEmits<{ choose: [mode: string] }>()
-const actions = [
+const actions = computed(()=>[
   { mode: '我来处理', label: '我来处理', icon: NotebookPen },
   { mode: '交办任务', label: '普通交办', icon: Bot },
   { mode: '建个人计划', label: '建个人计划', icon: NotebookPen },
   { mode: '准备 Bot 草稿', label: '准备 Bot 草稿', icon: FileText },
-]
+].filter(a=>!props.secondary || (a.mode!=='交办任务' && a.mode!=='建个人计划')))
 const trigger = ref<InstanceType<typeof DropdownMenuTrigger>>()
 function choose(mode: string) {
   // The menu item is removed before the sheet closes. Remember its persistent trigger instead.

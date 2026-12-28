@@ -197,6 +197,13 @@ export class BotRoundsService {
     return isConversationBusy(this.ctx, conversationId, exceptOperation)
   }
 
+  // Only observe the round already running. A pending acceptance or a draft
+  // has no completion signal and must never authorize another dispatch.
+  currentRoundCompletion(conversationId: string) {
+    for (const run of this.activeJobs.values())
+      if (run.conversationId === conversationId) return run.promise
+  }
+
   /** Whether a round submission for `conversationId` + `requestId` is currently accepting before persistence. */
   isPendingRequest(conversationId: string, requestId: string): boolean {
     return this.pendingAccepts.get(requestId) === conversationId

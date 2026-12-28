@@ -264,6 +264,15 @@
   flex-shrink: 0;
 }
 
+.first-checks {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--acb-muted);
+  font-variant-numeric: tabular-nums;
+}
+.first-checks summary { cursor: pointer; width: fit-content; padding-block: 3px; }
+.first-checks[open] summary { color: var(--acb-accent); }
+.first-checks span { white-space: nowrap; }
 .board-sections {
   display: flex;
   flex-wrap: wrap;

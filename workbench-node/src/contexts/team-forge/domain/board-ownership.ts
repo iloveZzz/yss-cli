@@ -1,4 +1,4 @@
-import { attemptFinished, isPrivatePlan, type BoardAction, type BoardState, type Scope, type Work } from '../../../protocol/acceptance-board.js'
+import { attemptFinished, duplicatePlan, isPrivatePlan, type BoardAction, type BoardState, type Scope, type Work } from '../../../protocol/acceptance-board.js'
 import { active, pending, permitted, type BoardContext } from './board-context.js'
 import { conflict } from './team-protocol.js'
 import { bind, impact } from './board-scope.js'
@@ -95,7 +95,14 @@ export function available(ctx: BoardContext, state: BoardState, task: Work) {
 
 export function claimScope(ctx: BoardContext, state: BoardState, action: Extract<BoardAction, { kind: 'create' }>,
   scope: Scope | undefined, id: string) {
-  if (!scope?.clauses.length || isPrivatePlan(action)) return
+  if (!scope?.clauses.length) return
+  if (isPrivatePlan(action)) {
+    if (!action.independent) {
+      const prior=state.tasks.find(t=>duplicatePlan(t,action,scope) && permitted(ctx,t,'view'))
+      if (prior) conflict('已有个人计划 #'+prior.number+'，请核对后再决定是否独立创建。')
+    }
+    return
+  }
   const claim = { ...action, scope, id }
   const existing = state.tasks.filter(w => ctx.shared
     ? overlaps(w, scope) && w.stage !== '已结束' && !w.hidden && permitted(ctx, w, 'view')
@@ -104,7 +111,7 @@ export function claimScope(ctx: BoardContext, state: BoardState, action: Extract
   if (action.startSelf && existing.length === 1 && first.owner === ctx.actor && !first.hidden &&
       first.stage !== '已结束' && permitted(ctx, first, 'view') && !impact(ctx, first.scope).blocked &&
       scope.clauses.every(c => first.scope!.clauses.includes(c))) return first
-  // Explicit independent registrations belong to the team workflow only.
+  // Independent registrations for ordinary tasks belong to the team workflow only.
   // A second local root must not reserve even one already claimed AC.
   if (!ctx.shared && existing.length) conflict(overlapReason)
   if (ctx.shared && !action.independent && existing.some(w =>

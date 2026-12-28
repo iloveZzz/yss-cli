@@ -1,4 +1,5 @@
 import { registerBoardLinks } from './acceptance-board-links.js'
+import { preparedRevision, takePreparedWork } from './board-progress-preparation.js'
 import type { Express, Request } from 'express'
 import { z } from 'zod'
 import { WorkbenchError, sha256 } from '../../../protocol.js'
@@ -27,6 +28,8 @@ import {
   original,
   localContext,
   refreshLocal,
+  precheckBatches,
+  checkLocalCommand,
   mapProjects,
   question,
   personalPlans,
@@ -148,6 +151,7 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
       }
       const cmd = input?.command
       const action = cmd?.action
+      if (action && 'preparationRevision' in action && (selected || (action.kind === 'create' && !action.startSelf))) inaccessible()
       if (selected && action?.kind === 'finding') inaccessible()
       if (action?.kind === 'attempt' || action?.kind === 'receive' || action?.kind === 'adopt') inaccessible()
       const personal =
@@ -317,27 +321,13 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
         return { ...snapshot, ...(privateReminder ? {task:cmd?.task} : {}), identity: sha256(identity + ':' + selected), teams, channels: list, localProjects: projects }
       }
       refreshLocal(ctx, board, local)
-      if (action?.kind === 'ask' && action.job) {
-        const task = board.tasks.find((t) => t.id === cmd?.task)
-        if (!task) inaccessible()
-        const q = question(ctx, task, action.job)
-        if (q.id !== action.input || q.question !== action.question || JSON.stringify(q.options) !== JSON.stringify(action.options))
-          inaccessible()
-      }
-      if (action?.kind === 'assign' && action.executor !== 'human') {
-        const task = board.tasks.find((t) => t.id === cmd?.task)
-        const candidate = list.find((c) => c.id === task?.channel)?.members.find((m) => m.id === action.executor)
-        if (
-          !task ||
-          !candidate?.available ||
-          !task.projects.includes(candidate.project) ||
-          (task.responsibility === '独立审查' && !candidate.skills.includes('code-review'))
-        )
-          conflict('助手或工程权限已变化。')
-      }
+      if (cmd) checkLocalCommand(ctx, board, list, cmd)
+      const replay = cmd && board.receipts.some(r => r.actor === local.actor && r.key === cmd.key)
       const task = privateReminder ? cmd?.task : cmd && applyBoard(local, board, cmd)
+      if (cmd && task && !replay && !privateReminder) takePreparedWork(board, cmd, board.tasks.find(t => t.id === task)!)
       if (cmd && !privateReminder) save(ctx, board)
       const tasks = visibleBoard(local, board).filter((t) => !t.scope || !!local.reader(t.scope.spec))
+      for (const t of tasks) if (t.canResumeSelf) t.preparationRevision = preparedRevision(board, t)
       reminders(tasks,'local')
       for (const task of tasks) for (const attempt of task.attempts) {
         if (attempt.repairRounds !== undefined && attempt.conversation)
@@ -388,6 +378,7 @@ export function registerAcceptanceBoard(app: Express, ctx: Context) {
         task,
         actor: 'local',
         identity: sha256(identity + ':'),
+        prechecks: precheckBatches(ctx,board,tasks,active),
         teams,
         projects,
         localProjects: projects,

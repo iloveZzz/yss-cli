@@ -3,7 +3,7 @@ import { computed, useTemplateRef } from 'vue'
 import { ArrowUpRight, Bot, ChevronRight, CircleCheck, CircleDashed, CircleX, FolderGit2, Pause, Play, Settings2, Square } from '@lucide/vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import PrecheckPanel from './PrecheckPanel.vue'
-import { canFillGap, canRecord, precheckNotes, progressLabel, recheckHeld, trialSummary } from '../schemas/acceptance'
+import { canFillGap, canRecord, findingLabel, observationSummary, precheckNotes, progressLabel, recheckHeld, trialSummary } from '../schemas/acceptance'
 import { Button } from '@/components/ui/button'
 import type { ProgressEvidence, ProgressJob, ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import type { BoardSnapshot } from '@/services/acceptance-board'
@@ -37,6 +37,7 @@ function activity(run:ProgressRun) {
   return [...byProject].map(([id,jobs]) => ({id, jobs, latest:jobs[0]}))
 }
 function jobState(job: ProgressJob) {
+  if (job.structured && job.status==='completed') return '规则核对 · 未启动助手'
   if (job.status === 'stopped') return '已停止'
   if (job.status === 'stopping') return '正在停止'
   if (job.status === 'suspended') return '已挂起'
@@ -52,6 +53,20 @@ function brief(item: ProgressEvidence) {
   return checks.length ? checks.map(line => line.split(' · ')[1]).join('、') : item.detail
 }
 const results = { passed:'通过', failed:'未通过', unverified:'未验证' }
+// A single-case receipt already returns every assertion. Show its citations
+// together and open that original once. Keep direct lookups for larger reports.
+function proofs(run:ProgressRun) {
+  const sources=new Map<string,ProgressEvidence[]>()
+  const rows:{item:ProgressEvidence; checks:ProgressEvidence[]}[]=[]
+  for (const item of run.evidence) {
+    const group=item.check?.caseKey && sources.get(item.check.source+item.combination)
+    if (group) { group.push(item); continue }
+    const checks:ProgressEvidence[]=[]
+    if (item.trial?.total===1 && item.receipt) sources.set(item.receipt+item.combination,checks)
+    rows.push({item,checks})
+  }
+  return rows.reverse()
+}
 const runs = computed(() => props.view.runs.filter(run => props.panel.runs?.includes(run.id)))
 const rows = computed(() => props.reader ? outcomeRows(progress([...props.board.tasks,...(props.board.related ?? [])],props.reader),
   props.view.runs).filter(row => inScope(row,props.panel.scope)) : [])
@@ -98,7 +113,7 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
           <CollapsibleContent><p>{{run.reason}}</p></CollapsibleContent>
         </Collapsible>
         <p v-else-if="run.reason" class="run-reason" :class="{attention:needsDecision(run)}">{{run.reason}}</p>
-        <p v-if="run.priorReason && run.priorReason!==run.reason" class="run-reason">上次记录 · {{run.priorReason}}</p>
+        <p v-if="run.priorReason && !run.priorPass && run.priorReason!==run.reason" class="run-reason">上次记录 · {{run.priorReason}}</p>
         <p v-for="note in precheckNotes(run,linkedWork(run,board.tasks))" :key="note.label">{{note.label}} · {{note.text}}</p>
         <small v-if="!run.config?.automatic && run.round && canResume(run)">继续复验保留原返修次数。</small>
         <div v-if="canWrite && lastRuns.get(run.clause)?.id === run.id" class="acb-line">
@@ -107,8 +122,10 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
           <Button v-else-if="recheckHeld(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
             {{run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}
           </Button>
+          <Button v-else-if="run.testUpdate==='unknown' && canResume(run)" variant="outline" :disabled="busy"
+            @click="emit('progress',{action:'resume',runs:[run.id]})">单独复验本条</Button>
           <Button v-if="canRecord(run,linkedWork(run,board.tasks))" variant="outline" :disabled="busy"
-            @click="emit('progress',{action:'finding',runs:[run.id]})">记录实测</Button>
+            @click="emit('progress',{action:'finding',runs:[run.id]})">{{findingLabel(run)}}</Button>
           <Button v-if="!run.config?.automatic && (isActive(run) || run.phase==='waiting')" variant="outline" :disabled="busy" @click="emit('progress',{action:'pause',runs:[run.id]})"><Pause />暂停</Button>
           <Button v-else-if="!run.config?.automatic && canResume(run)" :disabled="busy" @click="emit('progress',{action:'resume',runs:[run.id]})">
             <Play />{{run.phase==='failed' ? '核对反例并复验' : view.authorizedClauses?.includes(run.clause) ? '继续推进' : '重新授权并继续'}}
@@ -130,7 +147,7 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
           </CollapsibleContent>
         </Collapsible>
         <div v-if="run.jobs.some(j=>j.job)" class="job-list">
-          <b><Bot /> 执行作业 · {{run.jobs.filter(j=>j.job).length}}</b>
+          <b><Bot /> 执行作业 · {{run.jobs.filter(j=>j.job && !j.sharedFrom).length}}<template v-if="run.jobs.some(j=>j.sharedFrom)"> · 共用 {{run.jobs.filter(j=>j.sharedFrom).length}} 次</template></b>
           <Collapsible v-for="{id,jobs,latest} in activity(run)" :key="id">
             <CollapsibleTrigger class="detail-toggle">
               <b>{{ projectName(view,id) }} · {{latest.stage}}</b>
@@ -141,7 +158,7 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
             <div v-for="(job,index) in jobs" :key="job.job || index" class="acb-line">
               <div class="grow">
                 <b>{{actualChannel(board,view,job)}} · {{memberName(view,job.bot)}}</b>
-                <small>{{job.stage}} · {{jobState(job)}}</small>
+                <small>{{job.stage}} · {{jobState(job)}}<template v-if="job.sharedFrom"> · 引用 {{job.sharedFrom}} 原作业</template></small>
               </div>
               <button v-if="job.conversation && job.job" class="accent" :title="job.job"
                 @click="emit('job',job,run.task)">原作业 {{job.job.slice(0,8)}} <ArrowUpRight /></button>
@@ -149,29 +166,37 @@ defineExpose({ snapshot: () => plan.value?.snapshot() ?? props.panel })
             </CollapsibleContent>
           </Collapsible>
         </div>
-        <b v-if="run.evidence.length">验收依据与回执 · {{run.evidence.length}}</b>
+        <b v-if="run.evidence.length">{{observationSummary(run) || '验收依据与回执'}}</b>
         <small v-else><CircleDashed /> 暂无验收依据</small>
         <div v-if="run.evidence.length" class="proof-list">
-          <Collapsible v-for="item in [...run.evidence].reverse()" :key="(item.receipt || item.stage)+item.at" class="proof">
+          <Collapsible v-for="{item,checks} in proofs(run)" :key="(item.receipt || item.stage)+item.at" class="proof">
             <CollapsibleTrigger class="detail-toggle">
               <span class="acb-line">
                 <b :data-result="item.result">
                   <CircleCheck v-if="item.result==='passed'" /><CircleX v-else-if="item.result==='failed'" /><CircleDashed v-else />
-                  {{item.stage}} · {{results[item.result]}}
+                  {{item.stage}} · {{item.trial && item.result==='unverified' ? '原始回执' : results[item.result]}}
                 </b>
                 <small>{{localTime(item.at)}}</small>
               </span>
               <ChevronRight class="disclosure" />
-              <span class="proof-preview">{{brief(item)}}</span>
+              <span v-if="item.detail!==run.reason" class="proof-preview">{{item.trial ? trialSummary(item.trial) : brief(item)}}</span>
             </CollapsibleTrigger>
             <CollapsibleContent>
             <p v-if="item.check">预期 {{item.check.index}} · {{item.check.expected}}</p>
-            <p>{{item.detail}}</p>
+            <p v-if="item.detail!==run.reason">{{item.detail}}</p>
+            <div v-for="entry in checks" :key="entry.receipt">
+              <b :data-result="entry.result">{{results[entry.result]}} · 第 {{entry.check?.line}} 行</b>
+              <span> {{entry.check?.expected}}</span>
+              <details class="provenance">
+                <summary>核对说明与编号</summary>
+                <p>{{entry.detail}}</p>
+                <small>断言 {{entry.check?.assertion}} · 回执 {{entry.receipt}}</small>
+              </details>
+            </div>
             <TrialCases v-if="item.check?.caseKey && item.receipt && reader?.version" :spec="reader.specId" :version="reader.version"
               :run="run.id" :receipt="item.check.source" :check="item.receipt" />
             <small v-if="item.missing?.length">未覆盖的检查项 {{item.missing.join('、')}}</small>
             <p v-for="(text,index) in item.missingText" :key="index">预期 {{item.missing?.[index]}} · {{text}}</p>
-            <p v-if="item.trial && item.trial.service!==undefined">{{trialSummary(item.trial)}}</p>
             <small v-if="item.trial">{{item.trial.scope==='project'?'工程独立观察':'按整个 Home 核对'}} · {{item.trial.reused?'复用已有实测':'本次执行'}}</small>
             <small v-for="issue in item.trial?.repeatedErrors" :key="issue.code">{{issue.count}} 个用例返回相同错误 · {{issue.code}}，先核对共同前提。</small>
             <TrialCases v-if="item.trial && item.receipt && reader?.version" :spec="reader.specId" :version="reader.version" :run="run.id" :receipt="item.receipt" />

@@ -35,9 +35,15 @@ function select(s: Scope, ids: Set<string>, choice: Choice) {
       reviewer.scope !== 'selected', permission:task.permission, accessRevision:String(task.revision),
       rank: (projectId === source ? 32 : 0) + reviewer.rank + Number(full)*4}]
   }).sort((a,b) => b.rank-a.rank || a.review.channel.localeCompare(b.review.channel))
-  const match = eligible[0]
-  if (!match) conflict('该产品没有可接收任务的本机频道成员，请核对当前频道的工程和成员权限。')
-  return match
+  return eligible[0]
+}
+
+// Use the same ranking as execution. The preview confers no authority.
+export function previewReceiver(s: Scope, projects: string[]) {
+  if (projects.some(id => !s.allowed.has(id))) return
+  if (!s.ctx.bots.catalog().catalog.channels.some(c => !c.archived)) return null
+  const match = select(s, new Set([s.source, ...projects]), {verificationOnly:true})
+  return match?.command ? {channel:match.review.channel, member:match.review.bot} : null
 }
 
 export async function resolveAutomatic(s: Scope, choice: Choice, preview?: PreviewFacts) {
@@ -52,6 +58,11 @@ export async function resolveAutomatic(s: Scope, choice: Choice, preview?: Previ
   const ids = new Set(members.map(m => m.project))
   if ([...ids].some(id => !allowed.has(id))) inaccessible()
   const selected = select(s, ids, choice)
+  if (!selected) conflict('该产品没有可接收任务的本机频道成员，请核对当前频道的工程和成员权限。', {receiver:'missing'})
+  // Only a fresh, unassigned verification needs a runnable receiver here.
+  // Existing assignments and explicitly selected channels retain their binding.
+  if (choice.verificationOnly && !choice.channel && !choice.reviewer && !selected.command)
+    conflict('当前频道或成员未获准运行工程测试，请核对原授权。', {receiver:'missing'})
   const { review, developer, permission, command, accessRevision } = selected
   const config: ProgressConfig = {
     automatic:true, verificationOnly:!!choice.verificationOnly, targets:[],
@@ -86,9 +97,11 @@ export async function resolveAutomatic(s: Scope, choice: Choice, preview?: Previ
 export const seatChanged = '频道、成员或权限已变化，已停止本轮操作。'
 export function assertAutomatic(s: Session) {
   const home = s.binding.home!
-  const {rank, review, ...permissions} = select(s, new Set(Object.keys(s.binding.checkouts)), {
+  const match = select(s, new Set(Object.keys(s.binding.checkouts)), {
     channel:s.config.reviewChannel, reviewer:s.config.reviewer, verificationOnly:s.config.verificationOnly,
   })
+  if (!match) conflict(seatChanged)
+  const {rank, review, ...permissions} = match
   if (hash(review) !== hash(s.binding.review) ||
       hash(permissions) !== hash({developer:home.developer,command:home.command,permission:home.permission,
         accessRevision:home.accessRevision})) conflict(seatChanged)

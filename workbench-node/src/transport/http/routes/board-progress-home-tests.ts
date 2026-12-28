@@ -1,8 +1,11 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
-import { discoverNativeTests, nativeEnvironment, observeNativeTest, selectTestClasses, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
+import { nativeTestCatalog, nativeEnvironment, observeNativeTest, selectTestClasses, assertionContext, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
 import { hash, type Execution, type Session, type TestCommand, type PreviewFacts } from './board-progress-model.js'
 import { archive, measureOnce, previousObservation, trialReceipt, type Trial } from './board-progress-observations.js'
 import { now } from './acceptance-board-source.js'
+import { requiredChecks } from './board-progress-verification.js'
+import { reviewSchema } from '../../../protocol/board-review.js'
+import type { TrialReadback } from '../../../protocol/board-progress.js'
 
 export type Observation = TestObservation & {
   id:string; caseKey:string; receipt:string; project:string; runner:string; output:string; argv:string[]; code:number
@@ -15,19 +18,50 @@ export async function homeVersion(s:Session, preview?:PreviewFacts) {
       (live && hash(live.projects.map(p=>[p.projectId,p.entryId,p.role,!p.readOnly])) !==
         hash(home.members.map(m=>[m.project,m.entry,m.role,m.writable])))) conflict('Home 绑定或权限已变更。')
   const roots = new Map<string,{root:string; files:string[]}>()
+  const named = new Map<string,string[]>()
   const versions = await Promise.all(home.members.map(async ({project})=>{
     await s.access(project,'read')
     const c = await (preview?.checkout(project) ?? s.ctx.botsAdmin.checkout(project))
     if (s.binding.checkouts[project]!==c.managedIdentity) conflict('原工程、提交或分支已变化，需要重新核验。')
     const tree = await verificationSources.currentTree(c.path,c.head)
+    if (home.members.length===1 && s.config.verificationOnly) {
+      for (const [path,stamp] of tree.tests) {
+        if (!verificationSources.safePath(path)) continue
+        for (const id of path.split('/').pop()!.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g) ?? []) {
+          const list = named.get(id) ?? []
+          list.push(hash([path,stamp]))
+          named.set(id,list)
+        }
+      }
+    }
     roots.set(project,{root:c.path,files:tree.files})
     return {project,head:c.head,snapshot:tree.snapshot}
   }))
-  return {digest:hash([s.version,versions]),versions,roots}
+  const testHint = (id:string) => {
+    const list=named.get(id.toUpperCase())
+    return list ? hash(list.sort()) : ''
+  }
+  return {digest:hash([s.version,versions]),versions,roots,testHint}
 }
 
 type Version = Awaited<ReturnType<typeof homeVersion>>
 const batchResults = new WeakMap<NonNullable<Session['batch']>,Map<string,Trial>>()
+type Catalog = Awaited<ReturnType<typeof nativeTestCatalog>>
+// Discovery is permitted only by the live channel callback. A batch may
+// reuse neutral hints, never a test command, a seat grant or an AC verdict.
+const catalogs = new WeakMap<NonNullable<Session['batch']>,Map<string,Catalog>>()
+function catalogSlot(e:Execution, baseline:Version) {
+  const {run,batch,binding} = e
+  if (!batch?.selected.has(run.id) || !run.homeScope || !e.config.verificationOnly ||
+      binding.home?.members.length!==1 || !binding.home.command) return
+  const [member] = binding.home.members
+  const root = baseline.roots.get(member.project)?.root
+  if (!root || !member.writable) return
+  const key = hash([run.homeScope,run.binding,baseline.digest,member.project,root])
+  const entries = catalogs.get(batch) ?? new Map<string,Catalog>()
+  catalogs.set(batch,entries)
+  return {get:()=>entries.get(key), save:(catalog:Catalog)=>entries.set(key,catalog)}
+}
 function page<T>(items:T[],offset:number) {
   if (!Number.isInteger(offset) || offset<0 || (offset && offset>=items.length)) inaccessible()
   let end=offset, size=0
@@ -40,10 +74,52 @@ function page<T>(items:T[],offset:number) {
   return {entries:items.slice(offset,end),next:end<items.length?String(end):undefined}
 }
 
-export function measurements(e:Execution, baseline:Version) {
+// Resolve only explicitly declared scalar checks such as owner.plans=3.
+// No mapping from prose, test titles, comments or screenshot names.
+export function checkReadback(expected:string[], sample:Observation, states:TrialReadback, source:string) {
+  if (!expected.length || expected.length!==sample.assertions?.length || expected.length>16 ||
+      sample.runner!=='node' || !sample.passed || sample.partial || sample.code!==0 ||
+      !/^\d+ import assert from ['"]node:assert\/strict['"];?$/m.test(source) ||
+      /\b(?:if|for|while|switch|catch|return|skip|todo|only|try)\b|\/\*|\x60/.test(source)) return
+  // A literal fixture is not a readback. Only compare the same direct
+  // property reads around an operation, written together by this test.
+  const lines=source.split('\n')
+  const snapshots=lines.flatMap((s,i)=>{
+    const match=/^\d+ const (before|after)\s*=\s*(\{.+\});?$/.exec(s)
+    return match ? [{i,name:match[1],fields:match[2].replace(/\s/g,'')}] : []
+  })
+  const [before,after]=snapshots
+  if (snapshots.length!==2 || before.name!=='before' || after.name!=='after' || before.fields!==after.fields ||
+      !lines.slice(before.i+1,after.i).some(s=>/^\d+ (?:await )?[\w$.]+\(/.test(s)) ||
+      !lines.slice(after.i+1).some(s=>/^\d+ (?:await )?(?:writeFile(?:Sync)?\(.+JSON\.stringify\(\{before,\s*after\}\)\)|globalThis\.yssEvidence\??\.record\(\{before,\s*after\}\));?$/.test(s))) return
+  // Match the whole role/field structure. A read for a different role
+  // with the same field name cannot stand in for a hard-coded value.
+  const shape=JSON.stringify(states.after,(_,v)=>typeof v==='object' ? v : '?').replaceAll('"','')
+  const reads=after.fields.replace(/:(?:!!)?[A-Za-z_$][\w$]*(?:\.[\w$]+)+(?=[,}])/g,':?')
+  if (reads!==shape || Object.values(states.after).reduce((n,row)=>n+Object.keys(row).length,0)!==expected.length) return
+  const checks:[number,number,string][]=[]
+  for (const {line} of sample.assertions) {
+    const code=lines.find((s,i)=>i>after.i && s.startsWith(line+' '))
+    const parts=code?.match(/^\d+ assert\.(?:strictEqual|equal)\(after\.([\p{L}_][\p{L}\p{N}_]*)\.([\p{L}_][\p{L}\p{N}_]*),\s*(\d+|true|false)\);?$/u)
+    if (!parts) return
+    const [,role,key,value]=parts
+    const index=expected.indexOf(role+'.'+key+'='+value)+1
+    if (!index || !Object.hasOwn(states.after,role) || !Object.hasOwn(states.after[role],key) ||
+        String(states.after[role][key])!==value || checks.some(c=>c[0]===index)) return
+    checks.push([index,line,role+' 的 '+key+' 为 '+states.before[role][key]+' → '+value+'，与断言一致。'])
+  }
+  return checks
+}
+
+export function measurements(e:Execution, baseline:Version, invite?:(sample:Observation, ids:string[])=>{clause:string}[]|undefined) {
   const {run,binding} = e
   const observed = new Map<string,Observation>()
   const plans = new Map<string,NativePlan[]>()
+  const shared = catalogSlot(e,baseline)
+  const catalog = shared?.get()
+  const noMatch = catalog?.numbered && catalog.forClause(run.clause).every(p=>p.recommended===false)
+  let automatic:string|undefined
+  let prepared:string[]|undefined
   const cache = e.batch && batchResults.get(e.batch) || new Map<string,Trial>()
   if (e.batch) batchResults.set(e.batch,cache)
   let cost = 0
@@ -70,9 +146,16 @@ export function measurements(e:Execution, baseline:Version) {
     await verifyScope?.()
     const target = prepare && !argv.length && run.followUp?.source && e.batch?.measured?.get(run.followUp.source)
     if (target && project!==target.project) return ''
-    const clause=e.reader().acs.find(ac=>ac.id===run.clause)
-    const available = plans.get(project) ?? await discoverNativeTests(root,source.files,clause)
-    plans.set(project,available)
+    let available = plans.get(project)
+    if (!available) {
+      const previous = shared?.get()
+      const catalog = previous ?? await nativeTestCatalog(root,source.files,e.reader().acs)
+      await check()
+      await verifyScope?.()
+      if (!previous && verifyScope) shared?.save(catalog)
+      available = catalog.forClause(run.clause)
+      plans.set(project,available)
+    }
     // One short, immutable handle per discovered plan. A model never has to
     // transcribe a 60-class Maven selector or invent a command line.
     const selector = (p:NativePlan) => ['test',hash([project,baseline.digest,p.browser?.digest ?? p.argv]).slice(0,20)]
@@ -118,12 +201,26 @@ export function measurements(e:Execution, baseline:Version) {
         const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:target.argv})
         return raw ? JSON.stringify([JSON.parse(raw)]) : ''
       }
-      const plans=new Set([broad ? native.find(p=>p.postgres) : undefined,
-        native.find(p=>p.recommended) ?? (broad && native.length===1 ? native[0] : undefined)])
+      const picks=new Set([broad ? native.find(p=>p.postgres) : undefined,
+        native.find(p=>p.recommended) ?? (broad && native.length===1 && native[0].recommended!==false ? native[0] : undefined)])
       const summaries=[]
-      for (const selected of plans) if (selected && eligible(selected)) {
+      for (const selected of picks) if (selected && eligible(selected)) {
         const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:selector(selected)})
         summaries.push(JSON.parse(raw))
+      }
+      // Include the small directory once, after authorization. Uncertain
+      // matches retain their exact selector, and the full list stays paged.
+      if (shared && prepare!=='build' && !summaries.length && ![...picks].some(p=>p && !eligible(p))) {
+        const entries = available.slice(0,8).map(p=>({
+          runner:p.runner, path:p.files[0]?.slice(0,160), files:p.files.length,
+          labels:p.labels?.slice(0,8), recommended:p.recommended, argv:selector(p)
+        }))
+        summaries.push({directory:entries, totalPlans:available.length, empty:shared.get()?.empty,
+          more:available.length>entries.length ? ['discover'] : undefined})
+        const index=shared.get()
+        if (verifyScope && noPrior && (index?.empty || index?.numbered && available.every(p=>p.recommended===false)))
+          automatic=JSON.stringify({clause:run.clause,result:'unverified',checks:[],
+            reason:index.empty?'当前目录没有可运行的受支持测试。':'现有用例仅标注其他条款，等待本条实测依据。'})
       }
       return summaries.length ? JSON.stringify(summaries) : ''
     }
@@ -160,7 +257,7 @@ export function measurements(e:Execution, baseline:Version) {
       // A measurement belongs to this identity, assignment and exact runner.
       // Only an OS-enforced single-project scope can outlive an unrelated edit.
       const planKey=hash([plan.runner,plan.browser?.digest ?? plan.argv,plan.files])
-      const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v7' : 'trial-v5'
+      const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v7' : 'trial-script-v7'
       const key = hash([schema,e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
         project,dependency(baseline),planKey,environment.stamp])
       const prior = cache.get(key) ?? (independent ? previousObservation(e,key) : undefined)
@@ -170,12 +267,19 @@ export function measurements(e:Execution, baseline:Version) {
         e.save()
       }
       const {result,reused}=prior ? {result:prior,reused:true} :
-        await measureOnce(key,()=>observeNativeTest(root,plan,combined,authorize,sandboxMode,environment))
+        await measureOnce(key,async()=>{
+          const images=new Map<string,Buffer>()
+          const measured=await observeNativeTest(root,plan,combined,authorize,sandboxMode,environment,images)
+          await current()
+          archive(e,key,measured,images)
+          return measured
+        })
       combined.throwIfAborted()
-      await current()
+      if (reused) await current()
       if (!prior && cache.size<64 && !plan.browser && (!result.issue || result.code===null && plan.postgres && !environment.image))
         cache.set(key,result)
-      const receipt = prior ? trialReceipt(key,result) : archive(e,key,result)
+      const receipt = trialReceipt(key,result)
+      const readback=result.readback
       const codes=new Map<string,number>()
       for (const c of result.cases) if (!c.passed && c.errorCode) codes.set(c.errorCode,(codes.get(c.errorCode) ?? 0)+1)
       const repeatedErrors=[...codes].filter(([,n])=>n>1).sort((a,b)=>b[1]-a[1]).slice(0,4)
@@ -199,6 +303,7 @@ export function measurements(e:Execution, baseline:Version) {
           trial:{key,project,runner:plan.runner,plan:planKey,repeatedErrors,environment:environment.stamp,scope:independent?'project':'home',
             reused,total:cases.length,failed,partial,service,skipped},
           combination:baseline.digest,versions:baseline.versions,receipt})
+        if (prepare) run.reason='正在核对测试回执与验收条件。'
         e.save()
       }
       const rows=cases.map(({id,caseKey,name,path,passed,partial,line,service,assertions,failureLine,errorCode})=>({id,caseKey,name,path,passed,partial,line,service,failureLine,errorCode,
@@ -211,9 +316,58 @@ export function measurements(e:Execution, baseline:Version) {
         return JSON.stringify({...summary,cases:entries,nextArgv:next?['cases',receipt,next]:undefined})
       }
       if (rows.length) pages.set(receipt,{project,mode:sandboxMode,get})
-      if (prepare) return JSON.stringify({...summary,runner:plan.runner,argv:rows.length?['cases',receipt,'0']:undefined})
+      if (prepare) {
+        const first = rows.find(c=>c.name.includes(run.clause)) ?? rows[0]
+        // Only a single, complete case with explicit references can carry
+        // more than one review. Keep dynamic and competing plans independent.
+        const sample = first && shared && observed.get(first.id)
+        const index = shared?.get()
+        let also
+        if (invite && sample && index?.numbered && rows.length===1 && !skipped && !partial &&
+            sample.passed && sample.code===0 && sample.assertions?.length && plan.recommended) {
+          const refs = new Set(sample.name.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g))
+          const unique = (id:string) => plan.labels?.includes(id) && index.forClause(id).filter(p=>p.recommended).length===1
+          if (refs.has(run.clause.toUpperCase()) && refs.size>1 && unique(run.clause.toUpperCase()))
+            also=invite(sample,[...refs].filter(unique))
+        }
+        const context=sample && verifyScope && plan.files.includes(sample.path)
+          ? await assertionContext(root,sample,source.files).catch(()=>undefined) : undefined
+        if (context) await current()
+        if (index?.numbered && plan.recommended && result.code===0 && available.filter(p=>p.recommended).length===1 &&
+            !run.followUp && !run.counterexamples?.length) {
+          const complete=context?.full && sample?.passed && rows.length===1 && !partial && !skipped
+          if (complete) prepared=[run.clause,...(also ?? []).map(row=>row.clause)]
+          if (plan.expectsCapture && result.issue && !readback)
+            automatic=JSON.stringify({clause:run.clause,result:'unverified',checks:[],reason:result.issue})
+          const reader=e.reader()
+          const required=requiredChecks(reader,run.clause)
+          const ac=reader.acs.find(c=>c.id===run.clause)
+          const prose=ac?.headers?.some((h,i)=>/可观察|预期|期望|应有结果|expected/i.test(h) && ac.cells?.[i]?.trim())
+          if (!also && !prose && required.length && required.every(s=>/^[\p{L}\p{N}_]+\.[\p{L}\p{N}_]+=(?:\d+|true|false)$/u.test(s))) {
+            const checks=complete && readback ? checkReadback(required,sample,readback,context.code) : undefined
+            automatic=JSON.stringify({clause:run.clause,result:checks?'pass':'unverified',checks:checks ?? [],
+              reason:checks?'必验项与本次断言和逐身份读回一致。':result.issue || '必验项、断言和本次读回无法逐项对应，保留待核实。'})
+          }
+        }
+        return JSON.stringify({...summary,runner:plan.runner,context,readback:readback && {...readback,screenshots:readback.screenshots.map(s=>s.name)},
+          sample:sample ? first : undefined, also,
+          argv:rows.length?['cases',receipt,'0']:undefined})
+      }
       return get(0)
     } finally {release()}
   }
-  return {observed,command,close:()=>{active=false},same}
+  const noPrior = !run.followUp && !run.counterexamples?.length && !run.evidence.some(ev=>ev.receipt || ev.trial)
+  if (shared) command.structured=async()=>{
+    if (observed.size>1 || (!automatic && !prepared)) return
+    await same()
+    if (automatic) return {answer:automatic,prepared:false}
+    const lines=[...observed.values()][0]?.assertions?.map(a=>a.line)
+    const job=run.jobs.at(-1)
+    if (!prepared || !lines?.length || !job || job.stage!=='Home 验收') return
+    job.reviewClauses=prepared
+    e.save()
+    return {prepared:true,schema:reviewSchema(prepared,lines)}
+  }
+  return {observed,command,close:()=>{active=false},same,
+    empty:noPrior && !!catalog?.empty && !run.jobs.length && !run.evidence.length, unrelated:noPrior && noMatch}
 }

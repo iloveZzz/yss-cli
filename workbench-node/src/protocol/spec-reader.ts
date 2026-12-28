@@ -118,6 +118,22 @@ export function unobserved(value: string) {
   return !text || /^(?:[-—]$|未开始|待(?:验|执行|测试|实测|复验)|未(?:实际)?(?:验证|执行|运行|实测|测试|核实)|未测(?!出)|尚未|没有执行|无需执行|计划|预计|预期|应当|应该|应(?:显示|提示|返回|阻止|允许|保留|能|为|可)|待定|待确认|已完成$|进行中$)/.test(text)
 }
 
+// A reference can help pre-check a clause. It is never a formal verdict.
+export function observationIndex(view?: Pick<SpecReader, 'evidence' | 'version'>) {
+  const index = new Map<string, Map<string, SpecEvidence>>()
+  if (!view?.version) return index
+  for (const item of view.evidence) {
+    if (item.version !== view.version || !item.stages.includes('verification') ||
+        !item.scenario?.trim() || !item.environment?.trim() || unobserved(item.observation)) continue
+    for (const id of item.clauses) {
+      const refs = index.get(id) ?? new Map<string, SpecEvidence>()
+      refs.set(item.id, item)
+      index.set(id, refs)
+    }
+  }
+  return index
+}
+
 // Exclusion is a reason to narrow a declared scope, never a way to infer one.
 export function excludedClauses(text: string) {
   const omitted = new Set<string>()

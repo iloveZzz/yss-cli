@@ -7,13 +7,13 @@ import { readableProjects } from './spec-reader.js'
 import { authorize, load, localContext } from './acceptance-board-source.js'
 import { attemptFinished } from '../../../protocol/acceptance-board.js'
 import { reconcile } from './board-progress-recovery.js'
-import { modelRenewal, priorGap, type HomeSnapshot } from './board-progress-renewal.js'
+import { archivedInspection, modelRenewal, priorGap, type HomeSnapshot } from './board-progress-renewal.js'
 import { attached, currentTarget, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book, type PreviewFacts } from './board-progress-model.js'
 import { homeVersion } from './board-progress-home-tests.js'
 import { bind } from './board-progress-config.js'
 import { visible } from './board-progress-preferences.js'
 import { inputs, previewChanges } from './board-progress-verification.js'
-import { original as originalTrial } from './board-progress-observations.js'
+import { original as originalTrial, trialImage } from './board-progress-observations.js'
 
 export function registerProgressDetails(app:Express,ctx:Services,path:string) {
   app.get(path + '/observation',ctx.localRead(async req=>{
@@ -34,16 +34,18 @@ export function registerProgressDetails(app:Express,ctx:Services,path:string) {
     const session={ctx,identity,spec,version,source:view.projectId,allowed,access,config:run.config,binding}
     if (identity!==authorize(ctx,req) || localContext(ctx,allowed).reader(spec)?.version!==version) inaccessible()
     if (hash(binding)!==run.binding && (!run.homeScope || run.homeScope!==verificationScope(session))) {
-      // The local owner can still inspect this exact archived receipt when
-      // only the model changed. This never renews execution authority.
+      // Recheck the exact original receipt. Never grant execution on a read.
+      const digest=run.phase==='passed' || run.blocker==='evidence' ? (await homeVersion(session)).digest : undefined
       const board=load(ctx,identity)
       const current=board.progress?.find(b=>b.spec===spec && b.version===version)?.runs.find(r=>r.id===runId)
       const task=board.tasks.find(t=>t.id===run.task)
-      if (!current || hash(current)!==hash(run) || !task || !attached(board,run) ||
-          !modelRenewal(run,session,task)) inaccessible()
+      if (identity!==authorize(ctx,req) || localContext(ctx,allowed).reader(spec)?.version!==version ||
+          !current || hash(current)!==hash(run) || !task || task.hidden || !attached(board,run) ||
+          !(modelRenewal(run,session,task) || digest && archivedInspection(run,session,digest,receipt))) inaccessible()
     }
     const result=originalTrial(ctx,identity,run,receipt)
     if (!result) inaccessible()
+    const readback=result.readback
     let rows=result.cases
     if (checkId) {
       // Resolve only a citation already present on this run and this receipt.
@@ -55,8 +57,15 @@ export function registerProgressDetails(app:Express,ctx:Services,path:string) {
       if (rows.length!==1) inaccessible()
     }
     if (offset>rows.length) inaccessible()
+    if (req.query.image!==undefined) {
+      const image=digest.parse(req.query.image)
+      if (offset || !readback?.screenshots.some(s=>s.digest===image)) inaccessible()
+      const data=trialImage(ctx,identity,receipt,image)
+      if (!data) inaccessible()
+      return {receipt,image,data}
+    }
     const cases=[...rows].sort((a,b)=>Number(a.passed)-Number(b.passed)).slice(offset,offset+30)
-    return {receipt,at:result.start,digest:result.digest,runner:result.runner,code:result.code,cases,
+    return {receipt,at:result.start,digest:result.digest,runner:result.runner,code:result.code,cases,readback,
       skipped:'skipped' in result ? result.skipped : undefined,
       total:rows.length,next:offset+cases.length<rows.length?offset+cases.length:undefined}
   }))
@@ -116,8 +125,9 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
       for (const r of book.runs) {
         if (r.binding !== signature || !r.projects.every(p => allowed.has(p))) continue
         const gap = !pending.has(r.id) && priorGap(r)
-        if (replaced && !gap && !(r.homeScope && r.blocker==='evidence')) continue
-        if (!gap &&
+        const interrupted=replaced && r.homeScope && r.blocker==='access' && r.needsDecision && !r.evidence.length
+        if (replaced && !gap && !interrupted && !(r.homeScope && (r.phase==='passed' || r.blocker==='evidence'))) continue
+        if (!gap && !interrupted &&
             !(r.phase === 'passed' || (r.step === 'current' && !pending.has(r.id) && (r.waitingFor ||
               (r.config?.automatic && r.checkedInput && (r.phase==='failed' || r.phase==='blocked' && r.blocker==='evidence')))))) continue
         const own = config.targets.length

@@ -8,9 +8,10 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import type { ProgressConfig, ProgressView } from '@yss/protocol/board-progress'
 import type { BoardSnapshot } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
+import { observationIndex } from '@yss/protocol/spec-reader'
 import { dshReadOnlyView } from '@/services/workbench'
 import { progress } from '../schemas/board'
-import { canResume, inScope, memberName, needsDecision, outcomeRows, phaseNames, projectName, selectedScope,
+import { canResume, inScope, memberName, needsDecision, outcomeRows, phaseName, projectName, selectedScope,
   type ProgressIntent, type ProgressOperation, type ProgressPanel } from '../schemas/delivery'
 import ProgressSetup from './ProgressSetup.vue'
 import ProgressSources from './ProgressSources.vue'
@@ -34,8 +35,10 @@ const title = computed(() => props.reader?.title || props.board.specs.find(s=>s.
 const runs = computed(() => props.view.runs.filter(run => props.panel.runs?.includes(run.id)))
 const scopeName = props.panel.scope.kind === 'all' ? '本版全部条件' :
   props.panel.scope.kind === 'requirement' ? props.panel.scope.requirement + ' 关联条件' : '所选条件'
-const prepared = computed(() => new Set(props.view.preparation?.clauses))
+const prepared = computed(() => new Set(props.view.preparation?.clauses.filter(id =>
+  props.panel.scope.kind!=='selected' || props.panel.scope.clauses?.includes(id))))
 const inventory = computed(() => new Map(props.view.inspection?.map(item => [item.clause, item])))
+const observations = computed(() => observationIndex(props.reader))
 const rows = computed(() => {
   if (!props.reader) return []
   return outcomeRows(progress([...props.board.tasks,...(props.board.related ?? [])],props.reader),props.view.runs)
@@ -46,7 +49,7 @@ const rows = computed(() => {
           !fact ? '尚未核实' : fact.action === 'blocked' ? fact.reason || '需核实原任务' :
             fact.action === 'done' ? '原任务已有验收依据，请核实当前记录' : ''
       const work = row.work.find(w => w.id === fact?.task)
-      return { ...row, id, fact, reason, work }
+      return { ...row, id, fact, reason, work, references:observations.value.get(id)?.size ?? fact?.observations }
     })
 })
 const eligible = computed(() => rows.value.filter(row => !row.reason).map(r => r.id))
@@ -201,7 +204,7 @@ const conflict = computed(() => {
   if (changed.value) return '清单或执行状态已变化，请返回查看最新范围。'
   if (withdrawing.value.length || mode === 'stop') return ''
   if (selecting && !chosen.value.length) return eligible.value.length ? '请勾选本次要接手的条件。' : '没有可直接接手的条件。'
-  if (automatic.value) return ''
+  if (automatic.value) return props.view.receiver===null ? '暂无可运行验收测试的频道成员，请核对工程与权限。' : ''
   if (sources.value?.pending.size) return '本机改动尚未确认，请确认选入或取消本次勾选。'
   if (preference.value.saveProduct && props.view.product?.revision!==product?.revision) return '产品偏好已更新，请重新打开核对。'
   if (mode === 'resume' && (different.value || runs.value.some(r=>!canResume(r))))
@@ -232,7 +235,7 @@ function submit() {
   if (mode === 'stop') return emit('submit',{action:'stop',runs:ids,tokens})
   if (mode === 'setup') return emit('submit',{action:'configure',config:config.value,...preference.value})
   if (mode === 'resume') return emit('submit',{action:'resume',runs:ids,tokens,config:permitted.value ? undefined : config.value})
-  const scope = selectedScope(chosen.value)
+  const scope = selectedScope(chosen.value,props.panel.scope.requirement)
   const verification = verificationOnly.value || undefined
   if (automatic.value) return emit('submit',{action:'auto', scope, revision, verificationOnly:verification})
   emit('submit',{action:'start', scope, revision, verificationOnly:verification, config:config.value, ...preference.value})
@@ -258,7 +261,7 @@ defineExpose({ snapshot })
       </div>
     </div>
     <template v-if="withdrawing.length">
-      <h3>撤回 {{withdrawing.length}} 条委托？</h3>
+      <h3>从待验清单撤回 {{withdrawing.length}} 条？</h3>
       <p>{{withdrawing.join('、')}}</p>
       <small>仅移出准备清单，原任务和证据保留。</small>
     </template>
@@ -308,7 +311,7 @@ defineExpose({ snapshot })
                 <span v-if="outside.includes(row.id)" class="outside"> · 筛选外</span>
                 <button v-if="row.work" class="accent" @click="emit('open',row.work.id)">任务 #{{row.work.number}}</button>
                 <template v-if="row.fact?.channel"> · {{board.channels.find(c=>c.id===row.fact?.channel)?.name || '原频道待恢复'}}</template>
-                <template v-if="row.fact?.observations && !row.run"> · {{row.fact.observations}} 条实测待核对</template>
+                <template v-if="row.references && !row.run"> · {{row.references}} 条参考实测</template>
               </small>
             </div>
             <button v-if="row.run" class="accent" @click="emit('progress',{action:'history',runs:[row.run.id]})">{{needsDecision(row.run)?'处理异常':'依据'}}<ChevronRight /></button>
@@ -325,7 +328,7 @@ defineExpose({ snapshot })
         <div v-for="run in runs" :key="run.id" class="plan-row">
           <div>
             <p>{{run.clause}}　{{reader?.acs.find(c=>c.id===run.clause)?.title}}</p>
-            <small>{{phaseNames[run.phase]}}{{run.reason?' · '+run.reason:''}}</small>
+            <small>{{phaseName(run)}}{{run.reason?' · '+run.reason:''}}</small>
             <details v-if="run.evidence.length"><summary>最近一次回执</summary><small class="preserve">{{run.evidence.at(-1)?.detail}}</small></details>
           </div>
           <button v-if="mode==='resume'" class="accent" @click="emit('progress',{action:'history',runs:[run.id]})">依据<ChevronRight /></button>
@@ -417,10 +420,11 @@ defineExpose({ snapshot })
     <small v-if="conflict && !(conflict===missing && (!advanced || setup?.inlineIssue))" role="status">{{conflict}}</small>
     <div class="acb-line">
       <Button variant="ghost" :disabled="busy" @click="withdrawing.length ? withdrawing=[] : emit('cancel')">{{withdrawing.length?'返回':'取消'}}</Button>
-      <button v-if="preparing && !withdrawing.length && !changed" class="withdraw" @click="withdrawing=[...prepared]">撤回全部</button>
+      <button v-if="preparing && !withdrawing.length && !changed" class="withdraw" @click="withdrawing=[...prepared]">撤回这 {{prepared.size}} 条</button>
       <span class="grow" />
       <small v-if="mode==='setup'">{{product?.name}} · 仅保存分工，不执行或授权</small>
       <Button v-if="withdrawing.length || mode==='stop'" variant="destructive" :disabled="busy || !!conflict" @click="submit">{{label}}</Button>
+      <Button v-else-if="automatic && view.receiver===null" :disabled="busy" @click="emit('channel',reader?.projectId ?? '')">配置频道</Button>
       <Button v-else-if="!selecting || eligible.length" :disabled="busy || !!conflict" @click="submit">
         <Check v-if="mode==='setup'"/><Bot v-else/>{{label}}
       </Button>

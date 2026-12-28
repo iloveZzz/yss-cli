@@ -2,8 +2,82 @@ import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
 import { develop, independentReview, receiptOf } from './board-progress-bots.js'
 import { inputs, requestFor, trusted, unresolvedCheck, verify } from './board-progress-verification.js'
-import { hash, type Execution, type Session, type State } from './board-progress-model.js'
+import { attached, hash, type Board, type Execution, type Session, type State } from './board-progress-model.js'
+import { attestHome } from './board-progress-home-run.js'
 import { now } from './acceptance-board-source.js'
+import { assignments } from './board-progress-config.js'
+
+export function validPass(board: Board, s: Session, run: State, combination: string, view: SpecReader) {
+  const entry = attached(board, run)
+  if (
+    entry?.status !== 'passed' ||
+    entry.bot !== host(s, run).bot ||
+    entry.channel !== host(s, run).channel ||
+    !entry.evidence.length ||
+    run.validated !== combination ||
+    run.binding !== hash(s.binding)
+  )
+    return false
+  try {
+    if (s.binding.home) return attestHome(s, run, combination, view)
+    attest(s, run, combination, false, view)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function workerResources(s: Session) {
+  return new Set([
+    ...(s.binding.worktrees ?? []),
+    ...(s.binding.host ? [s.binding.host.bot, s.binding.host.channel] : []),
+    ...s.binding.targets.flatMap((t) => [t.project, t.channel, t.member, t.host.bot]),
+    ...(s.binding.home?.developer ? [s.binding.home.developer.bot] : []),
+    s.binding.review.channel, s.binding.review.bot, s.config.jointProject,
+  ])
+}
+
+export function host(s: Session, run: State) {
+  if (s.binding.host) return s.binding.host
+  const hosts = s.binding.targets.map(t => t.host)
+  const pinned = hosts.find(h => h.channel === run.owner?.channel && h.bot === run.owner.bot)
+  if (pinned) return pinned
+  if (run.owner?.channel === s.config.reviewChannel) {
+    const original = assignments(s.ctx, s.identity, s.allowed, { ...s.config, targets: [] }).host
+    if (!original || original.bot !== run.owner.bot) conflict('原任务所在频道的协调人已变化。')
+    return original
+  }
+  return hosts.find(h => h.project === s.source) ?? hosts.find(h => h.project === s.config.jointProject) ??
+    hosts.sort((a, b) => a.project.localeCompare(b.project))[0]
+}
+export const projects = (s: Session) => [
+  ...new Set([s.source, s.config.jointProject, ...(s.config.inputs ?? []).map(i => i.project), ...s.binding.targets.map(t => t.project)]),
+]
+export function target(s: Session, run: State) {
+  const {channel,bot} = host(s,run)
+  return {spec:s.spec, version:s.version, clause:run.clause, run:run.id, projects:projects(s), channel, bot,
+    verificationOnly: s.config.verificationOnly}
+}
+export const proposal = (s: Session, clause: string): State => ({
+  spec: s.spec,
+  version: s.version,
+  id: runId(s, clause),
+  clause,
+  task: '',
+  phase: 'queued',
+  reason: '',
+  binding: hash(s.binding),
+  config: s.config,
+  updated: now(),
+  round: 0,
+  cycle: 0,
+  step: 'current',
+  projects: projects(s),
+  candidates: {},
+  previous: {},
+  jobs: [],
+  evidence: [],
+})
 
 export function attest(session: Session, run: State, digest: string, candidate: boolean, view: SpecReader) {
   const proof = run.evidence.findLast((p) => p.stage === '独立验收')

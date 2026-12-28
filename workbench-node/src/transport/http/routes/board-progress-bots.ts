@@ -4,20 +4,67 @@ import { attemptHalted } from '../../../protocol/acceptance-board.js'
 import { isolatedCandidateIntent } from '../../../protocol/contracts/bot-professional-routing.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
 import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
-import { hash, type Dispatch, type Execution, type Seat, type Session, type TestCommand } from './board-progress-model.js'
+import { hash, type State, type Dispatch, type Execution, type Seat, type Session, type TestCommand } from './board-progress-model.js'
 import { now, original, text } from './acceptance-board-source.js'
 import type { verify } from './board-progress-verification.js'
 
 type Lane = Session['binding']['targets'][number]
 type Result = Awaited<ReturnType<typeof verify>>
+
+function channelBusy(s: Session) {
+  try {
+    return s.ctx.botRounds.isConversationBusy(s.binding.review.conversation)
+  } catch { return undefined }
+}
+
+// Save a common wait together with the original queue, before starting any work.
+export function busyChannels(queue: State[], owner: (run: State) => Session) {
+  const groups = new Map<string, { session: Session; rows: State[] }>()
+  for (const run of queue) {
+    const s = owner(run)
+    if (!s.binding.home || !s.config.verificationOnly || run.jobs.length) continue
+    const id = s.binding.review.conversation
+    const group = groups.get(id) ?? { session: s, rows: [] }
+    group.rows.push(run)
+    groups.set(id, group)
+  }
+  for (const [id, { session, rows }] of groups) {
+    const busy = channelBusy(session)
+    if (busy === false) { groups.delete(id); continue }
+    for (const run of rows) {
+      run.phase = 'waiting'
+      run.reason = busy ? '等待原频道当前作业结束。10 分钟内空闲且原授权仍有效时继续。' : '正在核对原频道状态，暂不派发。'
+    }
+  }
+  return groups.values()
+}
+
+// One completion signal per conversation, with a deadline, never a polling loop.
+export async function waitForChannel(s: Session) {
+  const current = s.ctx.botRounds.currentRoundCompletion(s.binding.review.conversation)
+  if (!current) return false
+  const timeout = new AbortController()
+  const limit = 10 * 60_000
+  const deadline = Date.now() + limit
+  try {
+    const finished = await Promise.race([
+      current.then(() => true, () => false),
+      delay(limit, false, {ref:false, signal:timeout.signal}),
+    ])
+    return finished && Date.now() < deadline && !s.ctx.isClosing() && channelBusy(s) === false
+  } finally {
+    timeout.abort()
+  }
+}
+
 const fields = (value: unknown) => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {})
 // Keep quoted evidence out of the routing instructions, including Unicode line separators.
 export const quote = (value: unknown) =>
   '> ' + JSON.stringify(value).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
 
-export function goal(e: Execution) {
+export function goal(e: Execution, clause = e.run.clause) {
   const reader = e.reader()
-  const ac = reader.acs.find((c) => c.id === e.run.clause)!
+  const ac = reader.acs.find((c) => c.id === clause)!
   const frs = reader.frs.filter((f) => ac.frRefs?.includes(f.id))
   return {
     version: e.version,
@@ -173,12 +220,15 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
   for (;;) {
     e.signal.throwIfAborted()
     const live = receiptOf(e, current)
+    if (run.firstCheck && (live.status==='completed' || attemptHalted(live.status) || live.status==='cancelled'))
+      current.assistantStarted=live.started
     if (current.status !== live.status || current.status === 'pending') {
       current.status = live.status
       e.save()
     }
     if (live.status === 'completed') {
       await e.check()
+      if (live.structured) current.structured=true
       return { job: current.job, reply: live.reply }
     }
     if (attemptHalted(live.status) || live.status === 'cancelled')
@@ -256,6 +306,25 @@ function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch) {
   return { row, bot, attempt }
 }
 
+// Only a single, unchanged local checkout can be compared from an original
+// read-only receipt. This checks provenance, never a grant to run the old service.
+export function localInspection(s:Session, job:Dispatch) {
+  const {review,home,checkouts}=s.binding
+  if (home?.members.length!==1 || home.members[0].role!=='project' || home.id!==s.source ||
+      job.stage!=='Home 验收' || job.project!==s.source || job.homeProjects?.length!==1 ||
+      job.homeProjects[0]!==s.source || job.channel!==review.channel || job.bot!==review.bot ||
+      job.conversation!==review.conversation || review.project!==s.source || !job.job) return
+  const {bot,attempt,row}=originalJob(s,job)
+  const checkout=fields(bot.checkout)
+  const member=s.ctx.botMatters.context(review.conversation,true).capability?.(review.bot)
+  if (checkout.projectId!==s.source || !checkout.branch || checkout.managedIdentity!==checkouts[s.source] ||
+      fields(bot.taskAccess).revision===undefined || String(fields(bot.taskAccess).revision)!==home.accessRevision ||
+      !member?.service || member.blocked || member.deliveryTag!==review.tag || row.agentHost!==member.host ||
+      bot.assistantProfile!==member.profile || member.folderScope!=='default' ||
+      fields(fields(bot.effectiveSettings).scope).mode!==member.folderScope) return
+  return {status:attempt.status,branch:String(checkout.branch),service:member.service}
+}
+
 export function inspectionModel(ctx: Session['ctx'], job: Dispatch) {
   if (job.stage !== 'Home 验收' || !job.homeProjects?.length || !job.job) return
   const { bot } = originalJob({ ctx }, job)
@@ -266,6 +335,10 @@ export function inspectionModel(ctx: Session['ctx'], job: Dispatch) {
 
 export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch) {
   const { row, attempt } = originalJob(e, job)
+  const state={status:attempt.status,started:!!row.agentStartedAt,structured:false}
+  const checked=fields(row.result).boardCheck
+  if (job.stage==='Home 验收' && attempt.status==='completed' && !row.agentStartedAt &&
+      typeof checked==='string' && checked.length<=32000) return {...state,reply:checked,structured:true}
   const reply = text(row.replyExcerpt)
   // The search excerpt can also be shortened in the middle by the history
   // projection. Never validate that text as though it were an original answer.
@@ -281,13 +354,13 @@ export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch) {
         if (item.type==='agentMessage' && typeof item.text==='string' && item.text.trim()) latest=item.text.trim()
       }
       if (!page.hasMore) break
-      if (!page.items.length || page.nextAfter<=cursor) return {status:attempt.status,reply:''}
+      if (!page.items.length || page.nextAfter<=cursor) return {...state,reply:''}
       cursor=page.nextAfter
     }
     const clipped=latest.slice(0,1990)+' …〔中段省略，需核对原文〕… '+latest.slice(-1990)
-    return {status:attempt.status,reply:latest.length<=32000 && (latest.slice(0,4000)===reply || clipped===reply) ? latest : ''}
+    return {...state,reply:latest.length<=32000 && (latest.slice(0,4000)===reply || clipped===reply) ? latest : ''}
   }
-  return { status: attempt.status, reply: reply.length >= 4000 ? '' : reply.trim() }
+  return { ...state, reply: reply.length >= 4000 ? '' : reply.trim() }
 }
 
 export async function independentReview(e: Execution, result: Result) {

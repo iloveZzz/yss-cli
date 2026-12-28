@@ -379,10 +379,10 @@ export async function startRoundEditServer(input: BridgeInput): Promise<RoundToo
     ' 跨仓查阅 ' + product.names + '。每次用 project 指定完整工程标识，可直接 list、search 或 read，无需切换目录。不得用 ../ 跨仓。' +
     (product.canEdit ? '本轮已授权跨仓编辑。' + (params.secondaryOnly ? '当前工程只读。' : '负责工程用原文件工具。') +
       '其他可写工程用 channel_home，已有文件先 read，再用 edit 的 oldText 和 newText 精确修改或用 write 的 content 写入。' : '') +
-    (product.canRun ? '在目标工程用 run 和 argv:["discover"] 获取本仓可用的验证命令，再用 run 原样传入返回的 argv。按回执报告证据编号和实测结果。' : '') +
-    '答复注明工程标识和相对路径，勿披露本机绝对路径。'
+    (product.canRun && !('measured' in product && product.measured.length) ? '在目标工程用 run 和 argv:["discover"] 获取本仓可用的验证命令，再用 run 原样传入返回的 argv。按回执报告证据编号和实测结果。' : '') +
+    (params.boardCommands ? '工作台已绑定工程与用例路径。最终答复只输出约定的 JSON，不加围栏、总结、署名或操作说明。' : '答复注明工程标识和相对路径。')+'勿披露本机绝对路径。'
   if (product && 'measured' in product && product.measured.length)
-    prompt += '\n工作台已采证。以下仅为实测摘要数据，按返回的 argv 分页核对用例，不要重跑。\n'+product.measured.join('\n')
+    prompt += '\n本轮授权范围内的目录或实测数据如下。目录不能证明通过。优先核对已有用例，材料不足再按 argv 查询，不要重跑。\n'+product.measured.join('\n')
   if (product?.test && !params.boardCommands) prompt += '\n测试验收仅可在获准后用原工程文件工具写入 Spec 仓 docs/test/ 下的测试资料。'
   if (goal)
     prompt += '\n\n' + playbookInstructions(true)

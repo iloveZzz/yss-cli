@@ -56,6 +56,11 @@ export function observationResult(f: { stages: string[]; observation: string }):
   return f.observation.startsWith('失败') ? 'failed' : 'unverified'
 }
 
+/** File observations can be read, but only job originals can back a local link. */
+export function localProofSource(source: string, job?: string) {
+  return !!job && source === 'Bot 作业 ' + job
+}
+
 type Observation = { id: string; version?: string; scenario?: string; clauses: string[]; at?: string; kind?: string }
 export function supersedes(record: Observation, proof: Proof) {
   if (
@@ -140,6 +145,8 @@ export type Work = {
   confirmed?: string[]
   canDispatch?: boolean
   canResumeSelf?: boolean
+  // Read-only snapshot for resuming from a different Spec or the inbox.
+  preparationRevision?: string
   manualActor?: string
   lastEndedRevision?: number
   id: string
@@ -190,6 +197,27 @@ export type Work = {
 export function isPrivatePlan(t: Pick<Work, 'personal' | 'responsibility'>) {
   return t.personal && t.responsibility !== '本人处理'
 }
+// An intersection is useful context. Only a matching name or full coverage
+// needs the user's explicit decision, both on screen and at the time of save.
+export function duplicatePlan(t:Work, draft:Pick<Work,'title'|'projects'|'owner'|'parent'>,
+  scope:Pick<Scope,'spec'|'version'|'clauses'|'primary'>) {
+  const prior=t.scope
+  if (!prior || !isPrivatePlan(t) || t.owner!==draft.owner || t.hidden || t.unsynced || t.deliveryHistory ||
+      t.stage==='已结束' || (draft.parent && t.parent!==draft.parent) || prior.spec!==scope.spec ||
+      prior.version!==scope.version || !scope.clauses.some(id=>prior.clauses.includes(id))) return
+  if (t.title.trim()===draft.title.trim()) return '同名'
+  if (scope.primary && prior.primary===scope.primary && draft.projects.length &&
+      draft.projects.every(id=>t.projects.includes(id)) && scope.clauses.every(id=>prior.clauses.includes(id)))
+    return '已覆盖本次工程和条款'
+}
+export function activeManualWork(task: Work) {
+  return !task.deliveryHistory && task.stage !== '已结束' &&
+    (task.responsibility === '本人处理' || task.executor === 'human')
+}
+export function reviewedBySelf(task: Work) {
+  return !task.deliveryHistory && task.responsibility === '本人处理' &&
+    task.stage === '已结束' && task.result === '成功'
+}
 // Assignment alone does not start a Bot. Its first accepted attempt advances the task.
 export function awaitingBotStart(t: Work) {
   return !t.personal && t.stage === '待开始' && !!t.executor && t.executor !== 'human' && !t.attempts.length && !t.delivery?.length
@@ -218,7 +246,24 @@ export type BoardChannel = {
     blocked?: string
   }[]
 }
+export type PrecheckBatch = {
+  batch:string; issued:string; clauses:number; passed:number; failed:number; experience:number
+  incomplete:number; pending:number; elapsedMs?:number; assistants?:number; extra:number
+}
+// Rank against all accepted batches, including unresolved entries at the tail.
+export function precheckWindow(batches:PrecheckBatch[]) {
+  const size=batches.length
+  const times=batches.flatMap(b=>b.elapsedMs!==undefined && b.elapsedMs>=0 && Number.isFinite(b.elapsedMs) &&
+    !b.pending && !b.incomplete && b.clauses===b.passed+b.failed+b.experience ? [b.elapsedMs] : []).sort((a,b)=>a-b)
+  return {size,complete:times.length,within:times.filter(ms=>ms<=60000).length,
+    p90:size>=20 ? times[Math.ceil(size*0.9)-1] : undefined,
+    pending:batches.filter(b=>b.pending).length,
+    multiple:batches.filter(b=>b.assistants!==undefined && b.assistants>1).length,
+    unknown:batches.filter(b=>b.assistants===undefined).length,
+    extra:batches.reduce((sum,b)=>sum+b.extra,0)}
+}
 export type BoardSnapshot = {
+  prechecks?: PrecheckBatch[]
   actor: string
   identity: string
   tasks: Work[]
@@ -236,6 +281,7 @@ export type BoardAction =
       kind: 'create'
       initialBot?: string
       startSelf?: boolean
+      preparationRevision?: string
       independent?: boolean
       dispatchRequest?: string
       dispatchTarget?: { conversation: string; tag: string }
@@ -271,7 +317,7 @@ export type BoardAction =
   | ({ kind: 'finding' } & PrecheckFinding)
   | { kind: 'stage'; stage: Stage; reason: string; result?: Result }
   | { kind: 'verifyExit'; job: string; reason: string }
-  | { kind: 'resumeSelf' }
+  | { kind: 'resumeSelf'; preparationRevision?: string }
   | { kind: 'attachBot'; channel: string; executor: string; conversation: string; tag: string }
   | { kind: 'assign'; executor: string; reason: string }
   | { kind: 'attempt'; attempt: Attempt }

@@ -15,11 +15,12 @@ import { isPrivatePlan, awaitingBotStart, boardPrompt, workStatus, attemptFinish
 import { readSpec, type Reader } from '@/services/spec-reader'
 import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
-import { canFillGap, precheckNotes, progressLabel } from '../schemas/acceptance'
+import { canFillGap, observationSummary, precheckNotes, progressLabel } from '../schemas/acceptance'
 import { currentReceipt, takeover, type ProgressIntent } from '../schemas/delivery'
 import type { ProgressRun } from '@yss/protocol/board-progress'
 import { person, executor, choices, fromEvidence } from '../schemas/board'
-const props = defineProps<{ selected:string[]; runs?: ProgressRun[]; canAdvance:boolean; progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
+import { localProofSource } from '@yss/protocol/acceptance-board'
+const props = defineProps<{ selected:string[]; runs?: ProgressRun[]; canAdvance:boolean; missingReceiver?:boolean; progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
 const emit = defineEmits<{
   progress:[intent:ProgressIntent]
   configureChannel: []
@@ -91,6 +92,7 @@ const stateNames = { running:'推进中', passed:'曾通过，待核实当前证
 const currentDelivery = computed(() => t.value.delivery?.map(item => {
   const run = props.runs?.find(r => r.id === item.run)
   return { ...item, available: !!run, label: run ? progressLabel(run) : stateNames[item.status],
+    verificationOnly:run?.config?.verificationOnly, summary:run && observationSummary(run),
     reason:run?.phase === 'passed' ? '' : run?.reason ?? item.reason, renewal:run?.renewal?.token, held:run?.precheckHold,
     gap:run && canFillGap(run,t.value), notes:run ? precheckNotes(run,t.value).filter(note=>note.recorded) : [] }
 }))
@@ -279,7 +281,8 @@ const observations = computed(() =>
   mayRead.value
     ? source.value!.evidence.flatMap((f) => {
         const proof = fromEvidence(f, t.value)
-        return proof && !t.value.proofs.some((p) => p.id === f.id) ? [proof] : []
+        return proof && !t.value.proofs.some((p) => p.id === f.id)
+          ? [{proof, linkable:!!props.team || localProofSource(f.source,proof.job)}] : []
       })
     : [],
 )
@@ -393,7 +396,7 @@ function sendReview() {
       <small v-if="t.hidden">已撤回共享</small>
     </BoardStatus>
     <section v-if="managed" class="acb-box">
-      <b>{{ partial ? 'Bot 分项验收' : 'Bot 推进与验收' }}</b>
+      <b>{{ partial ? 'Bot 分项验收' : currentDelivery?.every(item=>item.verificationOnly) ? '仅验收 · 核对现有成果' : 'Bot 推进与验收' }}</b>
       <small v-if="partial">{{ person(t.owner) }}负责人工结案<template v-if="remaining.length"> · 另 {{remaining.length}} 条人工跟进</template></small>
       <details v-if="partial && remaining.length">
         <summary>查看人工跟进范围</summary>
@@ -409,18 +412,24 @@ function sendReview() {
         <button v-else-if="manage && !team && item.gap" class="accent" :disabled="busy || stale"
           @click="emit('progress',{action:'gap',runs:[item.run]})">{{item.held ? '修复后复验' : '核对补验范围'}}</button>
         <small v-if="item.reason">{{item.reason}}</small>
+        <small v-if="item.summary">{{item.summary}}</small>
         <p v-for="note in item.notes" :key="note.label" class="basis-full break-words whitespace-pre-line">{{note.label}} · {{note.text}}</p>
       </div>
     </section>
     <div v-if="stale" role="alert">工作已更新。<Button variant="outline" @click="emit('reload')">刷新</Button></div>
     <fieldset :disabled="busy || stale">
       <div class="acb-line work-primary">
-        <Button v-if="offerBot && unassigned.length" @click="emit('progress',takeover(unassigned,selected))">
+        <Button v-if="offerBot && missingReceiver" variant="outline" @click="emit('progress',{action:'channel'})">
+          <Bot />配置验收频道
+        </Button>
+        <Button v-else-if="offerBot && unassigned.length" @click="emit('progress',takeover(unassigned,selected))">
           <Bot />{{ managed ? '验收剩余 '+unassigned.length+' 条' : '交给助手验收' }}
         </Button>
         <Button v-if="!pending && manage && !ended && !t.personal && !t.executor && !t.blocked && !activeAttempt" :variant="offerBot ? 'outline' : 'default'" @click="reveal(handoffPanel)">配置助手或人工接管</Button>
         <Button v-if="pending" @click="focusPending">{{ pending.review ? '查看成果并验收' : '直接答复' }}</Button>
-        <Button v-if="primaryAction" :variant="offerBot ? 'outline' : 'default'" @click="updateStage(t.stage === '待确认' ? '待确认' : '进行中')">{{ primaryAction }}</Button>
+        <Button v-if="primaryAction" :variant="offerBot && !missingReceiver ? 'outline' : 'default'" @click="updateStage(t.stage === '待确认' ? '待确认' : '进行中')">{{ primaryAction }}</Button>
+        <Button v-if="primaryAction && t.stage==='进行中' && (t.personal || t.executor==='human') && !savedDraft"
+          variant="outline" @click="updateStage('等待中')">等待</Button>
         <Button v-if="primaryAction && canFinish && (t.stage === '进行中' || t.stage === '待确认')" variant="outline" @click="quickFinish && !savedDraft ? run({kind:'stage',stage:'已结束',result:'成功',reason:'本人确认完成'}) : updateStage('成功')">完成</Button>
         <Button v-if="!managed && ended && manage && !activeAttempt && !hasPendingRequest(t) && !t.blocked &&
           (t.canResumeSelf || (team && t.personal && t.owner === board.actor && t.executor === 'human' && mayRead))"
@@ -678,7 +687,8 @@ function sendReview() {
         </details>
         <Button v-if="manage && t.scope.clauses.length && mayRead" variant="outline" @click="emit('brief')">准备 Bot 草稿</Button>
         <details v-if="proofs.length || t.excerpts?.length || (manage && !t.personal && observations.length)" :open="proofs.length === 1">
-          <summary>证据与成果{{ proofs.length || t.excerpts?.length ? ' · ' + (proofs.length + (t.excerpts?.length ?? 0)) : ' · 可关联' }}</summary>
+          <summary>证据与成果{{ proofs.length || t.excerpts?.length ? ' · ' + (proofs.length + (t.excerpts?.length ?? 0)) :
+            observations.some(o=>o.linkable) ? ' · 可关联' : ' · 参考实测 '+observations.length+' 条' }}</summary>
           <div v-for="p in proofs" :key="p.id" class="acb-box">
             <b>{{ p.kind }} · {{ p.scenario }} · {{ p.actor }}</b
             >{{ p.combination }}
@@ -690,15 +700,17 @@ function sendReview() {
             {{ excerpt.kind }} · {{ excerpt.combination }} · {{ excerpt.observation }} · 仅限共享摘要
           </p>
 
-          <button
-            v-for="p in observations"
-            v-show="manage && !t.personal"
-            :key="p.id"
-            class="acb-jump"
-            @click="run({ kind: 'evidence', proof: p })"
-          >
-            关联 {{ p.scenario }} · {{ p.observation }}
-          </button>
+          <template v-if="manage && !t.personal">
+            <div v-for="{proof:p,linkable} in observations" :key="p.id">
+              <button v-if="linkable" class="acb-jump" @click="run({kind:'evidence',proof:p})">
+                关联 {{ p.scenario }} · {{ p.observation }}
+              </button>
+              <template v-else>
+                <button class="acb-jump" @click="emit('source',t.scope.spec,p.clauses[0],p.id)">查看实测 · {{p.scenario}}</button>
+                <small>仅供参考，缺少匹配的助手作业原件，不计入正式通过。</small>
+              </template>
+            </div>
+          </template>
         </details>
         <small v-else class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' :
           currentDelivery?.some(item=>item.notes.length) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>

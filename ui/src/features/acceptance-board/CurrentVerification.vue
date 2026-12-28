@@ -7,13 +7,13 @@ import { Button } from '@/components/ui/button'
 import { readBoard, readProgress, submitProgress, type BoardSnapshot } from '@/services/acceptance-board'
 import { dshReadOnlyView, dshWorkbenchView, expired, errorMessage } from '@/services/workbench'
 import type { ProgressView } from '@yss/protocol/board-progress'
-import { controlLabel, controlRequest, currentRuns, editionControl, exitingRun } from './progress-control'
+import { controlLabel, controlRequest, currentRuns, editionControl, exitingRun, linkedTasks, verificationCandidates } from './progress-control'
 
 const props = defineProps<{project?:string; channel?:string; conversation?:string; spec?:string; version?:string}>()
 const key = computed(()=>expired.value || dshReadOnlyView.value || dshWorkbenchView.value ? '' :
   JSON.stringify([props.project,props.channel,props.conversation,props.spec,props.version]))
 type Source = {spec:string; version:string; title:string; project:string}
-const snapshot=shallowRef<(Source & {identity:string; view:ProgressView})>()
+const snapshot=shallowRef<(Source & {identity:string; view:ProgressView; work:ReturnType<typeof linkedTasks>})>()
 const busy=shallowRef(false)
 const note=shallowRef('')
 let request:AbortController|undefined
@@ -26,15 +26,20 @@ const data = computed(()=>{
   const draining=rows.filter(exitingRun)
   if (!control && !draining.length) {
     if (!props.spec) return
-    const start=!rows.length && !!item.view.inspection?.some(i=>i.action==='create' || i.action==='resume')
-    return {item,control,start,label:'验收本版',status:'查看验收进度'}
+    const held = item.view.preparation?.awaitingReceiver?.length
+    const {ids:candidates,continuing}=verificationCandidates(item.view,item.work)
+    const start=item.view.receiver && candidates.length && (continuing || (!rows.length && !item.view.preparation))
+      ? candidates : undefined
+    return {item,control,start,label:(continuing?'继续验收 ':'验收 ')+candidates.length+' 条',
+      status:held?'已保留 '+held+' 条 · 未派发':'查看验收进度'}
   }
   const relevant=control?.runs ?? draining
   if (props.channel && relevant.some(r=>r.config?.reviewChannel!==props.channel)) return
   const pause=control?.action==='pause'
   const status = draining.length ? (draining.some(r=>r.exitUnknown) ? '退出待核实' : '正在等待作业退出') :
+    pause && relevant.every(r=>r.phase==='waiting' && r.config?.automatic) ? '等待频道空闲' :
     pause ? '正在推进' : rows.some(r=>r.phase==='paused') ? '已暂停' : '待核对变更'
-  return {item,status,control,start:false,label:control ? controlLabel(control) : ''}
+  return {item,status,control,start:undefined,label:control ? controlLabel(control) : ''}
 })
 function source(board:BoardSnapshot) {
   if (board.actor!=='local' || !board.members.some(m=>m.id===board.actor && m.roles.includes('manage'))) return
@@ -72,7 +77,8 @@ async function load() {
     const entry=source(board)
     if (!entry) {snapshot.value=undefined; return}
     const view=await readProgress(entry.spec,entry.version,ctrl.signal)
-    if (!ctrl.signal.aborted) snapshot.value={...entry,identity:board.identity,view}
+    const work=linkedTasks(board.tasks,entry.spec,entry.version)
+    if (!ctrl.signal.aborted) snapshot.value={...entry,identity:board.identity,view,work}
   } catch {
     if (!ctrl.signal.aborted) snapshot.value=undefined
   } finally {
@@ -84,7 +90,8 @@ async function change() {
   if (!key.value || !current || busy.value) return
   const {item:{identity,spec,version},control}=current
   const command=control ? controlRequest(control.action,control.runs) : current.start && spec===props.spec && version===props.version
-    ? {action:'auto' as const,scope:{kind:'all' as const},verificationOnly:true} : undefined
+    ? {action:'auto' as const,scope:{kind:'selected' as const,clauses:current.start},
+      revision:current.item.view.preparation?.revision,verificationOnly:true} : undefined
   if (!command) return
   request?.abort()
   const ctrl=request=new AbortController()
@@ -94,7 +101,8 @@ async function change() {
     const view=await submitProgress({identity,spec,version,...command})
     if (!ctrl.signal.aborted) {
       snapshot.value={...current.item,view}
-      note.value=view.skipped?.[0] ?? view.notice ?? (current.start ? (view.accepted?.length ? '已接手 '+view.accepted.length+' 条' : '已核对本版进度') :
+      note.value=view.skipped?.[0] ?? view.notice ?? (current.start ? (view.retained?.length ? '已保留 '+view.retained.length+' 条 · 未派发' :
+        view.accepted?.length ? '已登记 '+view.accepted.length+' 条' : '已核对本版进度') :
         control?.action==='pause' ? '已停止新派发' : '已核对原委托')
     }
   } catch (error) {

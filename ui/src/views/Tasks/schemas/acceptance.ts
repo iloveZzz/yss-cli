@@ -1,7 +1,8 @@
 import { attemptFinished, type Work } from '@/services/acceptance-board'
-import { canContinue, controlLabel, editionControl, hasPendingRequest, pausableRun as pausable } from '@/features/acceptance-board'
+import { activeManualWork, reviewedBySelf } from '@yss/protocol/acceptance-board'
+import { canContinue, controlLabel, editionControl, hasPendingRequest, pausableRun as pausable, verificationCandidates } from '@/features/acceptance-board'
 import type { Inspection, ProgressRun, ProgressTrial, ProgressView } from '@yss/protocol/board-progress'
-import { exiting, isActive, needsDecision, phaseNames, selectedScope, type outcomeRows, type ProgressIntent } from './delivery'
+import { exiting, isActive, needsDecision, phaseName, selectedScope, type outcomeRows, type ProgressIntent } from './delivery'
 
 import { clauseCells } from '@/domains/markdown'
 import type { Clause, Reader } from '@/services/spec-reader'
@@ -16,27 +17,77 @@ const hasGapUpdate = (run:ProgressRun) => run.phase==='blocked' && run.blocker==
 export const canFillGap = (run:ProgressRun, work:Work|undefined) => hasGapUpdate(run) && canRecord(run, work)
 export const recheckHeld = (run:ProgressRun) => !!run.precheckHold && canContinue(run)
 
+export const experienceRole = (run:ProgressRun) => run.phase==='blocked' && run.blocker==='evidence' &&
+  !run.testUpdate && !run.precheckHold && !run.needsDecision ? run.evidence.at(-1)?.experience : undefined
+
+export const findingLabel = (run:ProgressRun) => experienceRole(run)
+  ? run.experienceRecorded ? '补充反馈' : '记录体验' : '记录实测'
+
+export const attentionLabels = ['待决定','未通过','待体验']
+
 export function progressLabel(run: ProgressRun) {
   if (exiting(run)) return '确认退出中'
+  if (run.priorPass) return '上次通过 · 待核实'
   if (run.blocker==='receipt' && run.phase==='paused') return '待核实'
   if (run.precheckHold && (!run.needsDecision || run.renewal?.token)) return '待复验'
   if (needsDecision(run)) return '待决定'
+  if (experienceRole(run)) return run.experienceRecorded ? '已记反馈' : '待体验'
   if (run.phase === 'blocked') {
+    if (run.testUpdate==='unknown' && run.gap) return run.gap==='service' ? '缺服务证据' : '缺少证据'
     switch (run.blocker) {
-      case 'changed': return '待核对变更'
+      case 'changed': return run.testUpdate==='candidate' ? '可补验' : '待核对变更'
       case 'evidence': return run.gap==='service' ? '缺服务证据' : '缺少证据'
       case 'receipt': return '待核实'
       case 'interrupted': return '执行中断'
       case 'access': return '待授权'
     }
   }
-  return phaseNames[run.phase]
+  return phaseName(run)
 }
+
+export const manualWork = (row: Row) => !row.run && row.valid ? row.work.find(activeManualWork) : undefined
 
 export function availableForVerification(row:Row, fact?:Inspection) {
   return row.valid && !row.run && (fact?.action === 'create' || fact?.action === 'resume') &&
-    !row.work.some(w => !w.deliveryHistory && w.stage !== '已结束' &&
-      (w.responsibility === '本人处理' || w.executor === 'human'))
+    !manualWork(row)
+}
+
+export const reviewedLabel = '本人已核对 · 待补证'
+
+// Both the reason overview and the requirement list describe the same work.
+export function precheckLabels(rows:Row[], view?:ProgressView) {
+  const inventory = new Map(view?.inspection?.map(item=>[item.clause,item]))
+  const saved = new Set(view?.preparation?.awaitingReceiver?.map(item=>item.clause))
+  const prepared = new Set(view?.preparation?.clauses)
+  const labels = new Map<string,string>()
+  for (const row of rows) {
+    if (!row.valid || row.run) continue
+    const id = row.c.id
+    const manual = manualWork(row)
+    if (manual) labels.set(id,manual.stage==='等待中' && manual.responsibility==='本人处理' ? '本人等待中' : '人工跟进')
+    else if (!view) labels.set(id,row.outcome)
+    else if (!availableForVerification(row,inventory.get(id))) labels.set(id,'需核对')
+    else if (saved.has(id)) labels.set(id,view.receiver===null ? '待配置' : '已保留')
+    else if (prepared.has(id)) labels.set(id,'历史准备')
+    else labels.set(id,row.work.some(reviewedBySelf) ? reviewedLabel : '待验收')
+  }
+  return labels
+}
+
+// Retain is a separate, non-executing command. A receiver appearing between
+// render and click must not turn “保留待验” into permission to dispatch.
+export function verificationAction(ids:string[], view:ProgressView, label:string, requirement?:string, single=false):Action {
+  const saved = new Set(view.preparation?.awaitingReceiver?.map(i => i.clause))
+  const held = ids.filter(id => saved.has(id))
+  if (view.receiver === null) {
+    const prepared = new Set(view.preparation?.clauses)
+    const fresh = ids.filter(id => !prepared.has(id))
+    if (!fresh.length)
+      return {icon:'inspect',label:'配置频道',intent:{action:'channel'}}
+    return {icon:'verify',label:'保留待验 '+fresh.length+' 条',intent:{action:'retain',scope:selectedScope(fresh,requirement),single}}
+  }
+  return {icon:'verify', label:held.length === ids.length ? '继续验收 '+ids.length+' 条' : label,
+    intent:{action:'auto',scope:selectedScope(ids,requirement),verificationOnly:true,single}}
 }
 
 export function controlAction(runs:ProgressRun[], whole = true): Action | undefined {
@@ -46,22 +97,22 @@ export function controlAction(runs:ProgressRun[], whole = true): Action | undefi
   return {icon:control.action==='pause' ? 'pause' : 'play', label:controlLabel(control,whole), intent:{action:control.action,runs:selected.map(r=>r.id)}}
 }
 
-export function editionActions(rows:Row[], view:ProgressView, whole = true) {
-  const inventory = new Map(view.inspection?.map(item => [item.clause,item]))
+export function editionActions(rows:Row[], view:ProgressView, whole = true, requirement?:string) {
   const runs = rows.flatMap(row => row.run ? [row.run] : [])
-  const fresh = rows.filter(row => availableForVerification(row,inventory.get(row.c.id))).slice(0,1000).map(row => row.c.id)
-  const develop = fresh.filter(id=>!view.preparation?.verificationOnly?.includes(id))
+  const work = new Map(rows.filter(row=>row.valid).map(row=>[row.c.id,row.work]))
+  const {ids:fresh,continuing} = verificationCandidates(view,work,new Set(work.keys()))
   const control = controlAction(runs,whole)
+  const pause = control?.icon==='pause' ? control : undefined
   const primary = ():Action | undefined => {
-    if (control || runs.some(exiting)) return control
-    if (fresh.length) return {
-      icon:'verify', label:whole && fresh.length===rows.length ? '验收本版' : '验收 '+fresh.length+' 条',
-      intent:{action:'auto',scope:selectedScope(fresh),verificationOnly:true},
-    }
-    const attention = runs.find(needsDecision) ?? runs.find(r => r.phase === 'failed') ??
-      runs.find(r => r.phase === 'blocked') ?? runs.find(r => r.phase === 'paused')
+    if (control && !pause) return control
+    // The running scope has a single primary control. Further choices
+    // remain available through explicit selection.
+    if (pause) return
     const ready = rows.flatMap(({run,work}) => run && hasGapUpdate(run) &&
       canRecord(run,work.find(t=>t.id===run.task && !t.deliveryHistory)) ? [run] : [])
+    const attention = ready.find(r=>!r.precheckHold) ?? runs.find(needsDecision) ?? runs.find(r => r.phase === 'failed') ??
+      runs.find(r => r.phase === 'blocked' && !r.priorPass && (r.precheckHold || r.blocker!=='evidence' && r.testUpdate!=='unknown')) ??
+      runs.find(r => r.phase === 'paused')
     if (attention && ready.includes(attention)) {
       const group = attention.precheckHold ? [attention] :
         ready.filter(r=>!r.precheckHold && r.gapUpdate?.group===attention.gapUpdate?.group).slice(0,1000)
@@ -78,12 +129,14 @@ export function editionActions(rows:Row[], view:ProgressView, whole = true) {
       return { icon:'inspect', label:attention.precheckHold ? '修复后复验 '+attention.clause : related.length===1 ? '核对 '+attention.clause+' 委托' : '核对 '+related.length+' 条委托',
         intent:{action:'renew',runs:related.map(r => r.id)} }
     }
+    if (fresh.length && (!whole || continuing || !runs.length))
+      return verificationAction(fresh,view,'验收 '+fresh.length+' 条',requirement)
     if (attention) return {
-      icon:'inspect', label:attention.phase==='failed' ? '查看失败依据' : attention.blocker==='evidence' ? '查看证据缺口' : '查看 '+attention.clause+' 原因',
+      icon:'inspect', label:attention.phase==='failed' ? '查看失败依据' : '查看 '+attention.clause+' 原因',
       intent:{action:'history',runs:[attention.id]},
     }
   }
-  return { primary:primary(), fresh, develop, runs }
+  return { primary:primary(), pause, runs }
 }
 
 export const statusLabel = (run:ProgressRun) => isActive(run) && run.phase!=='queued' ? '执行中' : progressLabel(run)
@@ -108,25 +161,80 @@ export function verificationContext(c: Clause) {
 }
 
 export function trialSummary(trial:ProgressTrial) {
-  const partial = trial.partial
-  const service = trial.service
+  const project = trial.total - (trial.service ?? 0) - trial.partial
   return [
-    trial.total+' 个用例',
-    service!==undefined && '服务实测 '+service,
-    service!==undefined && '工程实测 '+Math.max(0,trial.total-service-partial),
-    '局部证据 '+partial,
-    trial.failed ? '失败 '+trial.failed : '',
-    trial.skipped ? '跳过 '+trial.skipped : '',
+    trial.service===undefined || !trial.total ? trial.total+' 个用例' : '',
+    trial.service && trial.service+' 个服务用例',
+    trial.service!==undefined && project>0 && project+' 个工程用例',
+    trial.partial && '局部证据 '+trial.partial,
+    trial.failed && '失败 '+trial.failed,
+    trial.skipped && '跳过 '+trial.skipped,
   ].filter(Boolean).join(' · ')
 }
 
+export function coverage(run:ProgressRun) {
+  // Only the contiguous checks for the most recent verdict belong together.
+  const last=run.evidence.at(-1)
+  if (last && ['Home 验收','修复后复验','检查测试目录'].includes(last.stage) && !pausable(run)) {
+    const checks=new Set<number>(), cases=new Set<string>()
+    for (let i=run.evidence.length-2;i>=0;i--) {
+      const e=run.evidence[i]
+      if (!e.check || e.combination!==last.combination) break
+      checks.add(e.check.index)
+      if (e.check.caseKey) cases.add(e.check.caseKey)
+    }
+    const missing=last.missing?.length ?? 0
+    // Citation count and approval are different. A partially observed
+    // expectation may be cited even when the reviewer withholds a verdict.
+    if (checks.size || missing) return {cases:cases.size, count:checks.size, missing,
+      ratio:last.result==='passed' || last.experience || missing ? checks.size+'/'+(checks.size+missing) : undefined,
+      remaining:last.missingText?.join('、')}
+  }
+}
+
 export function observationSummary(run:ProgressRun) {
+  const seen=coverage(run)
+  if (seen) return [
+    seen.count && run.jobs.at(-1)?.sharedFrom && '与 '+run.jobs.at(-1)!.sharedFrom+' 共用实测',
+    run.testUpdate && '上次核对', seen.cases && seen.cases+' 个对应用例',
+    seen.count && (seen.ratio ? seen.ratio+' 项有实测引用' : run.phase==='failed' ? '发现实测反例' : '已有实测引用，仍需核实'),
+    seen.missing && (seen.remaining ? '仍缺 '+seen.remaining : '缺 '+seen.missing+' 项实测依据'),
+  ].filter(Boolean).join(' · ')
   const trial = run.evidence.findLast(e=>e.trial?.total && e.receipt)?.trial
   if (trial) return (trial.reused ? '复用上次实测' : '最近实测')+' · '+trialSummary(trial)
   const pending = run.evidence.filter(e=>e.result==='unverified').length
-  if (pending) return pending+' 条记录待核实，本条暂无可核验的用例回执。'
+  if (pending) return '暂无可核验的用例回执'
   const jobs = run.jobs.filter(j=>j.job && j.status==='completed').length
   if (jobs && !run.evidence.some(e=>e.receipt)) return '已完成 '+jobs+' 个作业，尚无可核验的实测回执。'
+}
+
+export function precheckSummary(rows:Row[]) {
+  const runs = rows.flatMap(row=>row.run ? [row.run] : [])
+  if (!runs.length || runs.some(r=>!r.config?.verificationOnly || r.needsDecision || r.precheckHold ||
+      r.gapUpdate || r.renewal?.token || exiting(r) || r.phase!=='passed' && !r.priorPass &&
+      r.blocker!=='evidence' && !r.testUpdate)) return
+  const candidates=runs.filter(r=>r.testUpdate==='candidate')
+  if (candidates.length) return '发现 '+(candidates.length===1 ? candidates[0].clause : candidates.length+' 条')+' 的测试变更，补验沿用原任务。'
+  const gaps=runs.filter(r=>!experienceRole(r) && (r.blocker==='evidence' || r.testUpdate==='unknown' && r.gap))
+  const feedback=runs.filter(r=>experienceRole(r) && !r.experienceRecorded)
+  // An earlier pass on the same requirement is not an assistant start in
+  // the batch that produced the pending experience.
+  const latest=feedback.length===1 ? feedback[0] : runs.slice().sort((a,b)=>b.updated.localeCompare(a.updated))[0]
+  const batch=latest.events?.at(-1)?.batch
+  const cited=runs.filter(r=>batch && r.events?.at(-1)?.batch===batch && !r.priorPass && !r.testUpdate &&
+    !r.jobs.at(-1)?.structured && r.jobs.at(-1)?.job && coverage(r)?.count)
+  const jobs=new Set(cited.map(r=>r.jobs.at(-1)!.job)).size
+  const together=jobs<cited.length ? jobs+' 次助手核验，'+cited.length+' 条分别取证。' : ''
+  const question=feedback.length===1 ? feedback[0].clause+' 实测已齐，待'+experienceRole(feedback[0])+'体验。'
+    : feedback.length ? feedback.length+' 条实测已齐，待指定人员体验。' : ''
+  const rechecked=runs.filter(r=>r.phase==='passed' && r.evidence.some(e=>e.missing?.length) && coverage(r)?.count)
+    .sort((a,b)=>b.updated.localeCompare(a.updated))[0]
+  const partial=gaps.find(r=>!r.testUpdate && coverage(r)?.count && coverage(r)?.missing)
+  const change=together+question || (rechecked ? rechecked.clause+' 补验通过，已覆盖 '+coverage(rechecked)!.ratio+' 项。'
+    : partial ? partial.clause+' 已有 '+coverage(partial)!.ratio+' 项实测引用。' : '')
+  if (!gaps.length || feedback.length) return change || undefined
+  const finished=rows.every(row=>row.run || manualWork(row) || row.work.some(reviewedBySelf))
+  return (change || (finished ? '本轮已查完。' : ''))+gaps.length+' 条缺证，已留在原任务，无需重复交办。'
 }
 
 export function canRecord(run:ProgressRun, work?:Work) {
@@ -225,8 +333,8 @@ export function editionState(runs:ProgressRun[], total:number) {
   const active = runs.filter(pausable)
   if (active.length) {
     const step = active.find(r=>isActive(r) && r.phase!=='queued')
-    if (!step) return active.some(r=>r.phase==='queued') ? '已接手，正在排队' : '等待验收环境'
-    const task=step.reason?.startsWith('正在检查 ') && step.reason.length<70 ? step.reason.replace(/。$/,'') : progressLabel(step)
+    if (!step) return active.some(r=>r.phase==='queued') ? '已登记，正在排队' : progressLabel(active[0])
+    const task=step.reason?.startsWith('正在') && step.reason.length<70 ? step.reason.replace(/。$/,'') : progressLabel(step)
     return step.clause+' · '+task
   }
   if (runs.some(r=>r.phase==='paused')) {
@@ -239,24 +347,30 @@ export function editionState(runs:ProgressRun[], total:number) {
   if (runs.some(r=>r.blocker==='changed')) return '受测内容有变更'
   if (runs.some(needsDecision)) return '有委托待核对'
   if (runs.some(r=>r.precheckHold)) return '有反例待复验'
-  if (runs.some(r=>r.blocker==='evidence')) return '等待补充证据'
-  return runs.length ? '当前进度' : '尚未开始'
+  if (runs.some(r=>experienceRole(r) && !r.experienceRecorded)) return '有实测已齐的条款待体验'
+  if (runs.some(r=>r.blocker==='evidence')) return runs.length===total ? '本轮已查完，等待新证据' : '已核对 '+runs.length+' 条，部分待补证'
+  return runs.length ? '当前进度' : '自动验收未开始'
 }
 
 export function nextStep(run?: ProgressRun) {
   if (!run) return '核对已有工作和可用证据。'
+  if (experienceRole(run)) return run.experienceRecorded ? '反馈已留在原任务，无需重复实测。' :
+    '请指定的'+experienceRole(run)+'体验后确认范围、责任和下一步是否清楚。无需重跑。'
+  if (run.priorPass) return '可回看原始回执，当前通过数不含本条。'
   if (exiting(run)) return '确认原作业退出后才能继续。'
   if (run.phase==='stopped') return '保留原作业和已有证据。'
   if (run.blocker==='receipt') return '核实原回执，避免重复派发。'
   if (run.precheckHold && (run.renewal?.token || hasGapUpdate(run) || recheckHeld(run))) return '本条不随整组接续。修复后可单独复验。'
   if (run.precheckHold && run.blocker==='evidence') return '已保留反例，等待受测内容更新或补充证据。'
   if (run.phase==='paused') return '先核对原作业与回执，再补查未覆盖的条件。'
+  if (run.testUpdate==='candidate') return '发现同编号的测试变更，可在原任务补验。'
+  if (run.testUpdate==='unknown') return run.blocker==='access' ? '保留历史缺口，原授权已失效。' : '暂未定位到本条的新依据，可从原记录单独核对。'
   if (run.blocker==='changed') return '核对受测输入，保留有效观察，复验受影响的部分。'
   if (run.blocker==='interrupted') return '续办前先确认原作业已结束，保留已有证据。'
   if (run.renewal?.token) return '沿用原分工继续验收，或只核对本条。'
   if (run.blocker==='access') return '核对频道与工程授权。'
   if (hasGapUpdate(run)) return '上次实测后工程已有变化。可按当前 Home 补验，不重跑其他条款。'
-  if (run.blocker==='evidence') return run.gap==='service' ? '等待真实服务证据，模拟结果不计为通过。' : '保留局部结果，等待新的有效证据。'
+  if (run.blocker==='evidence') return run.gap==='service' ? '等待真实服务证据。' : '等待新证据，无需重复交办。'
   if (run.phase==='failed') return '保留反例，修复后复验相同场景。'
   if (pausable(run)) return '结果会自动更新。'
   return ''

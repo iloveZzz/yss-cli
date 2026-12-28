@@ -67,6 +67,7 @@ export function progressRequest(body: unknown): ProgressRequest {
       verificationKey: digest.optional(),
       tokens: z.record(digest, digest).optional(),
       currentTargets: z.record(digest,digest).optional(),
+      testGroup: digest.optional(),
       scope: z
         .object({
           kind: z.enum(['all', 'requirement', 'selected']),
@@ -95,6 +96,7 @@ export function progressRequest(body: unknown): ProgressRequest {
     scoped !== !!value.scope ||
     runCommand !== !!value.runs ||
     runCommand !== !!value.tokens ||
+    (value.testGroup && (value.action!=='resume' || !!value.config || !!value.currentTargets)) ||
     (value.currentTargets && (value.action!=='resume' || !!value.config ||
       Object.keys(value.currentTargets).some(run=>!value.runs?.includes(run)))) ||
     (value.runs && (new Set(value.runs).size !== value.runs.length ||

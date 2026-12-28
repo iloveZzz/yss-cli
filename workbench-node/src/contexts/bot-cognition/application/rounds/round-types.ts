@@ -110,10 +110,10 @@ export interface RoundDelegationContext {
 // authority from a draft, replay, conversation, model response or channel.
 interface BoardWorkspace {
   boardProjects?: string[]
-  boardCommands?: (input: {
+  boardCommands?: ((input: {
     project: string; argv: string[]; signal: AbortSignal; root: string; sandboxMode?: 'required' | 'off'
     prepare?:'scripts'|'build'|'all'; verifyScope?:()=>Promise<void>
-  }) => Promise<string>
+  }) => Promise<string>) & { structured?:()=>Promise<{answer?:string; prepared:boolean; schema?:Record<string,unknown>}|undefined> }
 }
 
 export interface RoundInternalOptions extends BoardWorkspace {

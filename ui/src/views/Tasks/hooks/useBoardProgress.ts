@@ -45,17 +45,21 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     // Keep a small comparison key across a failed read, never stale actionable data.
     const signature = JSON.stringify([snapshot.preparation?.revision, snapshot.otherPreparations,
       snapshot.runs.map(r => [r.id, r.phase, r.task, r.taskRevision, r.reason, r.updated, r.blocker, r.precheckHold, exiting(r)])])
+    const unchanged = source==='poll' && !retryDelay && previous===signature
     const changed = previous !== undefined ? previous !== signature : !!retryDelay
     previous = signature
     retryDelay = 0
     view.value = snapshot
     problem.value = ''
-    schedule(snapshot.runs.some(r => isActive(r) || r.phase === 'waiting' || exiting(r)) ? activeDelay : idleDelay)
+    // Real-time events wake the view. Back off the fallback while the work is unchanged.
+    const working = snapshot.runs.some(r => isActive(r) || r.phase === 'waiting' || exiting(r))
+    schedule(!working ? idleDelay : unchanged ? Math.min(delay.value*2, idleDelay) : activeDelay)
     // Saving a finding already returned the authoritative task snapshot.
     if (source==='command' || (source==='poll' && changed)) void refreshBoard()
   }
   async function load(context: Context, source: 'poll' | 'finding' = 'poll') {
     poll.stop()
+    events.stop()
     wakeAfter = 0
     const request = (query = new AbortController())
     reading.value = true
@@ -99,6 +103,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     if (!context || expired.value || !view.value || pending.value) return false
     const ticket = generation
     poll.stop()
+    events.stop()
     wakeAfter = 0
     query?.abort()
     reading.value = false
@@ -123,6 +128,7 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   function clear() {
     generation++
     poll.stop()
+    events.stop()
     wakeAfter = retryDelay = 0
     previous = undefined
     query?.abort()

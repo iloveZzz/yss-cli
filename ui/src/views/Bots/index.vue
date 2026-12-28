@@ -1653,14 +1653,19 @@ if (typeof setupProject === 'string') {
     offered = true
     const project = source.projects.find(p => p.id === setupProject)
     const draft = channelForm.value
-    if (!project || creationReceipt.value || creationKind.value || form.value || draft.name || draft.title || draft.instruction ||
+    if (!project || creationReceipt.value || creationKind.value || form.value) return
+    // Reopen a saved setup for this project without replacing its members or instructions.
+    if (draft.mainProjectId === project.id && draft.name) return newEntry('channel')
+    if (draft.name || draft.title || draft.instruction ||
         draft.purpose || draft.expectedDelivery || draft.memberIds.length || draft.defaultAssistantId || draft.mainProjectId ||
         draft.memberProjects || draft.coordinatorId || draft.routing || Object.keys(draft.memberDuties).length ||
         !draft.recentWorkEnabled || draft.notificationMode !== 'normal' || draft.memberProjectDefault !== 'channel') return
     newEntry('channel')
     Object.assign(draft, {
       name:(project.name + ' · 交付与验收').slice(0,60), mainProjectId:project.id,
-      purpose:'核查已有实现，按授权在隔离工作区修复，由独立成员验收。',
+      purpose:window.history.state?.boardVerificationOnly
+        ? '仅按已授权范围核查现有实现和测试，记录验收依据，不修改工程。'
+        : '核查已有实现，按授权在隔离工作区修复，由独立成员验收。',
       expectedDelivery:'逐条返回受测版本、预期结果、实际观察、证据与未覆盖项。',
     })
   }, { immediate:true })

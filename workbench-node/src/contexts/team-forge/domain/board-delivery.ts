@@ -20,6 +20,7 @@ export type DeliveryInspection = {
 }
 type Start = DeliveryTarget & {
   run: string
+  verificationOnly?: boolean
   channel: string
   bot: string
   projects: string[]
@@ -196,8 +197,8 @@ export function startDelivery(ctx: BoardContext, state: BoardState, input: Start
         initialBot: bot,
         parent: '',
         title,
-        product: '按本版验收条件完成实现与复验，并保留验证依据。',
-        responsibility: '实现',
+        product: input.verificationOnly ? '核对现有成果，记录实测依据和缺口，不修改代码。' : '按本版验收条件完成实现与复验，并保留验证依据。',
+        responsibility: input.verificationOnly ? '仅验收' : '实现',
         needsAcceptance: false,
       },
     })
@@ -217,7 +218,7 @@ export function startDelivery(ctx: BoardContext, state: BoardState, input: Start
     ctx, task,
     { run, bot, channel, clause, version, status: 'running', at: ctx.now, evidence: [],
       ...(partial ? { partial: true, projects } : {}) },
-    manual ? 'Bot 接续本人复验' : plan.action === 'create' ? 'Bot 开始推进' : 'Bot 继续推进'
+    manual ? 'Bot 接续本人复验' : input.verificationOnly ? '已登记验收' : plan.action === 'create' ? 'Bot 开始推进' : 'Bot 继续推进'
   )
   return { action: plan.action, task: task.id, run }
 }

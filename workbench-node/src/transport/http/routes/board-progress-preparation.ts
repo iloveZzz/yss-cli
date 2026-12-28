@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { conflict, inspectDelivery, removedBoardClause } from '../../../contexts/team-forge/index.js'
 import type { Inspection, ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
-import { unobserved } from '../../../protocol/spec-reader.js'
+import { activeManualWork, type BoardCommand, type Work } from '../../../protocol/acceptance-board.js'
+import { observationIndex } from '../../../protocol/spec-reader.js'
 import { load, localContext, now, save } from './acceptance-board-source.js'
 import { scopeRows, type Board, type Services, type Session } from './board-progress-model.js'
 
@@ -17,15 +18,7 @@ function inventory(ctx: Services, key: Key, allowed: Set<string>, board: Board) 
   const { spec, version } = key
   const view = local.reader(spec)
   if (!view?.projectId || view.version !== version) conflict('规格版本已变化，请重新核对。')
-  const counts = new Map<string, Set<string>>()
-  for (const item of view.evidence) {
-    if (item.version !== version || !item.scenario || !item.environment || unobserved(item.observation)) continue
-    for (const id of item.clauses) {
-      const refs = counts.get(id) ?? new Set<string>()
-      refs.add(item.id)
-      counts.set(id, refs)
-    }
-  }
+  const counts = observationIndex(view)
   function inspect(clause: string): Inspection {
     const run = board.progress?.find(p => p.spec === spec && p.version === version)?.runs.find(r => r.clause === clause)
     if (run && !run.projects.every(p => allowed.has(p)))
@@ -51,7 +44,7 @@ export function preparationView(ctx: Services, key: Key, allowed: Set<string>): 
     if (p.spec === key.spec) return []
     try {
       if (local.reader(p.spec)?.version === p.version)
-        return [{ spec: p.spec, version: p.version, count: p.clauses.length }]
+        return [{ spec: p.spec, version: p.version, count: p.clauses.length, retained: p.awaitingReceiver?.length }]
     } catch {
       // A missing original in another project cannot break this inspection.
     }
@@ -59,18 +52,22 @@ export function preparationView(ctx: Services, key: Key, allowed: Set<string>): 
   })
   const entry = current(board, key)
   if (entry) {
-    const { revision, clauses, updated, verificationOnly } = entry
-    result.preparation = { revision, clauses, updated, verificationOnly }
+    const { revision, clauses, updated, verificationOnly, awaitingReceiver } = entry
+    result.preparation = { revision, clauses, updated, verificationOnly, awaitingReceiver }
   }
   return result
 }
 
-function replace(board: Board, key: Key, prior: Entry | undefined, clauses: string[], only: string[] = []) {
+function replace(board: Board, key: Key, prior: Entry | undefined, clauses: string[], only: string[] = [], requirement?: string) {
   const restricted = new Set([...(prior?.verificationOnly ?? []), ...only])
   const verificationOnly = clauses.filter(id => restricted.has(id))
+  const remaining = new Set(clauses)
+  const awaitingReceiver = (prior?.awaitingReceiver ?? []).filter(item => remaining.has(item.clause))
+  for (const clause of only) awaitingReceiver.push({clause, requirement})
   const list = (board.preparations ??= [])
   if (prior) list.splice(list.indexOf(prior), 1)
   if (clauses.length) list.push({
+    awaitingReceiver: awaitingReceiver.length ? awaitingReceiver : undefined,
     verificationOnly: verificationOnly.length ? verificationOnly : undefined,
     spec: key.spec, version: key.version, clauses, updated: now(), revision: randomBytes(32).toString('hex'),
   })
@@ -83,9 +80,12 @@ function verifyRevision(entry: Entry | undefined, request: ProgressRequest) {
 export function changePreparation(ctx: Services, key: Key, allowed: Set<string>, request: ProgressRequest): string[] {
   const board = load(ctx, key.identity)
   const entry = current(board, key)
-  verifyRevision(entry, request)
   const { inspect, view } = inventory(ctx, key, allowed, board)
   const ids = scopeRows(view, request.scope!).map(c => c.id)
+  // Reopening the exact saved range is a read, even after a lost response.
+  if (request.action === 'prepare' && request.verificationOnly && ids.every(id =>
+    entry?.awaitingReceiver?.some(item => item.clause === id && item.requirement === request.scope?.requirement))) return ids
+  verifyRevision(entry, request)
   if (request.action === 'withdraw') {
     if (!entry || ids.some(id => !entry.clauses.includes(id))) conflict('撤回范围已变化，请核对清单。')
     replace(board, key, entry, entry.clauses.filter(id => !ids.includes(id)))
@@ -95,10 +95,15 @@ export function changePreparation(ctx: Services, key: Key, allowed: Set<string>,
   const existing = new Set(entry?.clauses)
   const book = board.progress?.find(b => b.spec === key.spec && b.version === key.version)
   const tracked = new Set(book?.runs.map(r => r.clause))
-  const accepted = ids.filter(id => !existing.has(id) && !tracked.has(id) &&
-    ['create', 'resume'].includes(inspect(id).action))
+  const manual = new Set(board.tasks.filter(activeManualWork).map(task=>task.id))
+  const accepted = ids.filter(id => {
+    if (existing.has(id) || tracked.has(id)) return false
+    const plan = inspect(id)
+    return plan.action === 'create' || (plan.action === 'resume' &&
+      !(request.verificationOnly && plan.task && manual.has(plan.task)))
+  })
   if (!accepted.length) conflict('没有可追加的条款，请核对已有委托、任务归属和执行状态。')
-  replace(board, key, entry, [...existing, ...accepted], request.verificationOnly ? accepted : [])
+  replace(board, key, entry, [...existing, ...accepted], request.verificationOnly ? accepted : [], request.scope?.requirement)
   save(ctx, board)
   return accepted
 }
@@ -112,9 +117,36 @@ export function checkPreparation(board: Board, key: Key, request: ProgressReques
 }
 
 // The same save persists the accepted run and removes only those exact IDs.
-export function finishPreparation(board: Board, key: Key, request: ProgressRequest, accepted: string[]) {
+export function finishPreparation(board: Board, key: Key, request: ProgressRequest, accepted: string[], retained: string[] = []) {
   checkPreparation(board, key, request, accepted)
   const entry = current(board, key)
-  if (!entry || !accepted.some(id => entry.clauses.includes(id))) return
-  replace(board, key, entry, entry.clauses.filter(id => !accepted.includes(id)))
+  const remaining = (entry?.clauses ?? []).filter(id => !accepted.includes(id))
+  const added = retained.filter(id => !remaining.includes(id))
+  if (!added.length && remaining.length === (entry?.clauses.length ?? 0)) return
+  replace(board, key, entry, [...remaining, ...added], added, request.scope?.requirement)
+}
+
+export function preparedRevision(board: Board, task: Work) {
+  if (!task.scope || !task.canResumeSelf || task.personal) return
+  const {spec, version, clauses} = task.scope
+  const entry = current(board, {identity:board.id, spec, version})
+  if (entry?.awaitingReceiver?.some(item=>clauses.includes(item.clause))) return entry.revision
+}
+
+// Local self-service and the range it claims are committed by one board save.
+// Never consume another task's clauses or a legacy preparation.
+export function takePreparedWork(board: Board, command: BoardCommand, task: Work) {
+  const a = command.action
+  if (!(a.kind === 'resumeSelf' || (a.kind === 'create' && a.startSelf)) || !task.scope || task.personal ||
+      task.executor !== 'human' || task.stage !== '进行中' || task.owner !== 'local') return
+  const {spec, version, clauses} = task.scope
+  const key = {identity:board.id, spec, version}
+  const entry = current(board, key)
+  const selected = a.kind === 'create' ? a.clauses : clauses
+  const taken = new Set(entry?.awaitingReceiver?.filter(item => selected.includes(item.clause) && clauses.includes(item.clause))
+    .map(item => item.clause))
+  if (!taken.size && !a.preparationRevision) return
+  if (!entry || entry.revision !== a.preparationRevision || !taken.size)
+    conflict('待验范围已变化，请核对当前任务后再接手。')
+  replace(board, key, entry, entry.clauses.filter(id => !taken.has(id)))
 }

@@ -43,11 +43,14 @@ export type Candidate = {
   written?: WriteReceipt
   pending?: boolean
 }
-export type Dispatch = ProgressJob & { request: string; key: string; promptDigest: string; channel: string; homeProjects?: string[] }
-export type TestCommand = (input: { project:string; argv:string[]; root:string; signal:AbortSignal
-  sandboxMode?:'required'|'off'; prepare?:'scripts'|'build'|'all'; verifyScope?:()=>Promise<void> }) => Promise<string>
+export type Dispatch = ProgressJob & { request: string; key: string; promptDigest: string; channel: string; homeProjects?: string[]; reviewClauses?:string[]; assistantStarted?:boolean }
+export type TestCommand = ((input: { project:string; argv:string[]; root:string; signal:AbortSignal
+  sandboxMode?:'required'|'off'; prepare?:'scripts'|'build'|'all'; verifyScope?:()=>Promise<void> }) => Promise<string>) &
+  { structured?:()=>Promise<{answer?:string; prepared:boolean; schema?:Record<string,unknown>}|undefined> }
 export type Step = 'current' | 'develop' | 'candidate' | 'write' | 'actual'
 export type State = Omit<ProgressRun, 'jobs'> & {
+  /** Present only for newly accepted, verification-only work. Never backfill from a retry. */
+  firstCheck?: { size:number; at?:string; outcome?:'passed'|'failed'|'experience'|'incomplete'; extra:number }
   jobs: Dispatch[]
   owner?: { channel: string; bot: string }
   spec: string
@@ -60,6 +63,7 @@ export type State = Omit<ProgressRun, 'jobs'> & {
   failures?: string[]
   diagnosis?: string
   checkedInput?:string
+  testHint?:string
   homeScope?:string
   counterexamples?:{project:string; path:string; name:string; index:number; assertion?:string}[]
   homeProof?: import('./board-progress-home-run.js').Proof
@@ -81,9 +85,13 @@ export function scopeRows(reader: SpecReader, scope: ProgressScope) {
       conflict('请核对完整需求。')
     items = items.filter((c) => c.frRefs?.includes(scope.requirement!))
   } else if (scope.kind === 'selected') {
-    if (!scope.clauses?.length || scope.requirement || scope.clauses.some((id) => !items.some((c) => c.id === id)))
+    if (!scope.clauses?.length || scope.clauses.some((id) => !items.some((c) => c.id === id)))
       conflict('勾选范围已变化，请核对有效条款。')
     items = items.filter((c) => scope.clauses!.includes(c.id))
+    // A source requirement labels the selection. It can never enlarge it.
+    const parent = scope.requirement
+    if (parent && (reader.frs.filter(f => f.id === parent).length !== 1 || items.some(c => !c.frRefs?.includes(parent))))
+      conflict('所选条款不属于此需求，请核对来源。')
   } else if (scope.clauses || scope.requirement) conflict('整版推进不能同时指定部分条款。')
   if (!items.length) conflict('该范围没有可推进的验收条款。')
   return [...new Map(items.map((c) => [c.id, c])).values()]
@@ -140,7 +148,27 @@ export function canInspectCurrent(r:State,s:Session,command:ProgressRequest) {
   return !!token && token===currentTarget(r,s)
 }
 
+export function startFirstChecks(queue:State[],batch:string) {
+  if (queue.every(r=>r.batch===batch && r.events?.length===1 && r.events[0].action==='start' &&
+      r.config?.automatic && r.config.verificationOnly))
+    for (const r of queue) r.firstCheck={size:queue.length,extra:0}
+}
+
+export function finishFirstCheck(run:State) {
+  const first=run.firstCheck
+  if (!first || first.at) return
+  first.at=run.updated
+  const last=run.evidence.at(-1)
+  first.outcome=run.phase==='passed' && run.homeProof ? 'passed'
+    : run.phase==='failed' && last?.result==='failed' && run.counterexamples?.length ? 'failed'
+    : run.phase==='blocked' && last?.experience && last.receipt && !last.missing?.length ? 'experience' : 'incomplete'
+}
+
 export function recordControl(run:State, action:NonNullable<State['events']>[number]['action'], at:string, batch:string) {
+  if (action==='resume' && run.firstCheck) {
+    // An interrupted server may have left the first attempt in flight.
+    if (!run.firstCheck.at) Object.assign(run.firstCheck,{at:run.updated,outcome:'incomplete'})
+  }
   const events = run.events ??= []
   if (!events.length && run.issued && action!=='start')
     events.push({action:'start',at:run.issued,batch:run.batch ?? run.issued})
@@ -149,7 +177,8 @@ export function recordControl(run:State, action:NonNullable<State['events']>[num
 
 export function projectRun(run: State): ProgressRun {
   const { id, clause, task, phase, reason, round, updated, projects, evidence } = run
-  const jobs = run.jobs.map(({ project, bot, job, conversation, stage, status, channel }) => ({
+  const jobs = run.jobs.map(({ project, bot, job, conversation, stage, status, channel, sharedFrom, structured }) => ({
+    sharedFrom, structured,
     channel,
     project,
     bot,

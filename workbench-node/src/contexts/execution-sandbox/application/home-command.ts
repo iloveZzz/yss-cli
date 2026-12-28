@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, delimiter } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
+import { prepareTrialCapture } from './home-readback.js'
 
 const sandbox = '/usr/bin/sandbox-exec'
 const runtimeRoots = ['/usr', '/bin', '/sbin', '/System', '/Library/Apple', '/Library/Frameworks', '/opt/homebrew', '/private/etc']
@@ -49,7 +50,8 @@ export async function runHomeCommand(
   signal: AbortSignal,
   authorize: () => Promise<void>,
   options: { onStarted?: () => void, timeoutMs?: number, sandboxMode?: 'off' | 'required',
-    testRunner?: boolean; excludeRoots?:string[]; cleanup?:boolean; loopback?:boolean } = {},
+    testRunner?: boolean; excludeRoots?:string[]; cleanup?:boolean; loopback?:boolean
+    collect?: (directory:string)=>void } = {},
 ) {
   const useSandbox = options.sandboxMode === 'required'
   if (useSandbox && !homeCommandAvailable('required')) {
@@ -76,8 +78,15 @@ export async function runHomeCommand(
   await authorize()
   signal.throwIfAborted()
   const executableNode = realpathSync(process.execPath)
-  const scratch = useSandbox ? realpathSync(mkdtempSync(join(tmpdir(), 'yss-home-command-'))) : null
+  const scratch = useSandbox || options.collect ? realpathSync(mkdtempSync(join(tmpdir(), 'yss-home-command-'))) : null
   try {
+    const capture = options.collect && scratch ? mkdtempSync(join(scratch,'readback-')) : undefined
+    const fixture = capture && scratch && options.testRunner && executable==='node' && prepareTrialCapture(scratch,capture)
+    // Vitest replaces execArgv on its workers. Pass the fixture directly to
+    // those workers, never through an inherited NODE_OPTIONS value.
+    const invocation = !fixture ? command : command[1]==='node_modules/vitest/vitest.mjs'
+      ? [...command,'--execArgv=--require='+fixture]
+      : [executable,'--require',fixture,...command.slice(1)]
     // For a standalone observation, deny access to every other member at
     // the OS boundary. Never relax a channel that already requires confinement.
     const fence = !useSandbox && options.testRunner && options.excludeRoots
@@ -105,7 +114,7 @@ export async function runHomeCommand(
             '(deny file-read* file-write* (regex #"/[.](grok|claude|cursor)(/|$)") (require-all (subpath (param "ROOT")) (regex #"/[.]env([./]|$)")) (regex #"/[^/]+[.](pem|key|p12|pfx)$") (regex #"/([.]npmrc|[.]netrc|[.]mcp[.]json|[.]gitmodules)$"))',
             '(deny file-write* (regex #"/[.]git(/|$)") (literal (param "REPO_CONTEXT")) (literal (param "REPO_FACTS")))',
           ].join('\n'),
-          executableNode, '-e', supervisedCommand, '--', ...command,
+          executableNode, '-e', supervisedCommand, '--', ...invocation,
         ]
       : fence ? [
         ...fence.flatMap((path,i)=>['-D','PEER'+i+'='+path]),
@@ -118,8 +127,8 @@ export async function runHomeCommand(
           '(deny file-write* (subpath (param "ROOT")))',
           '(allow file-write* (require-all (subpath (param "ROOT")) (regex #"/(target|node_modules/[.]vite[^/]*)(/|$)")))',
           '(deny file-write* (regex #"/[.]git(/|$)"))',
-        ].join('\n'), executableNode,'-e',supervisedCommand,'--',...command,
-      ] : ['-e', supervisedCommand, '--', ...command]
+        ].join('\n'), executableNode,'-e',supervisedCommand,'--',...invocation,
+      ] : ['-e', supervisedCommand, '--', ...invocation]
     const directPath = runnerPath(false).join(delimiter)
     // Native tests need local runtimes and caches, never the desktop server's
     // model credentials, proxy tokens, Node preload flags or inherited agents.
@@ -144,10 +153,10 @@ export async function runHomeCommand(
           GIT_TERMINAL_PROMPT: '0',
           CI: '1',
         }
-    return await new Promise<{ code: number | null, signal: NodeJS.Signals | null, output: string, truncated?: boolean, reason?: string }>((resolve, reject) => {
+    const result = await new Promise<{ code: number | null, signal: NodeJS.Signals | null, output: string, truncated?: boolean, reason?: string }>((resolve, reject) => {
       const child = spawn(spawnCmd, spawnArgs, {
         cwd: root,
-        env: spawnEnv,
+        env: capture ? {...spawnEnv,YSS_TEST_EVIDENCE_DIR:capture} : spawnEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       })
@@ -202,6 +211,12 @@ export async function runHomeCommand(
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
     })
+    if (capture && !result.reason && !result.signal && !result.truncated && result.code!==null) {
+      signal.throwIfAborted()
+      await authorize()
+      options.collect?.(capture)
+    }
+    return result
   } finally {
     if (scratch) rmSync(scratch, { recursive: true, force: true })
   }

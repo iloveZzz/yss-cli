@@ -19,6 +19,7 @@ const choice = z
   .max(12)
   .refine((values) => new Set(values).size === values.length)
 const number = z.int().nonnegative()
+const preparationRevision = z.string().regex(/^[a-f0-9]{64}$/).optional()
 const stamp = z.iso.datetime()
 const attempt = z.strictObject({
   job: id,
@@ -70,6 +71,7 @@ export const command = z.strictObject({
       channel: key,
       initialBot: id.optional(),
       startSelf: z.boolean().optional(),
+      preparationRevision,
       independent: z.boolean().optional(),
       dispatchTarget: z.strictObject({conversation:id,tag:z.string().regex(/^[a-f0-9]{64}$/)}).optional(),
       dispatchRequest: z.string().regex(/^[a-f0-9]{32}$/).optional(),
@@ -102,7 +104,7 @@ export const command = z.strictObject({
       result: z.enum(['成功', '取消', '未达成']).optional(),
     }),
     z.strictObject({ kind: z.literal('verifyExit'), job: id, reason: note }),
-    z.strictObject({ kind: z.literal('resumeSelf') }),
+    z.strictObject({ kind: z.literal('resumeSelf'), preparationRevision }),
     z.strictObject({ kind: z.literal('attachBot'), channel: id, executor: id, conversation: id, tag: z.string().regex(/^[a-f0-9]{64}$/) }),
     z.strictObject({ kind: z.literal('assign'), executor: note, reason: note }),
     z.strictObject({ kind: z.literal('attempt'), attempt }),

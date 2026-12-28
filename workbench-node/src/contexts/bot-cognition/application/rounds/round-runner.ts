@@ -110,8 +110,19 @@ export async function executeRound(
     })
 
     toolBridge = await openBridge()
+    // Only the live board capability can return a checked result. Keep the
+    // channel job and its receipt, without creating an agent turn or reply.
+    const checked=toolBridge.checkDelivery && await params.boardCommands?.structured?.()
+    const reviewFormat=!params.boardCommands ? '' : checked?.schema
+      ? '\n仅返回一个 JSON 对象。reviews 按主条款及 also 顺序各一项。result 只能是 pass、fail 或 unverified。每项预期独占一个实测断言行，不可跨条款重复引用。无法对应就保留 unverified。index 为预期序号，line 为断言行号，均为整数。reason 限 1 到 500 字，observation 限 6 到 400 字。示例 {"reviews":[{"clause":"条款号","result":"unverified","reason":"一句结论","checks":[{"index":1,"line":12,"observation":"本行实际读到的结果"}]}]}。'
+      : '\n每条独占一行 JSON，clause 在首位。单个用例用 {"clause":"条款号","result":"pass 或 fail 或 unverified","reason":"一句结论","checks":[[预期序号,断言行号,"具体观察"]]}。多个用例时每项改用 {"index":1,"case":"用例id","assertion":"断言id","expected":"原文","observation":"具体观察"}。'
     const application = (!params.isChannel || params.channelTarget?.assigned) && !params.automatedMatter && !params.receiptTransfer && parseSkillApplication(params.rawPrompt)
-    if (application) {
+    if (checked?.answer) {
+      toolBridge.verifyRecipient?.()
+      await toolBridge.checkDelivery!()
+      controller.signal.throwIfAborted()
+      resultPayload={boardCheck:checked.answer}
+    } else if (application) {
       resultPayload = await applySkillDraft(ctx, params, application, toolBridge.editServer)
     } else if (!params.automatedMatter && !params.receiptTransfer && params.rawPrompt.includes('申请应用话题草稿（')) {
       throw new WorkbenchError('INVALID_INPUT', '请单独发送完整的应用请求。含其他正文或多个目标时不会应用草稿。')
@@ -171,7 +182,8 @@ export async function executeRound(
       }
       if (ctx.contextSync?.isConversationInvalidated(convId))
         throw new WorkbenchError('CONFLICT', '原会话已失效，请新建干净会话。', 409)
-      const automatedSandbox = registry.get(host)?.automatedSandboxMode ?? 'off'
+      const runtime = registry.get(host)
+      const automatedSandbox = runtime?.automatedSandboxMode ?? 'off'
       if (params.automatedMatter && (params.home || params.userImages?.length ||
           (automatedSandbox !== 'required' && params.sandboxMode === 'required'))) {
         throw new WorkbenchError('FORBIDDEN', '不能降低当前沙箱限制或向自动任务传递个人材料。', 403)
@@ -193,12 +205,15 @@ export async function executeRound(
           sessionsDir: params.automatedMatter ? undefined : sessionsDir,
           sessionId: attempt || isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorDshSessionId,
           sessionFile: attempt || isolated || params.matterId && registry.get(host)?.ordinaryOnly ? null : params.priorPiSessionFile,
-          prompt: params.guiPolicy?.browserUnavailable
+          reviewSchema:checked?.schema,
+          prompt: (params.guiPolicy?.browserUnavailable
             ? toolBridge.prompt + '\n\n本轮浏览器不可用，请继续处理可完成的部分。不要连接个人浏览器或改用其他浏览器工具。'
-            : toolBridge.prompt,
+            : toolBridge.prompt)+reviewFormat,
           ...(preparedModelImages.length > 0 ? { images: preparedModelImages } : {}),
           model: params.model,
-          thinkingLevel: params.thinkingLevel,
+          // Only the default for one fully prepared semantic review. Preserve
+          // any explicit seat setting and all other runtime requests.
+          thinkingLevel: params.thinkingLevel ?? (checked?.prepared && runtime?.preparedReviewThinkingLevel || null),
           readOnly: params.accessMode === 'readOnly',
           sandboxMode: params.automatedMatter ? automatedSandbox : params.sandboxMode,
           extensionPolicy: params.automatedMatter ? 'none' : params.extensionPolicy,

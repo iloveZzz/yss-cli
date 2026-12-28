@@ -24,7 +24,7 @@ import {
   Inbox,
   SlidersHorizontal,
 } from '@lucide/vue'
-import { editionActions, editionState, precheckNote, statusLabel, supplements } from '../schemas/acceptance'
+import { editionActions, editionState, precheckLabels, statusLabel, supplements } from '../schemas/acceptance'
 import AcceptanceResults from './AcceptanceResults.vue'
 import EditionContext from './EditionContext.vue'
 import ProgressAction from './ProgressAction.vue'
@@ -37,9 +37,10 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import LoadingIndicator from '@/components/LoadingIndicator.vue'
 import { isPrivatePlan, workStatus, type BoardSnapshot, type Work } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
+import { activeManualWork, precheckWindow } from '@yss/protocol/acceptance-board'
 import InboxRow from './InboxRow.vue'
 import type { ProgressView } from '@yss/protocol/board-progress'
-import { canAdvance, currentReceipt, takeover, isActive, latestRuns, needsDecision, outcomeRows, phaseNames, runGroups, type ProgressIntent } from '../schemas/delivery'
+import { blockerGroups, canAdvance, currentReceipt, takeover, isActive, latestRuns, needsDecision, outcomeRows, phaseName, runGroups, selectedScope, type ProgressIntent } from '../schemas/delivery'
 import ProgressList from './ProgressList.vue'
 import { choices, person, executor, progress, stages, hierarchy, inbox, processed, agenda, nextGroups, match, type Todo } from '../schemas/board'
 const props = defineProps<{
@@ -47,16 +48,20 @@ const props = defineProps<{
   loadingProgress?: boolean
   local: boolean
   savedView?: {identity:string;restore:string}; board: BoardSnapshot; reader?: Reader; view: string; project: string; busy: boolean }>()
-const emit = defineEmits<{ projectChange:[project:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
+const emit = defineEmits<{ projectChange:[project:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; source:[id:string,clause:string,fact:string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
 const selected = defineModel<string[]>('selected', { required: true })
 const spec = defineModel<string>('spec', { required: true })
 const tab = computed(() => (props.view === 'scope' ? 'scope' : props.view === 'inbox' ? 'inbox' : 'team'))
 const initial = (mode: string) => ({ mode, q: '', status: '', filter: '', more: false })
 const runs = computed(() => [...latestRuns(props.delivery?.runs ?? []).values()])
+const first = computed(() => precheckWindow(props.board.prechecks?.slice(-20) ?? []))
+const latest = computed(() => props.board.prechecks?.at(-1))
 const scheduled = computed(() => runs.value.filter(r => isActive(r) && r.phase !== 'queued'))
 const canWrite = computed(() => props.board.members.some(m => m.id === props.board.actor && m.roles.includes('manage')))
 const canStart = computed(() => props.local && canWrite.value && !!props.delivery)
 const preparation = computed(() => props.delivery?.preparation)
+const retained = computed(() => preparation.value?.awaitingReceiver?.map(i => i.clause) ?? [])
+const legacy = computed(() => preparation.value?.clauses.filter(id => !retained.value.includes(id)) ?? [])
 const readerMissing = computed(() => !!spec.value && !props.reader)
 const progressMissing = computed(() => readerMissing.value || (!!props.reader?.version && props.local && !props.delivery))
 const router = useRouter()
@@ -65,6 +70,11 @@ const workspace = ref<InstanceType<typeof RequirementWorkspace>>()
 const resultList = ref<InstanceType<typeof AcceptanceResults>>()
 const browsing = ref(false)
 const resultGroup = ref('')
+function forwardProgress(intent:ProgressIntent) {
+  // Keep the current requirement mounted when its first run enables the edition overview.
+  if (workspace.value && intent.action==='auto') browsing.value=true
+  emit('progress',intent)
+}
 async function showRequirements(id?:string) {
   const anchor = resultList.value?.currentClause()
   browsing.value=true
@@ -84,7 +94,11 @@ async function switchTab(view: 'team' | 'scope', id?:string) {
 }
 const exceptions = computed(() => canStart.value ? runs.value.filter(needsDecision) : [])
 const specTitle = (id?: string) => props.board.specs.find(s => s.id===id)?.title || '原规格'
-const specOptions = computed(() => props.board.specs.map(s => ({ value:s.id, label:s.title })))
+const otherPreparations = computed(() => canStart.value ? props.delivery?.otherPreparations ?? [] : [])
+const specOptions = computed(() => props.board.specs.map(s => {
+  const count = s.id===spec.value ? retained.value.length : otherPreparations.value.find(p=>p.spec===s.id)?.retained
+  return { value:s.id, label:s.title, description:count ? '已保留 '+count+' 条 · 未派发' : undefined }
+}))
 // Other specifications expose compact task receipts. Load their full evidence only when requested.
 const otherExceptions = computed(() => {
   if (!props.local || !canWrite.value) return []
@@ -240,8 +254,9 @@ function filterWork(list: Work[], filter: typeof filters.team, project: string) 
 }
 const matchingPlans = computed(() => filterWork(personalPlans.value, filters.plans, ''))
 const filtered = computed(() => plans.value ? matchingPlans.value : filterWork(teamTasks.value, filters.team, props.project))
-const acs = computed(() => outcomeRows(props.reader ? progress([...props.board.tasks,...(props.board.related ?? [])], props.reader) : [], runs.value))
+const acs = computed(() => outcomeRows(props.reader ? progress([...props.board.tasks,...(props.board.related ?? [])], props.reader,props.board.actor) : [], runs.value))
 const validRows = computed(() => acs.value.filter(row => row.valid))
+const labels = computed(() => precheckLabels(validRows.value,props.delivery))
 const planOptions = computed(() => validRows.value.map(({c})=>({value:c.id,label:c.id+' '+c.title,description:c.frRefs?.join(' · ')})))
 const results = computed(() => new Map(validRows.value.map(row=>[row.c.id,row.outcome])))
 const allPassed = computed(() => validRows.value.filter(row => row.outcome === '已通过').length)
@@ -256,8 +271,7 @@ const manual = computed(() => {
 })
 const teamTasksForVersion = computed(() => props.board.tasks.filter(task =>
   !task.hidden && !task.unsynced && !task.deliveryHistory && task.scope && task.scope.spec === props.reader?.specId &&
-  task.scope.version === props.reader.version && !isPrivatePlan(task) && task.stage !== '已结束' &&
-  (task.executor === 'human' || task.responsibility === '本人处理')))
+  task.scope.version === props.reader.version && !isPrivatePlan(task) && activeManualWork(task)))
 function takeOver(ids:string[]) {
   emit('progress',takeover(ids,selected.value))
 }
@@ -265,9 +279,20 @@ const edition = computed(() => props.delivery ? editionActions(validRows.value, 
 const hasOverview = computed(() => !!(props.local && props.delivery && props.reader && validRows.value.length &&
   (edition.value?.runs.length || supplements(props.reader,validRows.value).length)))
 const overview = computed(() => hasOverview.value && !browsing.value && !selected.value.length)
+const focused = computed(() => tab.value==='scope' && !overview.value)
+const visibleRetained = computed(() => {
+  if (!focused.value) return retained.value
+  const visible = new Set(workspace.value?.focusRows.map(row=>row.c.id))
+  return retained.value.filter(id=>visible.has(id))
+})
+const actions = computed(() => {
+  if (!focused.value) return edition.value
+  if (!props.delivery || !workspace.value) return
+  return editionActions(workspace.value.focusRows.filter(row=>row.valid),props.delivery,false,workspace.value.activeRequirement)
+})
 const primary = computed(() => {
-  const general = edition.value?.primary
-  if (tab.value!=='scope' || general?.icon==='pause') return general
+  const general = actions.value?.primary
+  if (tab.value!=='scope') return general
   if (overview.value) {
     if (general?.intent.action!=='renew') return general
     // After setting aside an exception, offer the original preview for one unambiguous remaining group.
@@ -278,24 +303,13 @@ const primary = computed(() => {
       return {...general,label:'核对另外 '+ids.size+' 条委托'}
     return
   }
-  if (!props.delivery || !workspace.value) return
-  return editionActions(workspace.value.focusRows.filter(row=>row.valid),props.delivery,false).primary
-})
-const includesHidden = computed(() => {
-  const current = edition.value
-  if (!current || !primary.value || !workspace.value || !(filters.scope.q.trim() || filters.scope.status)) return false
-  const action = primary.value.intent
-  const outside = new Set(workspace.value.outsideAllIds())
-  if (action.action === 'auto') return action.scope.clauses?.some(id => outside.has(id)) ?? false
-  if (action.action !== 'pause' && action.action !== 'resume') return false
-  const targets = new Set(action.runs)
-  return current.runs.some(run => targets.has(run.id) && outside.has(run.clause))
+  return general
 })
 const decisionCount = computed(()=>runGroups(exceptions.value).length)
-const statusMessage = computed(()=>editionState(edition.value?.runs ?? [],validRows.value.length))
-const noted = computed(()=>validRows.value.filter(({run,work})=>run &&
-  precheckNote(run,work.find(t=>t.id===run.task && !t.deliveryHistory))?.recorded).length)
-const measured = computed(()=>validRows.value.filter(({run})=>run?.evidence.some(e=>e.receipt && e.trial?.total)).length)
+const statusMessage = computed(()=> {
+  if (!runs.value.length && retained.value.length) return ''
+  return editionState(edition.value?.runs ?? [],validRows.value.length)
+})
 const todos = computed(() => inbox(props.board))
 const inboxNumber = computed(() => {
   const term = filters.inbox.q.trim()
@@ -308,7 +322,6 @@ function matchesInbox(item: Todo) {
   const query = q.trim()
   return !query || match(item.task, query, props.board) || item.label.includes(query) || item.kind.includes(query)
 }
-const otherPreparations = computed(() => canStart.value ? props.delivery?.otherPreparations ?? [] : [])
 const matchingTodos = computed(() => todos.value.filter(matchesInbox))
 const matchingExceptions = computed(() => {
   const { q, filter } = filters.inbox
@@ -319,7 +332,7 @@ const matchingExceptions = computed(() => {
     const title = props.reader?.acs.find(c => c.id === r.clause)?.title
     const task = props.board.tasks.find(t => t.id === r.task)
     if (inboxNumber.value !== undefined) return task?.number === inboxNumber.value
-    return [r.clause,title,r.reason,phaseNames[r.phase],task?.number,task?.title].join(' ').toLowerCase().includes(query)
+    return [r.clause,title,r.reason,phaseName(r),task?.number,task?.title].join(' ').toLowerCase().includes(query)
   })
 })
 const matchingOthers = computed(() => {
@@ -385,8 +398,21 @@ const decisionTotal = computed(() => todos.value.filter(isDecision).length +
   runGroups(exceptions.value).length + otherExceptions.value.length)
 const filteredTodos = computed(() => byAction.value ? grouped.value.flatMap(g => g.items) :
   done.value ? historyRows.value : pendingRows.value)
-const shownGroups = computed(() => byAction.value ? grouped.value.filter(g => g.items.length) :
-  [{title:section.inbox, items:filteredTodos.value}])
+const shownGroups = computed(() => {
+  const groups = byAction.value ? grouped.value.filter(g=>g.items.length) : [{title:section.inbox,items:filteredTodos.value}]
+  // Fold only visible, non-actionable waits from one original assignment.
+  // Searching, decisions and personal tasks always keep their own rows.
+  const waiting = new Map(runs.value.filter(r=>r.batch && r.config?.verificationOnly && !r.precheckHold &&
+    !needsDecision(r) && !r.evidence.at(-1)?.experience &&
+    (r.blocker==='evidence' || r.testUpdate==='unknown' && r.gap) && !r.gapUpdate).map(r=>[r.task,r]))
+  return groups.map(g=>({...g, rows:blockerGroups(g.items,({task,request})=>{
+    if (!byAction.value || g.title!==nextGroups[2] || filters.inbox.q.trim() || request ||
+        task.personal || task.blocked || task.delivery?.length!==1) return
+    const r=waiting.get(task.id)
+    if (r && task.delivery[0].run===r.id && task.delivery[0].status==='blocked')
+      return JSON.stringify([r.batch,r.gap,task.scope?.primary,task.executor,task.channel])
+  })}))
+})
 const inboxCounts = computed(() => [
   progressMissing.value ? '—' : decisionTotal.value, agendaItems.value.flat().length, personalPlans.value.length, processed(todos.value).length,
 ])
@@ -416,7 +442,7 @@ const totals = computed(() => ({
   scope: props.reader ? new Set(props.reader.frs.map(fr=>fr.id)).size : undefined,
   inbox: progressMissing.value ? undefined : decisionTotal.value,
 }))
-defineExpose({totals,rememberView, outsideIds: () => workspace.value?.outsideIds() ?? [],
+defineExpose({totals,rememberView, activeRequirement:computed(()=>workspace.value?.activeRequirement), outsideIds: () => workspace.value?.outsideIds() ?? [],
   showFinding: (run:string) => resultList.value?.showFinding(run),
   locate: (id:string) => showRequirements(id), showClause: (id:string) => switchTab('scope',id)})
 const kanban = computed(() => f.value.mode === '看板')
@@ -480,6 +506,15 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     <button :aria-pressed="!showWork" @click="showWork=false"><Bot />本版进展</button>
     <button :aria-pressed="showWork" @click="showWork=true"><List />全部工作</button>
   </div>
+  <details v-if="tab==='team' && local && board.prechecks" class="first-checks">
+    <summary v-if="first.size">本机最近 {{ first.size }} 批预验收 · <span>首轮有结论 {{ first.complete }}/{{ first.size }}（{{ Math.round(100*first.complete/first.size) }}%）</span> · <span>60 秒内 {{ first.within }} 批</span></summary>
+    <summary v-else>本机预验收 · 等待首批任务</summary>
+    <div v-if="latest">最近一批 {{ latest.clauses }} 条 · <span>{{ latest.elapsedMs===undefined ? '首轮结论未齐' : '首轮用时 '+latest.elapsedMs/1000+' 秒' }}</span> · <span>{{ latest.assistants===undefined ? '助手启动记录待核实' : '助手启动 '+latest.assistants+' 次' }}</span> · <span>追加补验 {{ latest.extra }} 次</span></div>
+    <div v-if="first.size>1">助手启动超过一次 {{ first.multiple }} 批 · 累计补验 {{ first.extra }} 次<span v-if="first.unknown"> · {{ first.unknown }} 批启动记录待核实</span></div>
+    <div v-if="first.size>=20">P90 {{ first.p90===undefined ? '暂无足够有效结论' : (first.p90/1000).toFixed(2)+' 秒' }}</div>
+    <div v-else>满 20 批后显示 P90 耗时。</div>
+    <div>同次交办只计一批，含排队时间。实测齐备待指定体验计入完成，缺证和中断留在总数中。续办沿用原记录。</div>
+  </details>
   <div v-if="tab === 'inbox'" class="board-sections inbox-sections" role="group" aria-label="我的事项">
     <button v-for="(name, index) in sections.inbox" :key="name" :aria-pressed="section.inbox === name"
       :aria-label="name" :aria-description="inboxCounts[index] + ' 项'" @click="selectSection(name)">
@@ -500,34 +535,39 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       </div>
       <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="reader.frs.length" :view="local ? delivery : undefined" />
     </div>
-    <ProgressAction v-if="(tab==='scope'||editionView) && canStart && primary && validRows.length &&
-      ((!selected.length && !workspace?.selecting) || primary.icon==='pause')"
-      :action="primary" :busy="busy" :filtered="tab==='scope' && !overview && includesHidden" @progress="emit('progress',$event)" />
-    <div v-if="reader?.version" class="acb-line summaryline" role="status">
+    <ProgressAction v-if="canStart && primary && validRows.length && !selected.length && !workspace?.selecting"
+      :action="primary" :busy="busy" @progress="forwardProgress" />
+    <ProgressAction v-if="focused && canStart && actions?.pause" :action="actions.pause" :busy="busy" @progress="emit('progress',$event)" />
+    <div v-if="reader?.version && (!focused || loadingProgress || !delivery || visibleRetained.length)" class="acb-line summaryline" role="status">
       <LoadingIndicator v-if="loadingProgress" active label="正在核对本版进度…" />
       <template v-else-if="local && delivery && validRows.length">
-        <b>{{statusMessage}}</b>
+        <b v-if="!focused && statusMessage">{{statusMessage}}</b>
+        <ProgressAction v-if="!focused && canStart && actions?.pause" :action="actions.pause" :busy="busy" @progress="emit('progress',$event)" />
+        <button v-if="visibleRetained.length && canWrite" class="accent" title="查看范围或撤回"
+          @click="emit('progress',{action:'prepare',scope:selectedScope(visibleRetained)})">已保留 {{visibleRetained.length}} 条 · 未派发<ChevronRight /></button>
+        <span v-else-if="!focused && retained.length">本版已保留 {{retained.length}} 条 · 未派发</span>
+        <template v-if="!focused">
+        <span v-if="manual.length">人工任务 {{manual.length}} 项</span>
         <span v-if="decisionCount && overview && tab==='scope'">{{decisionCount}} 组 · 涉及 {{exceptions.length}} 条</span>
         <button v-else-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 组待决定 · {{exceptions.length}} 条<ChevronRight /></button>
-        <span v-else-if="edition?.runs.length && !edition.runs.some(r=>isActive(r) || r.gapUpdate || r.precheckHold)">没有需要你决定的事项</span>
-        <span v-if="noted">已记实测 {{noted}} 条</span>
-        <span v-if="measured">{{measured}} 条有用例回执</span>
         <span v-if="validRows.length!==acs.length">另有 {{acs.length-validRows.length}} 条移出或待核实</span>
         <strong><progress aria-label="本版验收通过" :value="allPassed" :max="validRows.length" /> {{allPassed}} / {{validRows.length}} 通过</strong>
+        </template>
       </template>
       <span v-else-if="!validRows.length">本版暂无有效验收条件</span>
       <span v-else>{{validRows.length}} 条有效验收条件{{local ? ' · 执行进度待核实' : ' · 团队或历史版本'}}</span>
     </div>
   </header>
   <template v-if="tab==='scope' && !loadingProgress">
-    <AcceptanceResults v-if="reader && overview" ref="resultList" v-model="resultGroup" :reader="reader" :entries="validRows" :can-write="canWrite" :busy="busy"
+    <AcceptanceResults v-if="reader && overview" ref="resultList" v-model="resultGroup" :reader="reader" :entries="validRows" :labels="labels" :can-write="canWrite" :busy="busy"
       @progress="emit('progress',$event)" @show-requirements="showRequirements" />
     <template v-else-if="reader">
     <button v-if="hasOverview && !selected.length" class="back-overview" @click="showOverview"><ListFilter />按原因查看</button>
-    <RequirementWorkspace ref="workspace" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy"
+    <RequirementWorkspace ref="workspace" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy" :labels="labels"
       :can-write="canWrite" :local="local" v-model:query="filters.scope.q" v-model:status="filters.scope.status"
       v-model:current="filters.scope.filter" v-model:selected="selected" v-model:expanded="expanded"
-      @open="emit('open',$event)" @progress="emit('progress',$event)" @clause="emit('clause',$event)"
+      @open="emit('open',$event)" @progress="forwardProgress" @clause="emit('clause',$event)"
+      @source="(id,clause,fact)=>emit('source',id,clause,fact)"
       @records="showWork=false; switchTab('team')" @compose="emit('compose',$event)" @single="(mode,id)=>emit('single',mode,id)" />
     </template>
     <div v-else class="acb-empty">
@@ -537,11 +577,11 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   </template>
   <template v-else-if="tab!=='scope'">
   <template v-if="editionView && reader && delivery">
-    <Collapsible v-if="preparation?.clauses.length || otherPreparations.length" class="prior">
-      <CollapsibleTrigger>历史准备清单 · 只读<ChevronDown /></CollapsibleTrigger>
+    <Collapsible v-if="legacy.length || otherPreparations.length" class="prior">
+      <CollapsibleTrigger>其他规格与历史准备 · 只读<ChevronDown /></CollapsibleTrigger>
       <CollapsibleContent>
-        <p v-if="preparation?.clauses.length">{{specTitle(spec)}} · {{preparation.clauses.join('、')}}</p>
-        <p v-for="item in otherPreparations" :key="item.spec">{{specTitle(item.spec)}} · {{item.count}} 条</p>
+        <p v-if="legacy.length">{{specTitle(spec)}} · {{legacy.join('、')}}</p>
+        <p v-for="item in otherPreparations" :key="item.spec">{{specTitle(item.spec)}} · {{item.count}} 条<template v-if="item.retained">，其中 {{item.retained}} 条保留待验</template></p>
       </CollapsibleContent>
     </Collapsible>
     <ProgressList v-if="runs.length"  :results="results" :view="delivery" :reader="reader" :board="board" :runs="runs" :busy="busy" :can-write="canWrite"
@@ -557,7 +597,8 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
           <button :data-work="task.id" @click="emit('open', task.id)"><b>#{{ task.number }}　{{ task.title }}</b></button>
           <small>{{ person(task.owner) }} · {{ assigned.map(row=>row.c.id).join('、') }}</small>
         </div>
-        <Button v-if="canWrite && ids.length && task.owner===board.actor" variant="outline" :disabled="busy" @click="takeOver(ids)">交给助手验收</Button>
+        <Button v-if="canWrite && ids.length && task.owner===board.actor" variant="outline" :disabled="busy"
+          @click="delivery.receiver===null ? emit('progress',{action:'channel'}) : takeOver(ids)">{{delivery.receiver===null ? '配置验收频道' : '交给助手验收'}}</Button>
         <Button v-else variant="ghost" @click="emit('open',task.id)">查看原任务</Button>
       </div>
     </section>
@@ -750,9 +791,15 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
           <component :is="fold.has('agenda:'+g.title) ? ChevronRight : ChevronDown" />
         </button>
         <template v-if="!byAction || !fold.has('agenda:'+g.title)">
-          <InboxRow v-for="item in g.items" :key="JSON.stringify([item.task.id,item.kind,item.request?.id,item.request?.revision])"
-            :item="item" :board="board" :can-write="canWrite" :busy="busy"
-            @open="(id, target) => emit('open', id, target)" @remind="emit('remind', item.task)" />
+          <template v-for="items in g.rows" :key="JSON.stringify([items[0].task.id,items[0].kind,items[0].request?.id,items[0].request?.revision])">
+            <details v-if="items.length>1" class="waiting-batch">
+              <summary>{{items[0].task.scope?.primary}} · 仅验收 {{items.length}} 条　<small>等待新证据，无需重复交办</small></summary>
+              <InboxRow v-for="item in items" :key="item.task.id" :item="item" :board="board" :can-write="canWrite" :busy="busy"
+                @open="(id,target)=>emit('open',id,target)" @remind="emit('remind',item.task)" />
+            </details>
+            <InboxRow v-else :item="items[0]" :board="board" :can-write="canWrite" :busy="busy"
+              @open="(id,target)=>emit('open',id,target)" @remind="emit('remind',items[0].task)" />
+          </template>
         </template>
       </section>
     </template>
@@ -763,6 +810,9 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   </TabsContent>
 </template>
 <style scoped>
+.waiting-batch summary { cursor:pointer; padding:12px; font-weight:500; }
+.waiting-batch summary:hover { background:var(--acb-tint); }
+.waiting-batch small { font-weight:400; color:var(--acb-muted); }
 .toggle-search { margin-inline-start:auto; }
 .toggle-search svg { display:inline; }
 .toggle-search[aria-expanded=true] { background:var(--acb-tint); }

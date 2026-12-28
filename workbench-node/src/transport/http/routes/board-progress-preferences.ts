@@ -3,6 +3,7 @@ import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
 import type { ProgressConfig, ProgressHome, ProgressView } from '../../../protocol/board-progress.js'
 import { assignments, bind, options, recommend } from './board-progress-config.js'
 import { progressHome } from './board-progress-home.js'
+import { previewReceiver } from './board-progress-autonomy.js'
 import { hash, type Board, type Book, type Session, type Binding, type PreviewFacts } from './board-progress-model.js'
 import { load, localContext } from './acceptance-board-source.js'
 
@@ -125,6 +126,7 @@ export async function setup(s: Scope, response: ProgressView, preview: PreviewFa
     preview.home().catch(() => { response.notice = '当前 Home 绑定已变化，请核对成员。' }),
   ])
   response.home = home
+  if (!response.notice) response.receiver = previewReceiver(s, resolved?.projects.map(p => p.projectId) ?? [])
   response.members = resolved?.projects.filter(p => allowed.has(p.projectId))
     .map(({projectId,entryId,role,readOnly}) => ({project:projectId,entry:entryId,role,readOnly}))
   const board = load(ctx, identity)

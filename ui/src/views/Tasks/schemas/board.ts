@@ -1,4 +1,4 @@
-import { actionable, assigned, executionIssue, hasPendingRequest } from '@/features/acceptance-board'
+import { actionable, assigned, executionIssue, hasPendingRequest, linkedTasks } from '@/features/acceptance-board'
 import { isPrivatePlan, observationResult, workStatus } from '@/services/acceptance-board'
 import type { Work, Decision, Stage, BoardSnapshot, Proof } from '@/services/acceptance-board'
 import type { Clause, Evidence, Reader } from '@/services/spec-reader'
@@ -18,13 +18,8 @@ export const executor = (t: Work, b: BoardSnapshot) =>
 export const removed = (c: Clause) =>
   /^(?:本期)?(?:移出|已移出|裁剪|延后|不纳入本期)(?:[\s·：:，、（]|$)/.test(c.title.trim()) ||
   c.cells?.some((v, i) => /^(本期范围|状态|适用性)$/.test(c.headers?.[i] ?? '') && /^(移出|裁剪|延后|不适用)$/.test(v))
-export function progress(tasks: Work[], reader: Reader) {
-  const links = new Map<string, Work[]>()
-  for (const t of tasks) {
-    if (isPrivatePlan(t) || t.hidden || t.unsynced || !reader.version || t.scope?.spec !== reader.specId ||
-        t.scope.version !== reader.version || t.scope.path !== (reader.sourcePath ?? reader.title)) continue
-    for (const id of new Set(t.scope.clauses)) links.set(id, [...(links.get(id) ?? []), t])
-  }
+export function progress(tasks: Work[], reader: Reader, viewer?:string) {
+  const links = linkedTasks(tasks, reader.specId, reader.version, reader.sourcePath ?? reader.title, viewer)
   const issues = new Set(reader.issues?.map(i => i.clauseId))
   const requirements = new Set(reader.frs.filter(f => !issues.has(f.id)).map(f => f.id))
   const unique = new Map<string, Clause>()
@@ -35,16 +30,20 @@ export function progress(tasks: Work[], reader: Reader) {
   return [...unique.values()].map((c) => {
     const valid = !!reader.version && !removed(c) && !issues.has(c.id) && !!c.frRefs?.length &&
       c.frRefs.every(id => requirements.has(id))
-    const work = valid ? links.get(c.id) ?? [] : []
+    const visible = valid ? links.get(c.id) ?? [] : []
+    // Private plans count for their owner only. They cannot claim an AC,
+    // nominate a reviewer or contribute to an acceptance verdict.
+    const plans = visible.filter(isPrivatePlan)
+    const work = plans.length ? visible.filter(t=>!isPrivatePlan(t)) : visible
     const status = removed(c)
       ? coverage[3]
-      : !valid ? '待核实归属' : !work.length
+      : !valid ? '待核实归属' : !visible.length
         ? coverage[1]
-        : work.some((t) => !t.deliveryHistory && t.stage !== '已结束')
+        : visible.some((t) => !t.deliveryHistory && t.stage !== '已结束')
           ? coverage[0]
           : coverage[2]
     const fr = work.find((t) => c.frRefs?.includes(t.scope!.primary))?.scope?.primary ?? c.frRefs?.[0] ?? ''
-    return { c, work, status, fr, valid }
+    return { c, work, plans, status, fr, valid }
   })
 }
 export type Todo = { task: Work; kind: string; label: string; done: boolean; request?: Decision }

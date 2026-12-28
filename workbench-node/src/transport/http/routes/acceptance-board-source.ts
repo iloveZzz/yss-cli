@@ -1,4 +1,4 @@
-import { boardPrompt, candidatePrompt, attemptFinished, attemptHalted, isAdoptionProduct, observationResult } from '../../../protocol/acceptance-board.js'
+import { boardPrompt, candidatePrompt, attemptFinished, attemptHalted, isAdoptionProduct, observationResult, localProofSource } from '../../../protocol/acceptance-board.js'
 import type { Request } from 'express'
 import { sha256 } from '../../../protocol.js'
 import type {
@@ -56,6 +56,43 @@ type LocalBoard = BoardState & {
   pending: { team: string; cmd: BoardCommand; revoked?: boolean }[]
 }
 type Row = Record<string, unknown>
+// A single local request may cover many ACs. Only include complete, visible
+// groups. Reading counters neither reopens a task nor reissues a grant.
+export function precheckBatches(ctx:Context,board:LocalBoard,tasks:Work[],active:Set<string>) {
+  const visible=new Set(tasks.filter(t=>!t.hidden && !t.personal && !t.shared).map(t=>t.id))
+  const runs=(board.progress ?? []).flatMap(b=>b.runs).filter(r=>r.firstCheck && r.batch && r.issued &&
+    visible.has(r.task) && r.projects.every(p=>active.has(p)))
+  const groups=new Map<string,typeof runs>()
+  for (const run of runs) {
+    const group=groups.get(run.batch!) ?? []
+    group.push(run)
+    groups.set(run.batch!,group)
+  }
+  const batches:NonNullable<BoardSnapshot['prechecks']>=[]
+  for (const [batch,group] of groups) {
+    const issued=group[0].issued!
+    if (!group.every(r=>r.firstCheck!.size===group.length && r.issued===issued)) continue
+    // A finished request already recorded the authoritative start flag. Only
+    // look up in-flight or older records, once per original job.
+    const starts=new Map<string,boolean|undefined>()
+    for (const r of group) for (const j of r.jobs) {
+      if (j.sharedFrom || starts.has(j.job)) continue
+      const job=j.assistantStarted===undefined && j.job ? ctx.jobLedger.findJob(j.job) : undefined
+      starts.set(j.job,j.assistantStarted ?? (job ? !!job.agentStartedAt : undefined))
+    }
+    const checks=group.map(r=>r.firstCheck!)
+    const count=(outcome:string)=>checks.filter(f=>f.outcome===outcome).length
+    const pending=checks.filter(f=>!f.at).length, incomplete=count('incomplete')
+    const resumed=new Set(group.flatMap(r=>r.events?.filter(e=>e.action==='resume').map(e=>e.batch) ?? []))
+    const end=checks.reduce((at,f)=>f.at && f.at>at ? f.at : at,issued)
+    batches.push({batch,issued,clauses:group.length,passed:count('passed'),failed:count('failed'),
+      experience:count('experience'),incomplete,pending,
+      elapsedMs:pending || incomplete ? undefined : Date.parse(end)-Date.parse(issued),
+      assistants:[...starts.values()].includes(undefined) ? undefined : [...starts.values()].filter(Boolean).length,
+      extra:checks.reduce((n,f)=>n+f.extra,resumed.size)})
+  }
+  return batches.sort((a,b)=>a.issued.localeCompare(b.issued))
+}
 const fields = (v: unknown): Row => (v && typeof v === 'object' ? (v as Row) : {})
 export const text = (v: unknown) => (typeof v === 'string' ? v : '')
 const rows = (v: unknown) => (Array.isArray(v) ? v.map(fields) : [])
@@ -222,7 +259,7 @@ export function localContext(ctx: Context, allowed: Set<string>): BoardContext {
           f.actor === p.actor &&
           f.action === p.action &&
           (f.limits ?? '') === p.limits &&
-          f.source === 'Bot 作业 ' + p.job &&
+          localProofSource(f.source, p.job) &&
           p.clauses.every((c) => f.clauses.includes(c)) &&
           p.result === observationResult(f),
       ),
@@ -392,6 +429,28 @@ export function question(ctx: Context, t: Work, job: string) {
   const q = ctx.bots.mobileQuestion(job)
   if (live.status !== 'waitingInput' || !q || typeof q.id !== 'string' || q.options.length < 2) conflict('没有可转问的业务问题。')
   return { id: q.id, question: q.text, options: q.options as string[] }
+}
+
+export function checkLocalCommand(ctx:Context, board:LocalBoard, list:BoardChannel[], cmd:BoardCommand) {
+  const {action} = cmd
+  if (action.kind === 'ask' && action.job) {
+    const task = board.tasks.find((t) => t.id === cmd.task)
+    if (!task) inaccessible()
+    const q = question(ctx, task, action.job)
+    if (q.id !== action.input || q.question !== action.question || JSON.stringify(q.options) !== JSON.stringify(action.options))
+      inaccessible()
+  }
+  if (action.kind === 'assign' && action.executor !== 'human') {
+    const task = board.tasks.find((t) => t.id === cmd.task)
+    const candidate = list.find((c) => c.id === task?.channel)?.members.find((m) => m.id === action.executor)
+    if (
+      !task ||
+      !candidate?.available ||
+      !task.projects.includes(candidate.project) ||
+      (task.responsibility === '独立审查' && !candidate.skills.includes('code-review'))
+    )
+      conflict('助手或工程权限已变化。')
+  }
 }
 
 // Team clauses are authoritative. Personal trees live only on the signed-in device.

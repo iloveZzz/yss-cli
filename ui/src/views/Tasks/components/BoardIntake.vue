@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import SingleSelect from '@/components/SingleSelect.vue'
+import { duplicatePlan, type Work } from '@yss/protocol/acceptance-board'
 import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
 import { attemptFinished, isPrivatePlan, reviewConflict, type BoardAction } from '@/services/acceptance-board'
@@ -160,7 +161,10 @@ const overlap = computed(() => [...props.board.tasks,...(props.board.related ?? 
   ((t.scope && t.scope.version === source?.version && t.scope.spec === source?.specId &&
     ids.value.some(id => t.scope?.clauses.includes(id))) || (!personal && t.projects.some(p => fields.value.projects.includes(p)) && t.title.trim() === draft.value.title.trim()))
 ))
-const duplicates = computed(() => overlap.value.filter(t => t.stage !== '已结束' &&
+const planMatch = (t:Work) => duplicatePlan(t,{
+  title:draft.value.title, projects:fields.value.projects, owner:props.board.actor, parent:props.parent?.id ?? '',
+},{spec:source?.specId ?? '',version:source?.version ?? '',primary:primary.value,clauses:ids.value})
+const duplicates = computed(() => overlap.value.filter(t => personal ? planMatch(t) : t.stage !== '已结束' &&
   (t.title.trim() === draft.value.title.trim() || (ids.value.length > 0 && t.scope?.primary === primary.value &&
     ids.value.every(id => t.scope?.clauses.includes(id))))))
 const occupied = computed(() => {
@@ -179,7 +183,8 @@ const related = computed(() => {
   const sorted = [...strong, ...overlap.value.filter(t => !strong.has(t))]
   return showAll.value ? sorted : sorted.slice(0, 2)
 })
-const projectChoice = computed(() => editProjects.value || !fields.value.projects.length || !!projectError.value ||
+const projectChoice = computed(() => editProjects.value || (personal && projects.value.length>1 && draft.value.choseProjects) ||
+  !fields.value.projects.length || !!projectError.value ||
   checking.value || projectNames.value.length !== fields.value.projects.length)
 const hiddenIds = computed(() => ids.value.filter(id => props.outside?.includes(id)))
 const requiresReview = computed(() => !personal || !!duplicate.value || !!hiddenIds.value.length)
@@ -294,7 +299,7 @@ function submit() {
       dispatchTarget: launch.value && candidate.value && channelInfo.value
         ? {conversation:channelInfo.value.conversation,tag:candidate.value.deliveryTag!} : undefined,
       dispatchRequest: launch.value ? draft.value.key.replaceAll('-','') : undefined,
-      independent: independent.value || undefined,
+      independent: independent.value || (personal && review.value && !!duplicate.value) || undefined,
       completion: completionMode.value,
       initialBot: draft.value.useDefault && candidate.value ? candidate.value.id : undefined,
       title: draft.value.title,
@@ -371,7 +376,7 @@ function submit() {
         <button class="intake-toggle" :aria-expanded="expanded" @click="expanded = !expanded">
           <ListChecks class="accent" />
           <strong>{{ ids.length ? '本次 ' + ids.length + ' 条验收条件' : initial.length ? '未选条款' : bound ? primaryLabel || '已关联规格' : '关联规格（可选）' }}</strong>
-          <span v-if="(initial.length || bound) && !expanded && !review">{{ source.title }}</span>
+          <span v-if="(initial.length || bound) && !expanded && !review">{{ source.title }}<template v-if="personal"> · {{ source.version?.slice(0, 12) }}</template></span>
           <span v-if="initial.length && initial.length !== ids.length">原选 {{ initial.length }} 条</span>
           <ChevronRight :class="{ turned: expanded }" />
         </button>
@@ -408,8 +413,8 @@ function submit() {
           </label>
         </div>
       </template>
-      <div v-if="common.length === 1 || (personal && parent) || (review && (primaryLabel || !ids.length))" v-show="expanded || review || !!parent" class="intake-main">
-        <Check v-if="common.length === 1" class="accent" /><span v-else>主需求</span>{{ primaryLabel || '工程维护' }}
+      <div v-if="common.length === 1 || (personal && parent) || (review && (primaryLabel || !ids.length))" v-show="personal || expanded || review || !!parent" class="intake-main">
+        <Check v-if="common.length === 1" class="accent" /><span v-if="personal || common.length!==1">{{personal && !parent && common.length===1 ? '唯一共同需求' : '主需求'}}</span>{{ primaryLabel || '工程维护' }}
       </div>
       <label v-else-if="!brief && !verify && (ids.length || !initial.length)" v-show="expanded || !!ids.length || !!bound || !!conflict"
         >主需求
@@ -420,8 +425,8 @@ function submit() {
           :options="ids.length ? options : [{ value: '', label: '不绑定规格' }, ...options]"
           @update:model-value="fields.primary = $event"
         />
-        <small v-if="ids.length">{{
-          common.length ? '请选择主归属' : '按主需求分组，保留原关联'
+        <small v-if="ids.length && !primary">{{
+          common.length ? '有 '+common.length+' 项共同需求，请选主归属' : '没有共同需求，按所选主需求分组，保留原关联'
         }}</small>
       </label>
     </div>
@@ -450,8 +455,8 @@ function submit() {
           @blur="touched = true"
         />
       </label>
-      <button v-if="personal" class="accent self-start" :aria-expanded="editNotes" @click="editNotes = !editNotes">{{ editNotes ? '收起说明' : '查看或修改说明' }}</button>
-      <label v-if="(personal ? editNotes : !brief || editBrief) || !draft.product.trim() || conflict" data-edit="product" @focusin="personal ? (editNotes = true) : brief && (editBrief = true)"
+      <button v-if="personal && parent" class="accent self-start" :aria-expanded="editNotes" @click="editNotes = !editNotes">{{ editNotes ? '收起说明' : '查看或修改说明' }}</button>
+      <label v-if="(personal ? !parent || editNotes : !brief || editBrief) || !draft.product.trim() || conflict" data-edit="product" @focusin="personal ? (editNotes = true) : brief && (editBrief = true)"
         >{{ personal ? (parent ? '子任务说明' : '计划说明') : '预期成果' }}
         <Textarea
           v-model="draft.product"
@@ -539,7 +544,7 @@ function submit() {
         <b>本次不授权写入</b>
         <small>登记后再确认执行者、文件范围和验证器。</small>
       </div>
-      <div v-if="personal && duplicate" class="acb-box">#{{ duplicate.number }} 已同名或覆盖本次范围。独立创建将保留原计划。</div>
+      <div v-if="personal && duplicate" class="acb-box">#{{ duplicate.number }} {{ planMatch(duplicate) }}。独立创建将保留原计划。</div>
       <div class="intake-review">
         <div class="acb-line">{{ personal ? '计划名称' : '交付目标' }}<span class="grow"/><button class="accent" @click="modify('goal')">修改目标</button></div><strong class="preserve">{{ draft.title }}</strong>
         <div class="acb-line">{{ personal ? '计划说明' : '预期成果' }}<span class="grow"/><button class="accent" @click="modify('product')">修改成果</button></div>
@@ -573,6 +578,7 @@ function submit() {
     <div v-if="overlap.length && !brief && !verify" data-edit="matches" tabindex="-1" class="intake-matches" :class="{ summarized: !showAll }">
       <div class="acb-line">已有相关{{ personal ? '个人计划' : '任务' }} · {{ overlap.length }}<span class="grow"/><button v-if="overlap.length > 2" class="accent" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? '收起' : '查看全部' }}</button></div>
       <small v-if="occupied" role="status">#{{ occupied.number }} 已承接所选条款，请续办原任务。</small>
+      <small v-else-if="personal && duplicate && !review" role="status">#{{duplicate.number}} {{planMatch(duplicate)}}。可打开核对，返回保留输入。</small>
       <small v-else-if="!personal && duplicate" role="status">#{{ duplicate.number }} {{ duplicate.title.trim() === draft.title.trim() ? '同名' : '已覆盖全部范围' }}{{ duplicates.length > 1 ? '，另有 ' + (duplicates.length - 1) + ' 项可能重复' : '' }}，可直接续办。</small>
       <small v-else-if="!personal && review">独立登记不继承成果和签收。</small>
       <Button v-for="t in related" :key="t.id" :data-return-id="'related:' + t.id" variant="outline" @click="emit('open', t.id)">

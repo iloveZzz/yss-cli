@@ -2,25 +2,18 @@ import { z } from 'zod'
 import { retiredTeamWorkflow } from '../domain/team-protocol.js'
 import type { ForgeReads } from './forge-reads.js'
 import { createTypedCollection, type TypedCollection } from '../../../kernel/storage/typed-collection.js'
-import type { RegisteredRecordKind } from '../../../kernel/storage/record-ownership.js'
+import { TEAM_FORGE_RECORD_KINDS } from '../../../kernel/storage/record-ownership.js'
 import type { SpecGovernanceRepository } from '../../spec-governance/index.js'
 import { issueSources, mergeRequestSources, saveMergeRequestSources } from './repository-sources.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
 
-export type TeamForgeRecordKind =
-  | 'acceptanceBoard'
-  | 'acceptanceObservation'
-  | 'mrTriageBinding'
-  | 'mrTriageItem'
-  | 'mrTriageDraft'
-  | 'mergeRequestSources'
-  | 'teamPendingReport'
+export type TeamForgeRecordKind = (typeof TEAM_FORGE_RECORD_KINDS)[number]
 
 const looseObjectSchema = z.record(z.string(), z.unknown()) as z.ZodType<ModelRow>
 const identifiedObjectSchema = z.object({ id: z.string().min(1) }).passthrough() as unknown as z.ZodType<ModelRow>
 
 /**
- * Single-writer strongly-typed repository & Forge sources facade for `team-forge` (7 extension record kinds).
+ * Single-writer strongly-typed repository & Forge sources facade for `team-forge`.
  * Enforces Write-Strict Zod validation + Read-Tolerant list quarantine + Fail-Closed RMW (`findForWrite`).
  */
 export class TeamForgeRepository {
@@ -31,21 +24,12 @@ export class TeamForgeRepository {
     private readonly forgeReads?: ForgeReads,
     private readonly specGovernance?: SpecGovernanceRepository,
   ) {
-    const kinds: TeamForgeRecordKind[] = [
-      'acceptanceBoard',
-      'acceptanceObservation',
-      'mrTriageBinding',
-      'mrTriageItem',
-      'mrTriageDraft',
-      'mergeRequestSources',
-      'teamPendingReport',
-    ]
     const looseKinds = new Set<TeamForgeRecordKind>(['mrTriageBinding', 'mergeRequestSources'])
-    for (const kind of kinds) {
+    for (const kind of TEAM_FORGE_RECORD_KINDS) {
       const schema = looseKinds.has(kind) ? looseObjectSchema : identifiedObjectSchema
       this.collections.set(kind, createTypedCollection(store, {
         owner: 'team-forge',
-        kind: kind as RegisteredRecordKind,
+        kind,
         writeSchema: schema,
         readSchema: schema,
         readFailurePolicy: 'quarantine-and-warn',
@@ -53,25 +37,25 @@ export class TeamForgeRepository {
     }
   }
 
-  private collection(kind: string): TypedCollection<ModelRow, never> {
-    const col = this.collections.get(kind as TeamForgeRecordKind)
+  private collection(kind: TeamForgeRecordKind): TypedCollection<ModelRow, never> {
+    const col = this.collections.get(kind)
     if (!col) throw new Error(`Kind "${kind}" does not belong to TeamForgeRepository`)
     return col
   }
 
-  find(kind: string, id: string): ModelRow | null {
+  find(kind: TeamForgeRecordKind, id: string): ModelRow | null {
     return this.collection(kind).findById(id)
   }
 
-  findForWrite(kind: string, id: string): ModelRow | null {
+  findForWrite(kind: TeamForgeRecordKind, id: string): ModelRow | null {
     return this.collection(kind).findByIdForWrite(id)
   }
 
-  list(kind: string): ModelRow[] {
+  list(kind: TeamForgeRecordKind): ModelRow[] {
     return this.collection(kind).listAll()
   }
 
-  save(kind: string, id: string, payload: ModelRow): ModelRow {
+  save(kind: TeamForgeRecordKind, id: string, payload: ModelRow): ModelRow {
     if (kind === 'teamPendingReport') retiredTeamWorkflow()
     return this.collection(kind).save(id, payload)
   }

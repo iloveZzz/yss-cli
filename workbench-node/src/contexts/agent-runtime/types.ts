@@ -203,6 +203,8 @@ export interface AgentTurnConfiguration {
 export type MemoryAnalysisPurpose = 'memory-distill' | 'memory-tidy'
 
 export interface AgentTurnRequest {
+  /** Only supplied by a live, read-only, pre-measured review. */
+  readonly reviewSchema?: Record<string,unknown>
   readonly contextControl?: boolean
   readonly attemptId?: number
   /** Absolute deadline already charged to this read-only Bot delegation. */
@@ -347,6 +349,7 @@ export interface AgentExecutionPort {
   /** Granularity of reliable host evidence. A model boundary still requires a verified per-run handshake. */
   readonly contextBoundary?: 'model' | 'turn' | 'unknown'
   readonly automatedSandboxMode?: AgentSandboxMode
+  readonly preparedReviewThinkingLevel?: string
   readonly automation?: AutomationCapabilities
   readonly nativeSubagent?: NativeSubagentCapabilities
   readonly channelCollaboration?: ChannelCollaborationCapabilities

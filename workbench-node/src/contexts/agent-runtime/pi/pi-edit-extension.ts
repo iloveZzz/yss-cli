@@ -10,6 +10,7 @@ export function buildPiEditExtensionSource(
   token: string,
   options: {
     retryHook: string
+    reviewSchema?: Record<string,unknown>
     control?: PiContextControl
     legacyProjection: boolean
     contextTools?: EditServerHandle['contextTools']
@@ -101,6 +102,17 @@ async function callMcp(name, args, signal, longRunning = false, toolCallId = und
 
 export default function yssEditBridge(pi) {
   ${options.retryHook}
+  ${options.reviewSchema ? `
+  pi.on("before_provider_request", ({payload}, ctx) => {
+    const model=ctx.model;
+    if (!model || !payload || typeof payload !== "object" ||
+        !["openai","magpie"].includes(model.provider)) return;
+    const format={name:"yss_precheck", strict:true, schema:${JSON.stringify(options.reviewSchema)}};
+    if (model.api==="openai-completions" && Array.isArray(payload.messages) && !payload.response_format)
+      return {...payload,response_format:{type:"json_schema",json_schema:format}};
+    if (model.api==="openai-responses" && Array.isArray(payload.input) && !payload.text?.format)
+      return {...payload,text:{...payload.text,format:{type:"json_schema",...format}}};
+  });` : ''}
   ${options.control ? installContextControl(options.control) : options.legacyProjection ? installContextProjection : ''}
   ${options.allowFileTools ? `
   pi.registerTool({

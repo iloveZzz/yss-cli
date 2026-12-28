@@ -6,6 +6,7 @@ import { sha256, WorkbenchError } from '../../../protocol.js'
 import { safePath, safeText } from '../worktree/verification-sources.js'
 import { mavenBatches, mavenInvocation, readMavenCases } from './home-maven.js'
 import { scriptAssertions, type Assertion } from './home-assertions.js'
+import { readTrialOutput } from './home-readback.js'
 import { postgresEntry, postgresImage, postgresInvocation } from './home-postgres.js'
 import { homeCommandAvailable, runHomeCommand, runnerPath } from './home-command.js'
 import { discoverHomePlaywright, parseHomePlaywright, type HomePlaywrightPlan } from './home-observations.js'
@@ -14,7 +15,9 @@ export type NativePlan = {
   runner:'node'|'vitest'|'maven'|'playwright'|'postgresql'
   postgres?:string
   localServer?:boolean
+  expectsCapture?:boolean
   recommended?:boolean
+  labels?:string[]
   argv:string[]
   files:string[]
   browser?:HomePlaywrightPlan
@@ -30,26 +33,38 @@ const local = async (root:string, file:string) => {
 const fileName = /^[a-zA-Z0-9_][\w./-]+$/
 const blocked = /(?:^|[/.-])(?:deploy|publish|production|destructive|migration|release|e2e|smoke|external|remote|performance|stress)(?:[/.-]|$)/i
 
+type Target = {id:string; title:string}
+const testFile = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|Test[s]?\.java)$/
+const references = (text:string) => text.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g) ?? []
+
+// Only direct, statically named tests can suggest a different clause. A
+// variable, alias or mixed suite stays searchable. Never keep source bodies.
+function hints(text:string, targets:Target[]) {
+  const names = [...text.matchAll(/\b(?:it|test)\s*\(\s*(['"\x60])([^\n'"\x60$\\]+)\1\s*,/g)]
+  const explicit = names.length && names.length === (text.match(/\b(?:it|test)\s*\(/g) ?? []).length &&
+    !/\b(?:it|test)\s*(?:[.:]|as\b)|=\s*(?:it|test)\b|\b(?:describe|suite)\s*\(/.test(text) &&
+    !/\bimport\s+(?!(?:it|test)\b)\w+\s+from\s*['"]node:test['"]/.test(text) &&
+    names.every(m=>references(m[2]).length)
+  const labels = new Set(explicit ? names.flatMap(m=>references(m[2])) : references(text))
+  if (!explicit) for (const {id,title} of targets)
+    if (title.length>=4 && text.includes(title)) labels.add(id.toUpperCase())
+  return {labels, explicit:!!explicit}
+}
+
 // Select a finite list of test entrypoints, never arbitrary package scripts,
 // test filters, URLs or shell text from a model or from a board request.
-export async function discoverNativeTests(root:string, files:string[], target?:{id:string;title:string}) {
+export async function nativeTestCatalog(root:string, files:string[], targets:Target[]) {
   const plans: NativePlan[] = []
   const entries = files.filter(f => fileName.test(f) && !blocked.test(f) && safePath(f)).sort()
   const node:string[] = [], vitest:string[] = []
   const localServers = new Set<string>()
-  const related = new Set<string>()
-  // Names can suggest a plan. They never determine the result of a check.
-  function recommend(path:string, text:string) {
-    if (!target) return
-    const refs=text.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g)
-    if (refs?.includes(target.id.toUpperCase()) || (target.title.length>=4 && text.includes(target.title)))
-      related.add(path)
-  }
+  const captures = new Set<string>()
+  const related = new Map<string,ReturnType<typeof hints>>()
   const java = new Map<string,string[]>()
   const hasVitest = await local(root,'vitest/vitest.mjs')
   const hasMaven = await regular(join(root,'mvnw')) && await regular(join(root,'pom.xml'))
   for (const f of entries) {
-    if (!/(?:\.(?:test|spec)\.[cm]?[jt]sx?|Test[s]?\.java)$/.test(f)) continue
+    if (!testFile.test(f)) continue
     const path = join(root,f)
     if (!await regular(path) || (await lstat(path)).size>1024*1024) continue
     if (f.endsWith('.java')) {
@@ -62,7 +77,8 @@ export async function discoverNativeTests(root:string, files:string[], target?:{
       java.set(key,group)
     } else {
       const body = await readFile(path,'utf8')
-      recommend(f,body)
+      related.set(f,hints(body,targets))
+      if (/\bglobalThis\.yssEvidence\??\.(?:observe|record|shot)\s*\(/.test(body)) captures.add(f)
       if (/\.listen\(\s*0\s*,\s*['"](?:127\.0\.0\.1|localhost)['"]|host:\s*['"](?:127\.0\.0\.1|localhost)['"],\s*port:\s*0\b/.test(body))
         localServers.add(f)
       if (/['"]node:test['"]/.test(body) || (/\.[cm]?js$/.test(f) &&
@@ -70,8 +86,9 @@ export async function discoverNativeTests(root:string, files:string[], target?:{
       else if (hasVitest && !/['"](?:@playwright\/test|playwright|puppeteer)['"]/.test(body)) vitest.push(f)
     }
   }
-  for (const [list,runner] of [[node,'node'],[vitest,'vitest']] as const) {
-    const size = runner==='node' ? 1 : 24
+  // Each observation belongs to a single test, never to an entire Vitest shard.
+  for (const [list,runner,size] of [[node,'node',1],[vitest.filter(f=>!captures.has(f)),'vitest',24],
+    [vitest.filter(f=>captures.has(f)),'vitest',1]] as const) {
     for (let n=0;n<list.length;n+=size) {
       const batch = list.slice(n,n+size)
       const command = runner==='node' ? ['node','--test','--test-reporter=tap'] :
@@ -84,7 +101,7 @@ export async function discoverNativeTests(root:string, files:string[], target?:{
     const db:string[]=[], other:string[]=[]
     for (const file of list) {
       const body=await readFile(join(root,file),'utf8')
-      recommend(file,body)
+      related.set(file,hints(body,targets))
       if (/\bRANDOM_PORT\b|\bInetSocketAddress\(\s*"(?:127\.0\.0\.1|localhost)"\s*,\s*0\s*\)/.test(body))
         localServers.add(file)
       const postgres=pg && /\bSCRM_TEST_PG_ENABLED\b/.test(body)
@@ -95,10 +112,63 @@ export async function discoverNativeTests(root:string, files:string[], target?:{
     for (const plan of mavenBatches(module,other))
       plans.push({...plan,localServer:plan.files.some(file=>localServers.has(file))})
   }
-  for (const plan of plans) if (plan.files.some(file=>related.has(file))) plan.recommended=true
   for (const browser of await discoverHomePlaywright(root,files))
     plans.push({runner:'playwright',argv:browser.argv,files:[browser.path],browser})
-  return plans
+  // A skipped file, missing runtime or a bounded browser scan is inconclusive.
+  const browserConfig = files.some(f=>/(^|\/)playwright\.config\./.test(f))
+  const tests = files.filter(f=>testFile.test(f))
+  const empty = !plans.length && !tests.length && !browserConfig
+  // Only a complete inventory of directly named scripts can rule out a
+  // second entry point. A skipped file or an unknown suite keeps discovery open.
+  const numbered = !!tests.length && !browserConfig && tests.length===node.length+vitest.length &&
+    plans.every(p=>p.runner==='node' || p.runner==='vitest') && tests.every(f=>related.get(f)?.explicit)
+  return {empty, numbered, forClause(id?:string):NativePlan[] {
+    return plans.map(plan=>{
+      const hints = plan.files.map(f=>related.get(f))
+      const labels = hints.length && hints.every(h=>h?.explicit) ? [...new Set(hints.flatMap(h=>[...h!.labels]))] : undefined
+      const match = id && hints.some(h=>h?.labels.has(id.toUpperCase()))
+      return {...plan, labels, expectsCapture:plan.files.some(f=>captures.has(f)) || undefined,
+        recommended:match ? true : id && labels ? false : undefined}
+    })
+  }}
+}
+
+export async function discoverNativeTests(root:string, files:string[], target?:Target) {
+  return (await nativeTestCatalog(root,files,target ? [target] : [])).forClause(target?.id)
+}
+
+// Ephemeral context for this live review only. Source text never enters the
+// persisted trial, a board snapshot or a shared task.
+export async function assertionContext(root:string, sample:TestObservation, files:string[]=[]) {
+  const path=join(root,sample.path)
+  if (!sample.assertions?.length || !safePath(sample.path) || !await regular(path) || (await lstat(path)).size>1024*1024) return
+  const source=await readFile(path,'utf8')
+  if (!safeText(source)) return
+  const lines=source.split('\n')
+  const assertions=sample.assertions.slice(0,16)
+  if (assertions.some(a=>sha256(JSON.stringify([sample.path,a.line,lines[a.line-1]])).slice(0,16)!==a.id)) return
+  const numbers=new Set(assertions.flatMap(a=>[a.line-2,a.line-1,a.line]))
+  const full=Buffer.byteLength(source)<=6500
+  const code=lines.flatMap((line,i)=>line.trim() && (full || numbers.has(i+1)) ? [(i+1)+' '+line.trim()] : []).join('\n')
+  if (Buffer.byteLength(code)>7600 || !safeText(code)) return
+  // A short browser test often delegates its observations to a local helper.
+  // Read only direct sibling imports in the authorized snapshot, never follow
+  // imports recursively or include environment, session or launch scripts.
+  const helpers:{file:string;code:string}[]=[]
+  if (full && files.length) {
+    const imports=source.matchAll(/^import\s+\{[^}\n]+\}\s+from\s+['"]\.\/([\w-]+\.[cm]?[jt]s)['"]/gm)
+    let budget=6200
+    for (const [,file] of Array.from(imports).slice(0,4)) {
+      const rel=join(dirname(sample.path),file)
+      const path=join(root,rel)
+      if (!safePath(rel) || !files.includes(rel) || !await regular(path) || (await lstat(path)).size>budget) continue
+      const body=await readFile(path,'utf8')
+      if (!safeText(body) || /(?:['"](?:\/|https?:)|\b(?:grant|session|token|password|cookie|authorization|secret|launch|startServer)\b)/i.test(body)) continue
+      helpers.push({file,code:body.trim()})
+      budget-=Buffer.byteLength(body)
+    }
+  }
+  return {code,full,helpers:helpers.length?helpers:undefined}
 }
 
 // Only the positions of classes in this exact server-generated plan may
@@ -197,14 +267,16 @@ export async function nativeEnvironment(root:string, plan:NativePlan, signal:Abo
   return {stamp,image,excludeRoots:standalone?peers:undefined}
 }
 export async function observeNativeTest(root:string, plan:NativePlan, signal:AbortSignal, check:()=>Promise<void>,
-  sandboxMode:'required'|'off'='off', environment?:Awaited<ReturnType<typeof nativeEnvironment>>) {
+  sandboxMode:'required'|'off'='off', environment?:Awaited<ReturnType<typeof nativeEnvironment>>, images?:Map<string,Buffer>) {
   const start = new Date().toISOString()
   const maven = plan.runner === 'maven' || plan.postgres ? mavenInvocation(plan.argv) : undefined
   if (plan.postgres && (sandboxMode!=='off' || !environment?.image))
     return { runner:plan.runner,start,code:null,digest:sha256('postgres-unavailable'),cases:[] as TestObservation[],
       issue:'未检测到可用的本机 PostgreSQL 测试镜像或运行权限，未连接共享数据库。' }
   const argv=plan.postgres ? postgresInvocation(plan.postgres,environment!.image!,maven!.argv) : maven?.argv ?? plan.argv
+  let readback:ReturnType<typeof readTrialOutput>
   const result = await runHomeCommand(root,argv,signal,check,{testRunner:true,timeoutMs:480000,sandboxMode,
+    collect:images && !maven ? dir=>{readback=readTrialOutput(dir,images)} : undefined,
     cleanup:!!plan.postgres,loopback:!!plan.postgres || plan.localServer,excludeRoots:environment?.excludeRoots})
   signal.throwIfAborted()
   await check()
@@ -242,6 +314,10 @@ export async function observeNativeTest(root:string, plan:NativePlan, signal:Abo
   }
   if (cases.length>5000) throw new WorkbenchError('CONFLICT','测试输出超出单次采集范围。',409)
   const issue = !cases.length ? (detail.skipped ? '本次跳过 '+detail.skipped+' 个用例，无可采信的实测。' : '未取得有效用例结果。') :
-    result.code!==0 && !cases.some(c => !c.passed) ? '执行进程异常，不能认定为产品失败。' : ''
-  return {...detail,cases,issue}
+    result.code!==0 && !cases.some(c => !c.passed) ? '执行进程异常，不能认定为产品失败。' :
+    result.code===0 && (readback===null || plan.expectsCapture && !readback ||
+      readback && (detail.skipped || cases.length!==1 || cases[0].partial))
+      ? '本次读回或截图不完整，或无法对应唯一的实测用例。' : ''
+  // One file can contain many tests. Never distribute one observation among unrelated cases.
+  return {...detail,cases,issue,readback:!issue && !detail.skipped && cases.length===1 && !cases[0].partial ? readback ?? undefined : undefined}
 }
