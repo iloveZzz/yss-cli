@@ -1,28 +1,20 @@
 # YSS 工作台页面滚动条、下拉查询与提醒交互优化方案
 
+## 背景与目标
+
 - **状态**：方案已通过 `/grill-me` 决策收敛，待按阶段实施
 - **目标范围**：`yss-cli/ui/` 全量 11 个路由页面、共享壳层导航与全站下拉/滚动基础设施（覆盖独立工作台、Electron 桌面端及 DSH 嵌入式工作台面板）
 - **设计基线**：[ui/DESIGN.md](../../../ui/DESIGN.md)（浅色毛玻璃质感、`#F5F5F6` 铺底、`#3E6AE1` 主色、`prefers-reduced-motion` / `prefers-reduced-transparency` / `forced-colors` 兼容）
 
----
+## 需求与验收
 
-## 一、已确认设计决策总览（`/grill-me` 决策收敛）
+本次交付为优化方案。以下验收条件供分阶段实施后核对，不代表页面改造已经完成。
 
-| 决策维度 | 最终选定方案 | 影响范围 |
-| --- | --- | --- |
-| **Q1 交付边界** | 输出可落地的逐页优化规划文档并给出逐页总览，暂不直接修改 `ui/` 源码 | 本次仅交付规划规格文档 |
-| **Q2 滚动条视觉与稳态** | 统一细条毛玻璃质感滚动条（默认低对比半透明细条、悬停/拖动加深）；内嵌独立纵滚容器启用 `scrollbar-gutter: stable`（纯横向表格区按需省略垂直留白）；高对比/强制颜色模式回退系统原生 | `tokens.css`、`main.css` 及各视图滚动容器 |
-| **Q3 滚动交互与提醒** | **三层统一提醒**：① 横/纵可滚容器用边缘渐隐阴影提示可滚动方向；② 流式对话/日志上滚冻结时提供「新消息/日志计数 + 回到最新」浮标按钮（对齐 `MessageScrollerButton`）；③ 长页/长文档滚离首屏后右下角按需显示轻量「回到顶部」按钮 | `table-scroll`、横向 Tabs/轨道、流式对话/日志、长阅读页 |
-| **Q4 下拉查询与检索** | **渐进增强**：① 统一细滚动条 + 上下可滚渐隐 + 打开自动把当前选中项 `scrollIntoView`（修复 `SelectContent` 与 `SelectViewport` 双重滚动）；② 选项 `>= 8` 项时自动出现内嵌关键词搜索框及「共 N 项 / 已选 M 项」提示；③ `FilterPopover` 支持「已选优先展示 / 一键跳至已选」 | `SingleSelect`、`FilterPopover`、`DropdownMenuContent` |
-| **Q5 列表/表格架构** | 保留「9 个常规页整页滚动 + Wiki/Bot 双三栏 `100dvh` 独立滚动」；增强 `.table-scroll` 边缘渐隐与首列粘滞；保持 `Specs` 锚点与 `JobList` 滚动恢复；保持显式「加载更多 / 翻页」+ 余量状态条 | 全站表格页与分页/追加列表 |
-| **Q6 长表格粘滞与 DSH 适配** | **双模式适配**：长表格（`Specs`、`MergeRequests`、`Issues`、`Jobs`）采用有界高度滚动区（`max-height: min(72dvh, 720px)`）+ 内部 `thead` 与首列双粘滞（实色底）+ 边缘阴影，避免 `overflow: auto` 导致 window 级 `sticky` 失效；小屏/DSH 侧栏自动收窄或折叠筛选区 | `WorkItemRows`、`MergeRequestTable`、`IssueTable`、`JobList` |
-| **Q7 原生下拉收口** | 全部收口到升级后的 `SingleSelect`（同步迁移 `DeliveryDraftForm`、`DeliveryPanel`、`DeliveryAutonomyPanel`、`LifecycleIssue`、`WikiGraph` 合计 15 处原生 `<select>` 及 `HomeWiki` 裸 `<Select>`），实现全站 100% 统一下拉样式、细滚动条与检索能力 | `Bots`、`SpecDetail`、`HomeWiki` |
+先列出共享控件与导航规则，再按路由逐一盘点工作台全部 **11 个页面（含子路由）**，最后说明嵌入式面板。
 
----
+### FR-UX-01 滚动条与系统偏好
 
-## 二、全站共享基础设施改造规划
-
-### 2.1 全局滚动条 Token 与毛玻璃样式基线（`ui/src/styles/tokens.css` & `ui/src/styles/main.css`）
+#### 2.1 全局滚动条 Token 与毛玻璃样式基线（`ui/src/styles/tokens.css` & `ui/src/styles/main.css`）
 
 1. **新增滚动条设计 Token**（`tokens.css`）：
    - `--workbench-scrollbar-size: 6px`（桌面指针） / `8px`（触控或粗指针 `@media (pointer: coarse)`）
@@ -39,7 +31,17 @@
      - 纯横向滚动区（如 `.tabs`、`.lifecycle-track`、未限高表格 `.table-scroll`）**不设置** `scrollbar-gutter: stable` 垂直预留，防止右侧出现无意义的空白带。
    - **无障碍与回退**：在 `@media (forced-colors: active), (prefers-contrast: more)` 下恢复 `scrollbar-width: auto; scrollbar-color: auto;`，取消自定义渐隐遮罩或改用 `1px solid CanvasText` 边界提示。
 
-### 2.2 共享可复用滚动交互与提醒组件 / Composable
+**共享验收**　[AC-UX-09](#fr-ux-06-跨页表格与业务面板)，[AC-UX-33](#fr-ux-18-嵌入面板终端分屏和辅助显示)。
+
+#### 验收条件
+
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-01 滚动条出现和消失 | FR-UX-01 | 在同一纵向容器切换短列表和长列表，再悬停、拖动滚动条 | 列宽与相邻内容位置稳定。默认细条清晰可辨，悬停或拖动时加深。纯横滚区无需预留纵向空白。 | 实测 |
+
+### FR-UX-02 识别滚动方向并返回阅读位置
+
+#### 2.2 共享可复用滚动交互与提醒组件 / Composable
 
 1. **`useScrollEdges` Composable（`ui/src/hooks/useScrollEdges.ts`）**：
    - 基于 `ResizeObserver` + `scroll`（passive）+ 子节点变化，实时输出容器四个布尔状态：`canScrollLeft`、`canScrollRight`、`canScrollUp`、`canScrollDown`（阈值 `1px` 容差），绑定为 `data-scroll-left` / `data-scroll-right` / `data-scroll-top` / `data-scroll-bottom` 属性。
@@ -52,9 +54,20 @@
 3. **流式「回到最新 + 未读计数」浮标（`MessageScroller` 对齐改造）**：
    - 复用/扩展 `ui/src/components/ui/message-scroller/` 的 `MessageScrollerButton` 语义：当用户向上翻阅历史导致自动跟随暂停时，浮标显示 **「有 N 条新消息/日志 · 回到最新 ↓」**（若无新增则显示「回到最新 ↓」），点击回到底部并恢复跟随。
 
-### 2.3 全站下拉查询与展示控件升级规划
+**共享验收**　[AC-UX-07](#fr-ux-04-短窗口中的主导航)，[AC-UX-08](#fr-ux-05-工程快捷栏的横纵切换)，[AC-UX-09](#fr-ux-06-跨页表格与业务面板)，[AC-UX-11](#fr-ux-07-首页待办与完整列表)，[AC-UX-13](#fr-ux-08-产品工程搜索与映射)，[AC-UX-15](#fr-ux-09-工程详情和导入候选)，[AC-UX-18](#fr-ux-11-规格详情目录和历史)，[AC-UX-20](#fr-ux-12-知识库分栏阅读和节点查找)，[AC-UX-23](#fr-ux-13-合并请求的仓库表格和详情)，[AC-UX-25](#fr-ux-14-工单来源与长正文)，[AC-UX-26](#fr-ux-15-会话新消息和交付选择)，[AC-UX-28](#fr-ux-16-执行队列列表和日志)，[AC-UX-30](#fr-ux-17-设置页签与诊断内容)，[AC-UX-33](#fr-ux-18-嵌入面板终端分屏和辅助显示)。
 
-#### (1) `SingleSelect.vue` & `SelectContent.vue`（单选下拉）
+#### 验收条件
+
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-02 滚动到边缘 | FR-UX-02 | 在无溢出、单轴和双轴溢出时依次滚到起点、中间和终点 | 渐隐只出现在还有内容的方向，到达相应边界即消失，无溢出时不提示。 | 实测 |
+| AC-UX-03 长文返回 | FR-UX-02 | 从首屏向下阅读长文档，使用回到顶部 | 离开首屏后可见返回入口，操作后定位到当前阅读区顶部。 | 实测 |
+
+### FR-UX-03 按选项数量提供检索与定位
+
+#### 2.3 全站下拉查询与展示控件升级规划
+
+##### (1) `SingleSelect.vue` & `SelectContent.vue`（单选下拉）
 - **修复当前结构问题**：
   - `ui/src/components/ui/select/SelectContent.vue` 当前在外层 `SelectContent` 设了 `overflow-y-auto` 同时内部又包了 `SelectViewport`，且 `main.css` 再写 `overflow: hidden`，存在双重滚动层风险。统一将滚动职责完全交给 `SelectViewport`（应用 `.workbench-scroll` + `scrollbar-gutter: stable`）。
 - **视觉与溢出提醒**：
@@ -73,28 +86,46 @@
     - `ui/src/views/HomeWiki/components/WikiGraph.vue`（3 处：溯源起点、溯源终点、引用位置）
     - `ui/src/views/HomeWiki/index.vue`（1 处裸 `<Select>`：Wiki 仓库切换 `#wiki-repo`）
 
-#### (2) `FilterPopover.vue`（`Specs` 多选筛选浮层）
+##### (2) `FilterPopover.vue`（`Specs` 多选筛选浮层）
 - **滚动条与边缘渐隐**：`.popover-body` 应用 `.workbench-scroll` + `useScrollEdges` 上下渐隐遮罩，并在顶部标题右侧稳定显示 `已选 M / 共 N 项`。
 - **渐进搜索与「已选优先」**：
   - 当选项 `>= 8` 项（如「工程」筛选）时，在 `.popover-heading` 下方吸顶呈现内嵌搜索框（不随选项列表滚走）与「仅看已选 / 定位已选」切换；
   - 打开浮层时支持将已勾选项默认折叠置顶分组（「已选」+「全部/其余」），解决工程较多时无法快速核对已选条件的痛点。
 
-#### (3) `DropdownMenuContent.vue`（菜单与来源切换下拉）
+##### (3) `DropdownMenuContent.vue`（菜单与来源切换下拉）
 - **细滚动条与渐隐**：为 `DropdownMenuContent` 增加 `.workbench-scroll` 与上下可滚渐隐提示（特别是 `Issues` 的 `.source-menu` 与 `WorkbenchProjectRail` 的 Home 切换菜单）。
 - **长来源菜单增强**：当菜单承担「列表选择器」职责且条目 `>= 8` 项（如 `IssueSourcePicker.vue`、`WorkbenchProjectRail.vue` Home 菜单）时，支持顶部吸顶搜索过滤框（按工程名/仓库 slug/host 筛选）与打开时将当前选中项滚入可视区。
 
----
+**共享验收**　[AC-UX-08](#fr-ux-05-工程快捷栏的横纵切换)，[AC-UX-14](#fr-ux-09-工程详情和导入候选)，[AC-UX-16](#fr-ux-10-规格筛选与列表位置)，[AC-UX-19](#fr-ux-11-规格详情目录和历史)，[AC-UX-21](#fr-ux-12-知识库分栏阅读和节点查找)，[AC-UX-22](#fr-ux-13-合并请求的仓库表格和详情)，[AC-UX-24](#fr-ux-14-工单来源与长正文)，[AC-UX-27](#fr-ux-15-会话新消息和交付选择)，[AC-UX-32](#fr-ux-18-嵌入面板终端分屏和辅助显示)。
 
-## 三、全站共享壳层与跨页组件盘点与优化
+#### 验收条件
 
-### 3.1 左侧主导航栏（`ui/src/components/WorkbenchRail.vue`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-04 选中项定位 | FR-UX-03 | 选中末项后重开下拉，再上下滚动 | 当前项自动进入可见区，只有选项区滚动，边缘提示随可滚方向变化。 | 实测 |
+| AC-UX-05 搜索阈值和无结果 | FR-UX-03 | 不显式启用搜索，分别打开 7 项和 8 项列表，输入名称、描述和无匹配词，再清除 | 7 项保持短列表，8 项出现固定搜索框。输入不引起误跳转或关闭，匹配数正确，无匹配时可清除恢复。 | 实测 |
+| AC-UX-06 统一选择入口 | FR-UX-03 | 逐处查看交付、生命周期、图谱和知识库仓库切换入口 | 原 15 处原生选择及仓库切换均采用统一控件，具备相同的滚动、选项定位及长列表检索行为。 | 实测 |
+
+### FR-UX-04 短窗口中的主导航
+
+#### 3.1 左侧主导航栏（`ui/src/components/WorkbenchRail.vue`）
+
 - **现状**：固定左侧 `62px`/`168px`，`overflow-y: auto; scrollbar-width: thin;`；下方操作区（终端、桌面设置、本机设置、本机用户 `DropdownMenu`、展开/收起按钮）`margin-block-start: auto`。
 - **问题**：短窗口（如 DSH 内嵌侧栏或矮屏）下导航溢出时无上下可滚提醒；用户菜单 `.workbench-rail-user-menu` 无明确最大高度限制保护。
 - **优化**：
   - 接入 `useScrollEdges` 上下边缘渐隐（提示导航上方/下方仍有入口）；
   - 为 `.workbench-rail-user-menu` 补充 `max-block-size: min(320px, var(--reka-dropdown-menu-content-available-height))` 与 `.workbench-scroll`。
 
-### 3.2 工程快捷栏（`ui/src/components/WorkbenchProjectRail.vue`）
+#### 验收条件
+
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-07 短窗导航 | FR-UX-04、FR-UX-02 | 缩短窗口使导航溢出，滚至末项并打开用户菜单 | 上下提示随位置变化。菜单高度受 320px 和实际可用高度共同限制，末项可达。 | 实测 |
+
+### FR-UX-05 工程快捷栏的横纵切换
+
+#### 3.2 工程快捷栏（`ui/src/components/WorkbenchProjectRail.vue`）
+
 - **现状**：`>= 720px` 为纵向 `64px` 栏（`overflow: hidden auto; scrollbar-width: thin`），`< 720px` 转为内容区上方横向滚动（`overflow: auto hidden`），已有选中项 `scrollBy` 横向自动定位，Home 切换器使用 `DropdownMenu`。
 - **问题**：
   - 横向/纵向工程图标超出可视区时无左右/上下渐隐提醒，用户易漏看第 6 个或末尾工程；
@@ -103,7 +134,16 @@
   - 接入 `useScrollEdges`（宽屏显示上下渐隐、窄屏显示左右渐隐）；
   - 当 `homes.length >= 8` 时，Home 切换 `DropdownMenu` 启用顶部搜索与当前 Home 自动滚入可视区。
 
-### 3.3 共享表格与业务面板
+#### 验收条件
+
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-08 工程栏方向切换 | FR-UX-05、FR-UX-02、FR-UX-03 | 分别在 719px 和 720px 下查看溢出的工程栏，打开含 8 个 Home 的菜单 | 窄屏左右提示、宽屏上下提示。菜单可搜索，当前 Home 自动进入可见区。 | 实测 |
+
+### FR-UX-06 跨页表格与业务面板
+
+#### 3.3 共享表格与业务面板
+
 - **`WorkItemRows.vue`（工作台首页 & Specs 共用）**：
   - **现状**：`.work-items-scroll` 使用 `.table-scroll`，`.work-items` `min-width: 840px`，已实现首列（Spec/工程）左粘滞（`#f7f8fa`/`#fff` 实色底）。但无左右溢出渐隐提示，且在 `Specs` 长列表场景下 `thead` 不吸顶。
   - **优化**：
@@ -115,15 +155,18 @@
 - **`Table.vue`（`ui/src/components/ui/table/Table.vue`）**：
   - 当 `scrollable` 为 `true` 时默认挂载 `.workbench-scroll` 与边缘可滚提示能力，统一所有 shadcn 表格容器基线。
 
----
+**共享验收**　[AC-UX-10](#fr-ux-07-首页待办与完整列表)，[AC-UX-17](#fr-ux-10-规格筛选与列表位置)，[AC-UX-29](#fr-ux-16-执行队列列表和日志)，[AC-UX-30](#fr-ux-17-设置页签与诊断内容)，[AC-UX-31](#fr-ux-18-嵌入面板终端分屏和辅助显示)。
 
-## 四、逐个页面详细分析与优化方案
+#### 验收条件
 
-> 以下按路由逐一盘点工作台全部 **11 个页面（含子路由）**。
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-09 共用面板溢出 | FR-UX-06、FR-UX-01、FR-UX-02 | 在工程详情和设置页加载长变更表、技能状态、结果明细与代码块 | 溢出内容可在各自区域滚动。表格显示方向提示，长变更表滚动时表头可见。 | 实测 |
 
----
+### FR-UX-07 首页待办与完整列表
 
-### 页面 1：工作台首页（`/workbench`）
+#### 页面 1：工作台首页（`/workbench`）
+
 - **对应源码**：[Workbench/index.vue](../../../ui/src/views/Workbench/index.vue)、[ActiveJobs.vue](../../../ui/src/views/Workbench/components/ActiveJobs.vue)、[ContentAttention.vue](../../../ui/src/views/Workbench/components/ContentAttention.vue)
 - **页面布局与现状**：
   - **整页滚动**：主文档流垂直排列：页头 -> `.home-inbox`（待办提醒 `ContentAttention` + 执行与待处理 `ActiveJobs`）-> `.home-layout`（左侧 `Spec 推进` 面板 + 右侧 `最近更新的规格 / 最近操作` 侧栏）。
@@ -140,9 +183,17 @@
     - 在 `Spec 推进` 底部 `已显示 X / Y 个 Spec` 处补充直达筛选列表的操作链接（「在规格管理中查看全部 Y 项 →」），增强截断余量提醒与引导；
     - 全页长内容（窄屏单栏堆叠时）接入共享右下角「回到顶部」浮标。
 
----
+#### 验收条件
 
-### 页面 2：产品工程（`/projects`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-10 首页拦截项与完整列表 | FR-UX-07、FR-UX-06 | 在待办超过 5 条时查看首页并从截断处进入完整列表 | 首页保持最多 5 条的紧凑布局，入口显示总数，打开对应筛选列表。 | 实测 |
+| AC-UX-11 窄屏首页 | FR-UX-07、FR-UX-02 | 切换首页页签并横向滚动三处宽表，再向下滚动单栏长页 | 页签与地址一致，可滚边缘有提示，长页可返回顶部。 | 实测 |
+
+### FR-UX-08 产品工程搜索与映射
+
+#### 页面 2：产品工程（`/projects`）
+
 - **对应源码**：[Projects/index.vue](../../../ui/src/views/Projects/index.vue)、[HomeManager.vue](../../../ui/src/views/Projects/components/HomeManager.vue)、[ProjectForm.vue](../../../ui/src/views/Projects/components/ProjectForm.vue)
 - **页面布局与现状**：
   - **整页滚动**：上方为产品 Home 管理区（`HomeManager`），下方为搜索工具栏 + 1~4 列工程卡片网格（`.project-list-grid`）。
@@ -158,9 +209,17 @@
     - `HomeManager` 横向表格接入 `useScrollEdges` 左右阴影提醒；
     - 工程卡片网格超过首屏时启用右下角轻量「回到顶部」浮标，方便快速回到顶部搜索栏或 Home 管理区。
 
----
+#### 验收条件
 
-### 页面 3：工程详情（`/projects/:projectId`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-12 工程搜索和清除 | FR-UX-08 | 输入仅匹配部分工程的条件，核对数量后清空 | 命中数和总数可区分。清空后恢复对应工程集合。 | 实测 |
+| AC-UX-13 长映射表 | FR-UX-08、FR-UX-02 | 给待核对与绑定表分别准备 8 行和 9 行并横向滚动长路径 | 超过 8 行时高度有界，表头保持可见，左右提示与实际可滚方向一致。 | 实测 |
+
+### FR-UX-09 工程详情和导入候选
+
+#### 页面 3：工程详情（`/projects/:projectId`）
+
 - **对应源码**：[ProjectDetail/index.vue](../../../ui/src/views/ProjectDetail/index.vue)、[ProjectSpecs.vue](../../../ui/src/views/ProjectDetail/components/ProjectSpecs.vue)、[DiscoverSpecs.vue](../../../ui/src/views/ProjectDetail/components/DiscoverSpecs.vue)、[ProjectVerifiersPanel.vue](../../../ui/src/views/ProjectDetail/components/ProjectVerifiersPanel.vue)、[EngineeringPanel.vue](../../../ui/src/components/EngineeringPanel.vue)、[ExternalLinks.vue](../../../ui/src/components/ExternalLinks.vue)
 - **页面布局与现状**：
   - **整页滚动**：页头面包屑 + 路径 + 4 个分组页签 `.detail-navigation`（`Spec 与文件` / `工程维护` / `受控验证器` / `研发关联`）。
@@ -182,9 +241,17 @@
     - `.candidate-list` 接入上下 `scroll-fade` 渐隐提示；
     - `ProjectSpecs` 维持显式 `loadMore` 按钮并标注剩余数量，长页面滚动接入「回到顶部」浮标。
 
----
+#### 验收条件
 
-### 页面 4：规格管理（`/specs`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-14 筛选候选规格 | FR-UX-09、FR-UX-03 | 扫描多份候选文件，勾选部分后按关键词过滤，检查列表与状态条 | 显示已选数和总数，候选列表可独立滚动并提示上下余量。长选项支持检索和定位。 | 实测 |
+| AC-UX-15 工程详情分页 | FR-UX-09、FR-UX-02 | 在窄窗中查看页签与表格，滚到列表末尾后主动加载下一批 | 横向溢出有提示，加载按钮和剩余数明确，长页提供回到顶部。 | 实测 |
+
+### FR-UX-10 规格筛选与列表位置
+
+#### 页面 4：规格管理（`/specs`）
+
 - **对应源码**：[Specs/index.vue](../../../ui/src/views/Specs/index.vue)、[WorkFilters.vue](../../../ui/src/views/Specs/components/WorkFilters.vue)、[FilterPopover.vue](../../../ui/src/views/Specs/components/FilterPopover.vue)、[SavedViews.vue](../../../ui/src/views/Specs/components/SavedViews.vue)
 - **页面布局与现状**：
   - **查询区（`.spec-query`）**：
@@ -210,9 +277,17 @@
     - 为表格容器增加四向 `useScrollEdges` 边缘渐隐阴影，提示左右还有列、上下还有行；
     - 底部保留「加载更多（已显示 X / total）」显式按钮与状态提醒，当页面滚离顶部且加载多页后启用「回到顶部」浮标。
 
----
+#### 验收条件
 
-### 页面 5：Spec 详情（`/specs/:specId`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-16 多选条件复核 | FR-UX-10、FR-UX-03 | 从至少 8 个工程中选择多项，重开筛选并定位已选，滚动列表 | 可检索、集中查看已选内容并核对已选和总数，搜索框不随列表滚走。 | 实测 |
+| AC-UX-17 加载更多与返回 | FR-UX-10、FR-UX-06 | 在规格列表加载多页，横纵滚动，再进入详情并返回 | 表头和首列可辨，余量与实际行数一致，列表保留原锚点，长页可回到顶部。 | 实测 |
+
+### FR-UX-11 规格详情、目录和历史
+
+#### 页面 5：Spec 详情（`/specs/:specId`）
+
 - **对应源码**：[SpecDetail/index.vue](../../../ui/src/views/SpecDetail/index.vue)、[SourcePreview.vue](../../../ui/src/views/SpecDetail/components/SourcePreview.vue)、[DocumentOutline.vue](../../../ui/src/views/SpecDetail/components/DocumentOutline.vue)、[ContentPanel.vue](../../../ui/src/views/SpecDetail/components/ContentPanel.vue)、[LifecyclePanel.vue](../../../ui/src/views/SpecDetail/components/LifecyclePanel.vue)、[LifecycleGoalForm.vue](../../../ui/src/views/SpecDetail/components/LifecycleGoalForm.vue)、[LifecycleIssue.vue](../../../ui/src/views/SpecDetail/components/LifecycleIssue.vue)、[ResourceList.vue](../../../ui/src/views/SpecDetail/components/ResourceList.vue)、[ResourceEditor.vue](../../../ui/src/views/SpecDetail/components/ResourceEditor.vue)、[PagedHistory.vue](../../../ui/src/views/SpecDetail/components/PagedHistory.vue)、[QuestionList.vue](../../../ui/src/views/SpecDetail/components/QuestionList.vue)
 - **页面布局与现状**：
   - **整页滚动**，顶部含面包屑、元信息、进度卡、以及 **8 个横向页签**（`规格`、`待确认事项`、`生命周期`、`关联资源`、`研发关联`、`Bot 工程任务`、`变更历史`、`设置`）。
@@ -238,9 +313,17 @@
     - `DocumentOutline` `.outline-list` 接入上下渐隐提示，并在大纲顶部/底部提示当前进度或提供快速「回到文档顶部」动作；
     - 长 Spec 正文与长变更历史页面滚离首屏后激活右下角「回到顶部」浮标；`PagedHistory` 维持显式「加载更多历史（X / total）」余量提醒。
 
----
+#### 验收条件
 
-### 页面 6：知识库目录与阅读器（`/wiki`、`/wiki/projects/:projectId`、`/projects/homes/:homeId/wiki`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-18 页签、大纲和正文 | FR-UX-11、FR-UX-02 | 在窄窗浏览页签、阶段轨道、宽表与长大纲，沿大纲跳转 | 溢出方向可辨，选中章节可定位，长正文能回顶部。 | 实测 |
+| AC-UX-19 选择与变更历史 | FR-UX-11、FR-UX-03 | 从生命周期与交付选择较后选项，重开后查看长历史并加载更多 | 选择项可定位，历史可回顶部，新增内容由显式操作加载，显示已载入数和总数。 | 实测 |
+
+### FR-UX-12 知识库分栏阅读和节点查找
+
+#### 页面 6：知识库目录与阅读器（`/wiki`、`/wiki/projects/:projectId`、`/projects/homes/:homeId/wiki`）
+
 - **对应源码**：[LibraryDirectory.vue](../../../ui/src/views/HomeWiki/LibraryDirectory.vue)、[HomeWiki/index.vue](../../../ui/src/views/HomeWiki/index.vue)、[wiki.css](../../../ui/src/views/HomeWiki/wiki.css)、[WikiTree.vue](../../../ui/src/views/HomeWiki/components/WikiTree.vue)、[WikiGraph.vue](../../../ui/src/views/HomeWiki/components/WikiGraph.vue)
 - **页面布局与现状**：
   - **目录页（`/wiki`）**：整页滚动，响应式网格卡片选择知识库（位置路径文本截断 + Tooltip）。
@@ -264,9 +347,17 @@
     - 中栏 `.wiki-document-scroll` 滚离顶部后在阅读区右下角显示轻量「回到文档顶部」浮标（不影响右侧参考栏）；
     - `< 960px` 切换单栏 Tab（`页面` / `正文` / `引用`）时保留各自滚动位置，切换或目录搜索命中跳转保持现有精准定位与高亮反馈。
 
----
+#### 验收条件
 
-### 页面 7：PR/MR（`/merge-requests`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-20 分栏及单栏位置 | FR-UX-12、FR-UX-02 | 分别滚动目录、正文和引用，切到低于 960px 的单栏往返切换，再回到文档顶部 | 每栏保留自己的位置和方向提示。正文回顶不移动引用栏，目录搜索命中仍能定位高亮。 | 实测 |
+| AC-UX-21 图谱长列表 | FR-UX-12、FR-UX-03 | 在节点多于 8 个的图谱里搜索起点和终点，重新打开仓库选择 | 图谱节点可过滤，仓库选择使用统一控件并定位当前项。 | 实测 |
+
+### FR-UX-13 合并请求的仓库、表格和详情
+
+#### 页面 7：PR/MR（`/merge-requests`）
+
 - **对应源码**：[MergeRequests/index.vue](../../../ui/src/views/MergeRequests/index.vue)、[MergeRequestTable.vue](../../../ui/src/views/MergeRequests/components/MergeRequestTable.vue)、[MergeRequestDetails.vue](../../../ui/src/views/MergeRequests/components/MergeRequestDetails.vue)、[RepositorySources.vue](../../../ui/src/views/MergeRequests/components/RepositorySources.vue)
 - **页面布局与现状**：
   - **整页滚动**，核心面板为 `.requests-panel`：
@@ -288,9 +379,17 @@
     - `MergeRequestDetails` `.detail-body` 接入上下边缘渐隐并在长内容区支持「回到详情顶部」；
     - 底部分页栏维持显式「上一页 / 下一页 / 继续读取」及覆盖进度提示（`已读取 X / Y 个仓库`）。
 
----
+#### 验收条件
 
-### 页面 8：Issues（`/issues`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-22 仓库检索与覆盖进度 | FR-UX-13、FR-UX-03 | 在多仓库列表切换来源、翻页并继续读取 | 可按仓库筛选并定位选中项，显示已读取与总仓库数，分页和继续读取由用户触发。 | 实测 |
+| AC-UX-23 合并请求详情 | FR-UX-13、FR-UX-02 | 在长表格中横纵滚动，再打开长详情并使用回到详情顶部 | 表头、标题列和可滚边缘可辨。详情能独立返回顶部。 | 实测 |
+
+### FR-UX-14 工单来源与长正文
+
+#### 页面 8：Issues（`/issues`）
+
 - **对应源码**：[Issues/index.vue](../../../ui/src/views/Issues/index.vue)、[IssueSourcePicker.vue](../../../ui/src/views/Issues/components/IssueSourcePicker.vue)、[IssueTable.vue](../../../ui/src/views/Issues/components/IssueTable.vue)、[IssueReader.vue](../../../ui/src/views/Issues/components/IssueReader.vue)
 - **页面布局与现状**：
   - **整页滚动**，主面板 `.issues-panel` 包含：
@@ -311,9 +410,17 @@
     - `IssueReader` 的 `.reader-heading` 与正文区接入上下 `scroll-fade` 渐隐阴影，提示标题/标签区可下滑、长正文可继续阅读，长正文支持回到抽屉顶部；
     - 保留显式分页与「部分结果 / 不可用条目收起」提醒。
 
----
+#### 验收条件
 
-### 页面 9：Bot 工作区与交付面板（`/bots`、`/bots/deliveries/:deliveryId?`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-24 工单来源 | FR-UX-14、FR-UX-03 | 在 8 个来源之间查找并重开菜单，查看部分结果后翻页 | 搜索框保持可见，当前来源可定位，部分结果或收起的不可用条目有明确提示。 | 实测 |
+| AC-UX-25 工单标题与正文 | FR-UX-14、FR-UX-02 | 打开含多行标题、标签和长正文的工单，分别滚动两个区域 | 各区独立显示剩余方向，正文可回到顶部，列表保留有界滚动和表头提示。 | 实测 |
+
+### FR-UX-15 会话新消息和交付选择
+
+#### 页面 9：Bot 工作区与交付面板（`/bots`、`/bots/deliveries/:deliveryId?`）
+
 - **对应源码**：[Bots/index.vue](../../../ui/src/views/Bots/index.vue)、[Bots/workspace.css](../../../ui/src/views/Bots/workspace.css)、[BotSidebar.vue](../../../ui/src/views/Bots/components/BotSidebar.vue)、[DeliveryPanel.vue](../../../ui/src/views/Bots/components/DeliveryPanel.vue)、[DeliveryDraftForm.vue](../../../ui/src/views/Bots/components/DeliveryDraftForm.vue)、[DeliveryAutonomyPanel.vue](../../../ui/src/views/Bots/components/DeliveryAutonomyPanel.vue)
 - **页面布局与现状**：
   - **Bot 工作区（`/bots`）**：全站第二个 **`100dvh` 视口锁定三栏布局**（`App.vue` `conversationWorkspace` 模式）：
@@ -338,9 +445,17 @@
     - 保留并强化 `loadEarlier()` 向上加载更早轮次的锚点补偿，加载触发区加顶部渐隐与余量提示；
     - 左栏 `.bot-entries`、右栏 `.bot-settings`、Trace `.bot-trace-list` 接入 `useScrollEdges` 上下渐隐；Trace 弹窗时间轴在窄宽度下提供横向细滚动与左右提示。
 
----
+#### 验收条件
 
-### 页面 10：执行记录与详情（`/jobs`、`/jobs/:jobId`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-26 回读时收到新消息 | FR-UX-15、FR-UX-02 | 上滚阅读旧消息，加载更早轮次，再收到多条新动态并点击回到最新 | 补载后阅读锚点稳定，新动态有计数，点击后回到最新并恢复跟随。 | 实测 |
+| AC-UX-27 交付表单和追踪 | FR-UX-15、FR-UX-03 | 逐一打开交付相关的 10 处原生选择迁移入口，缩窄追踪窗口 | 可按选项数量搜索并定位当前项，追踪时间轴溢出时可横向浏览。 | 实测 |
+
+### FR-UX-16 执行队列、列表和日志
+
+#### 页面 10：执行记录与详情（`/jobs`、`/jobs/:jobId`）
+
 - **对应源码**：[Jobs/index.vue](../../../ui/src/views/Jobs/index.vue)、[JobList.vue](../../../ui/src/views/Jobs/components/JobList.vue)、[JobConversation.vue](../../../ui/src/views/Jobs/components/JobConversation.vue)、[JobActivity.vue](../../../ui/src/views/Jobs/components/JobActivity.vue)、[RawJobEvents.vue](../../../ui/src/views/Jobs/components/RawJobEvents.vue)、[PendingRequests.vue](../../../ui/src/views/Jobs/components/PendingRequests.vue)、[UnifiedQueuePanel.vue](../../../ui/src/views/Jobs/components/UnifiedQueuePanel.vue)、[PiWorkspace/workspace.css](../../../ui/src/views/PiWorkspace/workspace.css)
 - **页面布局与现状**：
   - **列表页（`/jobs`）**：`UnifiedQueuePanel` + `JobList`（搜索框 `#job-search`、状态 `SingleSelect`、类型 `SingleSelect`、`请求历史` 弹窗 `PendingRequests`）；`.jobs-table-scroll` 已是全站唯一先行的有界双粘滞表格（`max-height: 70vh` + `thead` 吸顶 + 首列左粘滞 + 位置保存恢复）。
@@ -361,9 +476,17 @@
     - `.jobs-table-scroll` 与 `PendingRequests` `.receipts` 接入 `useScrollEdges` 四向渐隐阴影，明确提示表格左右可滚、上下有更多记录；
     - `UnifiedQueuePanel` 当队列超过 6 项时采用有界滚动区（`max-height: 360px`）+ 边缘渐隐，避免把下方的 `JobList` 主表挤出首屏。
 
----
+#### 验收条件
 
-### 页面 11：本机设置（`/settings`）
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-28 新日志提醒 | FR-UX-16、FR-UX-02 | 上滚冻结日志后接收新内容，再点击回到最新 | 阅读位置不被抢走。出现新活动提示，点击后回到底部并恢复实时跟随。 | 实测 |
+| AC-UX-29 队列增长与列表恢复 | FR-UX-16、FR-UX-06 | 将队列从 6 项增至 7 项，在记录列表滚动后进入详情再返回 | 超过 6 项时队列有界并提示滚动方向，主表可达，返回恢复列表位置。 | 实测 |
+
+### FR-UX-17 设置页签与诊断内容
+
+#### 页面 11：本机设置（`/settings`）
+
 - **对应源码**：[Settings/index.vue](../../../ui/src/views/Settings/index.vue)、[BackupForms.vue](../../../ui/src/views/Settings/components/BackupForms.vue)、[RestoreBackupForm.vue](../../../ui/src/views/Settings/components/RestoreBackupForm.vue)、[StorageMaintenance.vue](../../../ui/src/views/Settings/components/StorageMaintenance.vue)
 - **页面布局与现状**：
   - **整页滚动**，顶部 5 个分组页签 `.settings-navigation`（`本机与诊断` / `备份与恢复` / `存储维护` / `工程维护` / `研发关联`，`overflow-x: auto`）。
@@ -378,9 +501,15 @@
     - `.settings-navigation` 与两张诊断表格接入 `useScrollEdges` 左右阴影渐隐；
     - 诊断数据 `<pre>` 与恢复备份差异预览区接入上下渐隐提醒；长表单/诊断内容滚离首屏后显示右下角「回到顶部」浮标。
 
----
+#### 验收条件
 
-## 五、DSH 嵌入式面板与响应式窄屏适配专章
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-30 设置与诊断 | FR-UX-17、FR-UX-02、FR-UX-06 | 窄屏横向浏览设置页签和两张诊断表，查看长诊断数据与备份差异 | 横纵提示对应各自内容，长表单或诊断页可回到顶部，工程面板的选择控件行为一致。 | 实测 |
+
+### FR-UX-18 嵌入面板、终端分屏和辅助显示
+
+#### 五、DSH 嵌入式面板与响应式窄屏适配专章
 
 1. **视口紧凑度适配（`< 720px` 与 DSH 侧栏/终端分屏）**：
    - 当检测到窄视口（`< 720px`）或可用视口高度受限（`max-height < 640px`，常见于终端开启时的上/下分屏）：
@@ -392,9 +521,29 @@
    - `prefers-reduced-motion: reduce`：所有「回到顶部」「回到最新」「选中项定位」均使用 `behavior: 'instant'`，禁用浮标滑入动画，仅做透明度/显隐切换。
    - `prefers-reduced-transparency: reduce` / `forced-colors: active`：浮标按钮、粘滞表头、边缘渐隐自动切换至实色边框与系统高对比高亮。
 
----
+#### 验收条件
 
-## 六、分阶段实施路径与验证建议
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
+| --- | --- | --- | --- | --- |
+| AC-UX-31 分屏高度 | FR-UX-18、FR-UX-06 | 比较 1440px、900px 和低于 720px 的视口，再打开终端使可用高度低于 640px | 四类长表常规高度上限为 `min(72dvh, 720px)`，受限时按 `max(260px, 60dvh)` 调整，侧栏宽度不随滚动条变化。 | 实测 |
+| AC-UX-32 嵌入面板弹层 | FR-UX-18、FR-UX-03 | 在 DSH 短窗口或终端分屏内打开长下拉、菜单和筛选，滚至末项 | 浮层受可用高度约束，搜索框固定，仅列表收缩并可滚动，末项可操作。 | 实测 |
+| AC-UX-33 系统偏好 | FR-UX-18、FR-UX-01、FR-UX-02 | 分别启用减少动态效果、减少透明度和强制颜色，再定位、回顶与回到最新 | 减少动态效果时直接定位。减少透明度或强制颜色下关键浮层和表头保持可读，强制颜色下使用系统滚动条。 | 实测 |
+
+## 业务范围与约束
+
+### 一、已确认设计决策总览（`/grill-me` 决策收敛）
+
+| 决策维度 | 最终选定方案 | 影响范围 |
+| --- | --- | --- |
+| **Q1 交付边界** | 输出可落地的逐页优化规划文档并给出逐页总览，暂不直接修改 `ui/` 源码 | 本次仅交付规划规格文档 |
+| **Q2 滚动条视觉与稳态** | 统一细条毛玻璃质感滚动条（默认低对比半透明细条、悬停/拖动加深）；内嵌独立纵滚容器启用 `scrollbar-gutter: stable`（纯横向表格区按需省略垂直留白）；高对比/强制颜色模式回退系统原生 | `tokens.css`、`main.css` 及各视图滚动容器 |
+| **Q3 滚动交互与提醒** | **三层统一提醒**：① 横/纵可滚容器用边缘渐隐阴影提示可滚动方向；② 流式对话/日志上滚冻结时提供「新消息/日志计数 + 回到最新」浮标按钮（对齐 `MessageScrollerButton`）；③ 长页/长文档滚离首屏后右下角按需显示轻量「回到顶部」按钮 | `table-scroll`、横向 Tabs/轨道、流式对话/日志、长阅读页 |
+| **Q4 下拉查询与检索** | **渐进增强**：① 统一细滚动条 + 上下可滚渐隐 + 打开自动把当前选中项 `scrollIntoView`（修复 `SelectContent` 与 `SelectViewport` 双重滚动）；② 选项 `>= 8` 项时自动出现内嵌关键词搜索框及「共 N 项 / 已选 M 项」提示；③ `FilterPopover` 支持「已选优先展示 / 一键跳至已选」 | `SingleSelect`、`FilterPopover`、`DropdownMenuContent` |
+| **Q5 列表/表格架构** | 保留「9 个常规页整页滚动 + Wiki/Bot 双三栏 `100dvh` 独立滚动」；增强 `.table-scroll` 边缘渐隐与首列粘滞；保持 `Specs` 锚点与 `JobList` 滚动恢复；保持显式「加载更多 / 翻页」+ 余量状态条 | 全站表格页与分页/追加列表 |
+| **Q6 长表格粘滞与 DSH 适配** | **双模式适配**：长表格（`Specs`、`MergeRequests`、`Issues`、`Jobs`）采用有界高度滚动区（`max-height: min(72dvh, 720px)`）+ 内部 `thead` 与首列双粘滞（实色底）+ 边缘阴影，避免 `overflow: auto` 导致 window 级 `sticky` 失效；小屏/DSH 侧栏自动收窄或折叠筛选区 | `WorkItemRows`、`MergeRequestTable`、`IssueTable`、`JobList` |
+| **Q7 原生下拉收口** | 全部收口到升级后的 `SingleSelect`（同步迁移 `DeliveryDraftForm`、`DeliveryPanel`、`DeliveryAutonomyPanel`、`LifecycleIssue`、`WikiGraph` 合计 15 处原生 `<select>` 及 `HomeWiki` 裸 `<Select>`），实现全站 100% 统一下拉样式、细滚动条与检索能力 | `Bots`、`SpecDetail`、`HomeWiki` |
+
+### 六、分阶段实施路径与验证建议
 
 1. **Phase 1：全局滚动底座与提醒原语**
    - 更新 `ui/src/styles/tokens.css`、`ui/src/styles/main.css`（定义统一细条滚动条 Token 与 `.workbench-scroll` / 边缘渐隐 CSS）；

@@ -5,6 +5,7 @@ import { AlignLeft, ArrowLeft, ArrowUpRight, BookOpenCheck, CheckSquare, Chevron
   FileText, GitFork, Link2, ListTree, Quote, TextSearch } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import MarkdownReading from '@/components/MarkdownReading.vue'
+import { expectedResult, requirementBody } from '@yss/protocol/acceptance-criteria'
 import { matchesReaderText } from '@yss/protocol/spec-reader'
 import ClauseSummary from './ClauseSummary.vue'
 import type { Clause, Reader, SourceMention } from '@/services/spec-reader'
@@ -44,8 +45,11 @@ const issues = computed(() => (props.doc.issues ?? []).filter(row => row.dimensi
 const duplicates = computed(() => issues.value.filter(row => row.kind === 'duplicateAc' || row.kind === 'duplicateFr').length)
 const matches = computed(() => {
   const extra = new Set(issues.value.map(row => row.clauseId))
-  return props.doc[kind.value].filter(c => !keyword.value || extra.has(c.id) ||
-    matchesReaderText([c.id, c.title, c.summary].join(' '), keyword.value))
+  const match = (c:Clause) => matchesReaderText([c.id, c.title, c.summary].join(' '), keyword.value)
+  if (fr.value && keyword.value) {
+    for (const ac of props.doc.acs) if (match(ac)) ac.frRefs?.forEach(id => extra.add(id))
+  }
+  return props.doc[kind.value].filter(c => !keyword.value || extra.has(c.id) || match(c))
 })
 const selectedId = computed(() => selected.value[kind.value])
 const current = computed(() => selectedId.value
@@ -83,6 +87,7 @@ const sources = computed(() => fieldsWithSources.value.flatMap(field => field.li
 const flow = computed(() => fr.value && columns.value.length === 1 && transitions(columns.value[0]!.value))
 const body = computed(() => {
   if (!current.value) return ''
+  if (fr.value) return requirementBody(current.value) || current.value.title
   const text = current.value.summary
   return text.replace(/^#{1,6} [^\n]+\n+/, '') || text
 })
@@ -187,7 +192,7 @@ watch(() => props.doc, (next, previous) => {
             <button v-if="doc.acs.length || doc.text" type="button" :aria-pressed="!fr" @click="choose('acs')"><CheckSquare />验收 {{ doc.acs.length }}</button>
           </div>
           <ReaderSearch :model-value="queries[kind]" :active="active && (!narrow || !single)"
-            :placeholder="fr ? '查找需求编号或内容' : '查找验收编号或内容'" @update:model-value="search" />
+            :placeholder="fr ? '查找需求或验收条件' : '查找验收编号或内容'" @update:model-value="search" />
           <p v-if="narrow && unavailable" class="text-muted-foreground" role="status">{{ unavailable }}</p>
         </div>
         <nav ref="list" class="reader-index" :aria-label="fr ? '需求列表' : '验收列表'">
@@ -217,7 +222,7 @@ watch(() => props.doc, (next, previous) => {
         <header class="clause-title">
           <img :src="fr ? (/归档/.test(current.title) ? archive : spec) : note" alt="" width="60" height="60" />
           <div class="min-w-0 flex-1">
-            <div class="reader-meta"><span class="reader-code" :class="{ ac: !fr }">{{ current.id }}</span>{{ fr ? '功能需求' : '验收标准' }}</div>
+            <div class="reader-meta"><span class="reader-code" :class="{ ac: !fr }">{{ current.id }}</span>{{ fr ? '功能需求' : '验收条件' }}</div>
             <h2>{{ label(current) }}</h2>
           </div>
           <div class="reader-actions">
@@ -241,7 +246,7 @@ watch(() => props.doc, (next, previous) => {
               <h3><AlignLeft />前提、操作与预期</h3>
               <dl class="acceptance-fields">
                 <div v-for="col in columns" :key="col.index" class="acceptance-row">
-                  <dt :class="{ expected: /预期|期望/.test(col.key) }">{{ col.key || `第 ${col.index + 1} 列` }}</dt>
+                  <dt :class="{ expected: /预期|期望|可观察/.test(col.key) }">{{ col.key || `第 ${col.index + 1} 列` }}</dt>
                   <dd class="clause-field">
                     <MarkdownReading :source="col.value" :document-path="documentPath" @navigate="navigate" />
                   </dd>
@@ -269,10 +274,12 @@ watch(() => props.doc, (next, previous) => {
         </section>
         <div class="reader-section clause-support">
           <section>
-            <h3><Link2 />{{ fr ? '对应验收' : '对应需求' }} <small v-if="related.length">{{ related.length }} 条</small></h3>
+            <h3><Link2 />{{ fr ? '验收条件' : '对应需求' }} <small v-if="related.length">{{ related.length }} 条</small></h3>
             <div v-if="related.length" class="related-list">
               <button v-for="row in related" :key="row.id" type="button" :data-related="row.id" @click="follow(row)">
-                <span class="reader-code" :class="{ ac:fr }">{{ row.id }}</span><span>{{ label(row) }}</span><ChevronRight :size="14" />
+                <span class="reader-code" :class="{ ac:fr }">{{ row.id }}</span><span class="min-w-0 wrap-anywhere">{{ label(row) }}
+                  <small v-if="fr && expectedResult(row) && expectedResult(row)!==label(row)" class="block mt-1 text-xs text-muted-foreground">{{ expectedResult(row) }}</small>
+                </span><ChevronRight :size="14" />
               </button>
             </div>
             <div v-else class="reader-meta mt-5">

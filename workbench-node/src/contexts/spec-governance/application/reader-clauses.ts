@@ -1,4 +1,5 @@
 import { stripFencesAndComments } from '../domain/spec-markdown-lines.js'
+import { isMethodColumn } from '../../../protocol/acceptance-criteria.js'
 import { excludedClauses, type ClauseIssue, type SpecReader } from '../../../protocol/spec-reader.js'
 import { leadingRuleReferences, type TableRows } from '../domain/spec-clauses-parser.js'
 import { fragments } from './spec-scope.js'
@@ -47,8 +48,16 @@ export function readClauses(text: string): Pick<SpecReader, 'frs' | 'acs' | 'iss
   // unchanged so a search for a label doesn't match every row of the table.
   function headers(line: number, body: string, acceptance = false) {
     const row = tables.get(line)
-    if (!row || body.includes('\n')) return {}
+    if (!row) return {}
     const { headers, cells } = row
+    // A supplemental paragraph must not hide the original requirement for
+    // human review. Never shift an ambiguous column into the measured path.
+    if (acceptance && headers.some(isMethodColumn)) {
+      if (headers.length !== cells.length) return { headers }
+      const tail = body.split('\n').slice(1).join('\n').trim()
+      if (tail) return { headers: [...headers, '补充对照'], cells: [...cells, tail] }
+    }
+    if (body.includes('\n')) return {}
     if (headers.length === cells.length) return { headers, cells }
     if (!acceptance || unsplit.has(row.line)) return {}
     const labels = headers.map(header => header.replace(/[\s*`]/g, ''))

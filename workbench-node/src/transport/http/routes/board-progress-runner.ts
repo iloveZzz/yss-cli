@@ -1,7 +1,7 @@
 import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
 import { develop, independentReview, receiptOf } from './board-progress-bots.js'
-import { inputs, requestFor, trusted, unresolvedCheck, verify } from './board-progress-verification.js'
+import { holdForReview, inputs, methodFor, requestFor, trusted, unresolvedCheck, verify } from './board-progress-verification.js'
 import { attached, hash, type Board, type Execution, type Session, type State } from './board-progress-model.js'
 import { attestHome } from './board-progress-home-run.js'
 import { now } from './acceptance-board-source.js'
@@ -19,6 +19,7 @@ export function validPass(board: Board, s: Session, run: State, combination: str
   )
     return false
   try {
+    if (methodFor(view, run.clause).kind !== 'measured') return false
     if (s.binding.home) return attestHome(s, run, combination, view)
     attest(s, run, combination, false, view)
     return true
@@ -171,11 +172,19 @@ async function developAffected(e: Execution) {
   e.save()
 }
 
-export async function advance(e: Execution): Promise<'passed' | 'failed'> {
+export async function advance(e: Execution): Promise<'passed' | 'failed' | 'blocked'> {
   const { run } = e
   for (;;) {
     await e.check()
     const step = run.step
+    if (step === 'current' && !run.pendingCheck) {
+      const method = methodFor(e.reader(), run.clause)
+      if (method.kind === 'human' || method.kind === 'unresolved') {
+        const current = await inputs(e)
+        await e.check()
+        if (holdForReview(run, e.reader(), current.digest)) return 'blocked'
+      }
+    }
     if (run.pendingCheck && (step === 'write' || step === 'develop')) conflict(unresolvedCheck)
     run.phase =
       step === 'current'
@@ -217,7 +226,8 @@ export async function advance(e: Execution): Promise<'passed' | 'failed'> {
       attest(e, run, result.combination, step === 'candidate', e.reader())
       delete run.pendingCheck
       run.validated = result.combination
-      if (step !== 'candidate') return 'passed'
+      if (step !== 'candidate')
+        return holdForReview(run, e.reader(), result.combination, job) ? 'blocked' : 'passed'
       run.step = 'write'
       e.save()
       continue

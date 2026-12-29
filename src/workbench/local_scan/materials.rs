@@ -6,6 +6,8 @@ use super::{
 use crate::model::RelPath;
 use sha2::{Digest, Sha256};
 
+const MAX_CAPTURE_BYTES: u64 = 48 << 20;
+
 #[derive(Default)]
 pub(super) struct Capture {
     pub files: BTreeMap<String, Value>,
@@ -35,23 +37,54 @@ fn read(root: &Path, path: &str, max: u64) -> Result<Vec<u8>> {
 fn is_source(bytes: &[u8]) -> Result<bool> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| invalid("HTML 入口必须为 UTF-8"))?
-        .to_lowercase();
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    Ok([
-        "/@vite/client",
-        "src=\"/src/",
-        "src='/src/",
-        "src=\"./src/",
-        "src='./src/",
-        ".ts\"",
-        ".ts'",
-        ".tsx\"",
-        ".tsx'",
-        ".vue\"",
-        ".vue'",
-    ]
-    .iter()
-    .any(|s| compact.contains(s)))
+        .to_ascii_lowercase();
+    if text.contains("/@vite/client") {
+        return Ok(true);
+    }
+    // As in developmentEntry, look for a resource URL or module import.
+    // File names in an embedded manifest or syntax grammar are just data.
+    for key in ["src", "href", "import", "from"] {
+        for (i, _) in text.match_indices(key) {
+            if i > 0
+                && (text.as_bytes()[i - 1].is_ascii_alphanumeric()
+                    || text.as_bytes()[i - 1] == b'_')
+            {
+                continue;
+            }
+            let tail = text[i + key.len()..].trim_start();
+            let value = match key {
+                "src" | "href" => {
+                    let Some(rest) = tail.strip_prefix('=') else {
+                        continue;
+                    };
+                    rest.trim_start()
+                }
+                "import" => tail.strip_prefix('(').unwrap_or(tail).trim_start(),
+                _ => tail,
+            };
+            let path = match value.chars().next() {
+                Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
+                _ if matches!(key, "src" | "href") => {
+                    value.split(|c: char| c.is_whitespace() || c == '>').next()
+                }
+                _ => None,
+            };
+            let path = path
+                .unwrap_or_default()
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default();
+            if path.starts_with("/src/")
+                || path.starts_with("./src/")
+                || [".ts", ".tsx", ".vue"]
+                    .iter()
+                    .any(|suffix| path.ends_with(suffix))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 fn prototype(root: &Path, path: &str, limit: u64) -> Result<(String, BTreeMap<String, Vec<u8>>)> {
     const MAX: u64 = 32 << 20;
@@ -123,15 +156,24 @@ fn prototype(root: &Path, path: &str, limit: u64) -> Result<(String, BTreeMap<St
 
 impl Capture {
     fn add(&mut self, root: &Path, path: &str, kind: &str) -> Result<()> {
-        let remaining = (48u64 << 20).saturating_sub(self.bytes);
         let (target, files) = if kind == "prototype" {
-            prototype(root, path, remaining)?
+            prototype(root, path, MAX_CAPTURE_BYTES)?
         } else {
             (
                 path.to_string(),
-                BTreeMap::from([(path.to_string(), read(root, path, remaining.min(16 << 20))?)]),
+                BTreeMap::from([(path.to_string(), read(root, path, 16 << 20)?)]),
             )
         };
+        // An explicitly linked supplement can also be inside the static bundle.
+        // Charge each path once, but still verify both reads and digest both inputs.
+        let added: u64 = files
+            .iter()
+            .filter(|(p, _)| !self.files.contains_key(*p))
+            .map(|(_, bytes)| bytes.len() as u64)
+            .sum();
+        if self.bytes + added > MAX_CAPTURE_BYTES {
+            return Err(invalid("规格材料超过可保存的范围"));
+        }
         let mut sums = [Sha256::new(), Sha256::new()];
         self.groups
             .insert(path.to_owned(), files.keys().cloned().collect());

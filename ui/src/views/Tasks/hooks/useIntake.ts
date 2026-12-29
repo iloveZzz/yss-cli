@@ -1,6 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { readChannelProjects, type ChannelProject, type BoardSnapshot, type Work } from '@/services/acceptance-board'
 import type { Reader } from '@/services/spec-reader'
+import { draftClause, mentionedClauseIds } from '@yss/protocol/spec-reader'
 import { removed } from '../schemas/board'
 
 const presets: Record<string, [string, string]> = {
@@ -101,7 +102,7 @@ export function useIntake(props: IntakeProps) {
     if (personal && props.parent) return '分项跟进 · ' + props.parent.title.slice(0,100)
     const name =
       first.title
-        .replace(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi, '')
+        .replace(draftClause, '')
         .trim()
         .slice(0, 80) || '所选条款'
     return (
@@ -207,9 +208,9 @@ export function useIntake(props: IntakeProps) {
   }
 
   const text = computed(() => draft.value.title + ' ' + draft.value.product)
-  const mentions = computed(() => [...new Set(text.value.toUpperCase().match(/(?:AC|FR)(?:-[A-Z0-9]+)+/g) ?? [])])
+  const mentions = computed(() => mentionedClauseIds(text.value))
   const explicit = computed(() => mentions.value.filter((i) => i.startsWith('FR-')))
-  const mentionedAC = computed(() => mentions.value.filter((i) => i.startsWith('AC-')))
+  const mentionedAC = computed(() => mentions.value.filter((i) => !i.startsWith('FR-')))
   const ids = computed(() => (initial.length ? draft.value.included : mentionedAC.value))
   const rows = computed(() => source?.acs.filter((c) => (initial.length ? initial : ids.value).includes(c.id)) ?? [])
   const acs = computed(() => rows.value.filter((c) => ids.value.includes(c.id)))

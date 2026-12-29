@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Check, CornerDownRight, FolderTree, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import DrawerTitle from './DrawerTitle.vue'
 import { Input } from '@/components/ui/input'
 import { canManage } from '@/features/acceptance-board'
 import type { Work, BoardAction, BoardSnapshot } from '@/services/acceptance-board'
@@ -107,8 +108,8 @@ function submit() {
 }
 </script>
 <template>
-  <div class="acb-scroll plan-picker">
-    <h3>#{{ task.number }}　{{ task.title }}</h3>
+  <div class="acb-scroll plan-picker" tabindex="-1">
+    <DrawerTitle :title="'#' + task.number + '　' + task.title" />
     <small>当前上级　{{ path(task.parent) }}</small>
     <div class="acb-search">
       <Search /><Input v-model="query" type="search" aria-label="搜索上级" placeholder="搜索计划编号、标题或主需求" />
@@ -181,9 +182,6 @@ function submit() {
 }
 .plan-picker fieldset {
   min-width: 0;
-}
-.plan-picker h3 {
-  font-size: 17px;
 }
 .plan-picker .acb-search {
   flex: none;

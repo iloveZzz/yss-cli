@@ -35,8 +35,8 @@ export function mavenBatches(module: string, files: string[]) {
   return plans
 }
 
-// Surefire includes this execution-only suffix in both the report filename and
-// suite/class attributes. The model cannot supply it or select an old report.
+// Both the report filename and the suite name must carry this run's suffix.
+// Surefire 3.5.x can leave the testcase's own class name unsuffixed.
 export function mavenInvocation(argv: string[]) {
   const suffix = 'yss-' + randomBytes(12).toString('hex')
   return { suffix, argv: [...argv, '-Dsurefire.reportNameSuffix=' + suffix] }
@@ -65,6 +65,7 @@ function measures(xml: string, expected: string, counts: Counts) {
   const stack: string[] = []
   const cases: Measured[] = []
   let opened = false
+  let reportedClass:string|undefined
   let index = 0
   const tag = /<(\/?)([\w:-]+)((?:\s+[\w:-]+="[^"<]*")*)\s*(\/?)>/y
   while (index < source.length) {
@@ -91,7 +92,10 @@ function measures(xml: string, expected: string, counts: Counts) {
       opened = true
     } else if (name === 'testcase' && parent === 'testsuite') {
       const title = attr('name')
-      if (!title || attr('classname') !== expected || cases.length >= counts.tests) return
+      const klass=attr('classname')
+      if (!title || !klass || (klass!==expected && klass!==expected.split('(')[0]) ||
+          (reportedClass && klass!==reportedClass) || cases.length >= counts.tests) return
+      reportedClass=klass
       cases.push({ name: title, outcome: 'passed' })
     } else if ((name === 'failure' || name === 'skipped' || name==='error') && parent === 'testcase') {
       const item = cases.at(-1)!

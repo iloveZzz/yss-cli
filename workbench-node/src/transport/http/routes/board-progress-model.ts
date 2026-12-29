@@ -65,7 +65,7 @@ export type State = Omit<ProgressRun, 'jobs'> & {
   checkedInput?:string
   testHint?:string
   homeScope?:string
-  counterexamples?:{project:string; path:string; name:string; index:number; assertion?:string}[]
+  counterexamples?:{project:string; path:string; name:string; index:number; assertion?:string; format?:'criterion'}[]
   homeProof?: import('./board-progress-home-run.js').Proof
   failureChecks?: Record<string, string[]>
   baseline?: string
@@ -177,8 +177,8 @@ export function recordControl(run:State, action:NonNullable<State['events']>[num
 
 export function projectRun(run: State): ProgressRun {
   const { id, clause, task, phase, reason, round, updated, projects, evidence } = run
-  const jobs = run.jobs.map(({ project, bot, job, conversation, stage, status, channel, sharedFrom, structured }) => ({
-    sharedFrom, structured,
+  const jobs = run.jobs.map(({ project, bot, job, conversation, stage, status, channel, sharedFrom, structured, dispatch, intercepted }) => ({
+    sharedFrom, structured, dispatch, intercepted,
     channel,
     project,
     bot,
@@ -198,13 +198,18 @@ export function projectRun(run: State): ProgressRun {
     run.config?.automatic && !run.needsDecision && run.evidence.at(-1)?.detail === reason &&
     run.evidence.at(-1)?.result === 'unverified' ? 'evidence' : undefined) : undefined
   return { id, clause, task, phase, reason, round, updated, projects, evidence, jobs, blocker, needsDecision: run.needsDecision,
-    followUp:run.followUp, config:run.config, batch:run.batch, issued:run.issued, token:hash(run), gap:run.gap ?? (blocker==='evidence' && /真实.{0,5}服务|服务.{0,5}实测|联调环境/.test(reason) ? 'service' : undefined), events:run.events,
+    testStarts:run.testStarts, followUp:run.followUp, config:run.config, batch:run.batch, issued:run.issued, token:hash(run), gap:run.gap ?? (blocker==='evidence' && /真实.{0,5}服务|服务.{0,5}实测|联调环境/.test(reason) ? 'service' : undefined), events:run.events,
     pauseToken:active(run) ? pauseToken(run) : undefined }
 }
 export type Session = {
   // An interactive command can cover multiple clauses. Neither this cache nor
   // the selected set survives a new command, restart, or revoked authorization.
-  batch?: { selected: Set<string>; observations: Map<string, string>; sessions?: Map<string, Session>; followed?:Set<string>; measured?:Map<string,{project:string; argv:string[]}> }
+  batch?: {
+    selected:Set<string>; recheck?:string; dispatchMismatch?:boolean
+    together?:(binding:string)=>string[]
+    observations:Map<string,string>; sessions?:Map<string,Session>; followed?:Set<string>
+    measured?:Map<string,{project:string; argv:string[]}>
+  }
   ctx: Services
   identity: string
   allowed: Set<string>

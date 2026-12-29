@@ -1,5 +1,6 @@
 import { stripFencesAndComments } from './spec-markdown-lines.js'
 import { sha256 } from '../../../protocol.js'
+import { AC_ID_BODY, EXTERNAL_HEADER_RE, FR_ID_BODY } from '../../../protocol/spec-reader.js'
 
 export type FrSourceKind = 'heading' | 'table' | 'boldParagraph' | 'combinedTable'
 export type AcSourceKind = 'boldParagraph' | 'table' | 'combinedTable' | 'heading' | 'list'
@@ -54,9 +55,6 @@ export interface ParsedSpecClauses {
   hasStandardIds: boolean
 }
 
-const FR_ID_BODY = 'FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+'
-const AC_ID_BODY = '(?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\\d+[a-z]?|AV-AC\\d+)'
-
 // Keep the ID boundary identical across headings, paragraphs, lists and table cells.
 const LABEL_SEPARATOR = String.raw`(?:\s*[·:：—–-]\s*|\s+|(?=[（(【]))`
 const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)、])\s+`
@@ -83,7 +81,6 @@ const NON_RULE_TABLE_SECTION_RE = /(?:已采纳|决策|澄清|未决|问题|来�
 const RULE_COL_HEADER_RE = /^(?:(?:对应|覆盖|关联|引用)?(?:规则|需求|FR)(?:编号|引用|ID)?|关联)(?:[（(]FR[）)])?$/i
 const AC_COL_HEADER_RE = /^(?:AC(?:编号|ID)?|验收(?:编号|ID)|验收[（(]AC[）)])$/i
 const NUMBERED_RULE_HEADER_RE = /^(?:AC|验收|编号|AC编号)(?:[·与及/／]|和)(?:规则|条款|FR)$/i
-const EXTERNAL_HEADER_RE = /^(?:上游|原有?|其他|关联|引用|来源|历史|外部)(?:规格|Spec|条款)/i
 const RULE_SECTION_RE = /业务规则|功能需求|功能规则|^规则$|^FR(?:\s|$)/i
 const RULE_NUMBER_LIST_RE = /^\d{1,4}(?:\s*[、,，;；/／～~至]\s*\d{1,4})*$/
 const SUPPLEMENT_RE = /^(?:补充对照|比较与通过标准|补充条件|验收细则|的.{0,16}(?:验收步骤|分支对照))(?:$|[\s：:（(])/

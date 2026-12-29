@@ -1,17 +1,11 @@
 import { active, canReadDelivery, pending, type BoardContext } from './board-context.js'
 import { recordedFinding, type PrecheckFinding, type Scope, type Work } from '../../../protocol/acceptance-board.js'
-import type { ReaderClause, SpecReader } from '../../../protocol/spec-reader.js'
+import { removed } from '../../../protocol/acceptance-criteria.js'
+import { mentionedClauseIds, type ReaderClause, type SpecReader } from '../../../protocol/spec-reader.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
 export const subset = (small: string[], big: string[]) => small.every((id) => big.includes(id))
-export function removed(c: ReaderClause) {
-  return (
-    /^(?:本期)?(?:移出|已移出|裁剪|延后|不纳入本期)(?:[\s·：:，、（]|$)/.test(c.title.trim()) ||
-    c.cells?.some(
-      (v, i) => /^(本期范围|状态|适用性)$/.test(c.headers?.[i] ?? '') && /^(移出|裁剪|延后|不适用)$/.test(v),
-    ) === true
-  )
-}
+export { removed }
 function resolve(view: SpecReader | undefined, clauses: string[], primary: string, inherited = false): Scope {
   if (!view?.version || !view.text || (!clauses.length && !primary)) conflict('请核实原版规格和完整条款。')
   const one = (rows: ReaderClause[], id: string) => {
@@ -30,10 +24,16 @@ function resolve(view: SpecReader | undefined, clauses: string[], primary: strin
   if (!inherited && !(common.length ? common : requirements).includes(main))
     conflict('请核对主需求归属及每条验收的对应需求。')
   const selected = [...frs, ...acs]
+  // New paired tables can contain historical IDs. Use the reader's exact
+  // source lines for those rows, preserving previous fingerprints elsewhere.
+  const paired = new Set(view.acs.filter(c =>
+    c.headers?.[0] === '验收编号' && c.headers[1] === '对应需求' &&
+    c.headers[2] === '前提与操作' && c.headers[3] === '可观察结果及不变项' &&
+    c.headers[4] === '验收方式').map(c => c.line))
   // Exclude other numbered clauses, never common prose, dependencies or exclusions.
   const shared = view.text
     .split(/\r?\n/)
-    .filter((line) => !/^\s*\|\s*[`*]*(?:AC|FR)-[A-Z0-9]+-\d+/.test(line))
+    .filter((line, i) => !paired.has(i + 1) && !/^\s*\|\s*[`*]*(?:AC|FR)-[A-Z0-9]+-\d+/.test(line))
     .map((line) => line.trim())
     .filter(Boolean)
   const basis = fingerprint([
@@ -58,7 +58,7 @@ export function bind(
   message: string,
   inherited = false,
 ) {
-  const ids = [...new Set(message.match(/(?:AC|FR)(?:-[A-Z0-9]+)+/gi) ?? [])].map((x) => x.toUpperCase())
+  const ids = mentionedClauseIds(message)
   if (!input.spec) {
     if (ids.length || input.version || input.primary || input.clauses.length || /规格|\bspec\b|旧版/i.test(message))
       conflict('涉及规格，请选择可核实的原件及版本。')

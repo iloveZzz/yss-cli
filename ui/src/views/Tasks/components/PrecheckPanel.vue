@@ -2,6 +2,7 @@
 import { computed, ref, useId, onMounted, useTemplateRef } from 'vue'
 import { ArrowDown, ChevronDown, ShieldCheck, Play } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import DrawerTitle from './DrawerTitle.vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Textarea } from '@/components/ui/textarea'
 import type { ProgressRun, ProgressView } from '@yss/protocol/board-progress'
@@ -21,10 +22,10 @@ const role = computed(() => first.value && experienceRole(first.value))
 const change = computed(() => first.value?.renewal)
 const task = computed(() => first.value && linkedWork(first.value,props.board.tasks))
 const clause = computed(() => props.reader?.acs.find(c => c.id===first.value?.clause))
+const experienceGoal = computed(() => clause.value ? describe(clause.value) : '')
 const job = computed(() => first.value?.jobs.at(-1))
 const previous = computed(() => first.value && precheckNote(first.value,task.value,props.panel.mode==='renew' && first.value.precheckHold))
-const earlier = computed(() => previous.value?.recorded && first.value && previous.value.at<first.value.updated)
-const text = ref(earlier.value ? '' : previous.value?.text ?? '')
+const text = ref('')
 const inputId = useId()
 const input = useTemplateRef<InstanceType<typeof Textarea>>('input')
 const duplicate = computed(() => {
@@ -62,11 +63,13 @@ const valid = computed(() => untouched.value && (props.panel.mode==='finding'
   : !!review.value && props.runs.every(r=>(props.panel.mode==='gap' ? r.currentTarget : r.renewal?.token)===props.panel.currentTargets?.[r.id])))
 const other = computed(() => props.view.runs.filter(r=>!props.panel.runs?.includes(r.id)))
 const tasks = computed(() => new Set(props.runs.map(r=>r.task)).size)
-const held = computed(() => other.value.filter(r=>r.precheckHold))
-const waiting = computed(() => other.value.filter(r=>r.blocker==='evidence' && !experienceRole(r) && !r.precheckHold))
+const stopped = computed(() => other.value.filter(r=>r.phase==='stopped'))
+const held = computed(() => other.value.filter(r=>r.phase!=='stopped' && r.precheckHold))
+const waiting = computed(() => other.value.filter(r=>r.phase!=='stopped' && r.blocker==='evidence' && !experienceRole(r) && !r.precheckHold))
+const remaining = computed(() => other.value.length-waiting.value.length-held.value.length-stopped.value.length)
 const evidenceHint = computed(() => {
   const n = props.runs.filter(r=>r.evidence.some(e=>e.receipt && e.trial?.total)).length
-  if (n) return n+' 条有实测用例回执，覆盖范围以逐条依据为准。'
+  if (n) return '其中 '+n+' 条有历史用例回执。'
   if (props.runs.length===1) return observationSummary(first.value) || '本条暂无可核验的用例回执。'
   const pending = props.runs.filter(r=>r.evidence.some(e=>e.result==='unverified')).length
   return (pending ? pending+' 条有记录待核实，' : '')+'本组暂无可核验的用例回执。'
@@ -74,7 +77,6 @@ const evidenceHint = computed(() => {
 onMounted(() => {
   if (props.panel.mode!=='finding' || !valid.value || props.busy) return
   input.value?.focus()
-  if (text.value) input.value?.select()
 })
 
 function confirm(category?:'observation'|'counterexample') {
@@ -109,6 +111,7 @@ function confirm(category?:'observation'|'counterexample') {
       </section>
       <section v-if="other.length">
         <h4>其余 {{other.length}} 条保持原状</h4>
+        <p v-if="stopped.length">{{stopped.map(r=>r.clause).join('、')}} 已撤销，不会恢复。</p>
         <p v-if="held.length">{{held.map(r=>r.clause).join('、')}} 的反例仍保留，等待修复后单独复验。</p>
       </section>
       <template v-for="{run,notes} in gapRows" :key="run.id">
@@ -119,20 +122,34 @@ function confirm(category?:'observation'|'counterexample') {
       </template>
     </template>
     <template v-else-if="panel.mode==='renew' && change && first">
-      <h3>{{change.branch ? '核对当前验收配置' : '验收助手更换了模型'}}</h3>
+      <h3>{{change.currentHome ? '按当前工程重新验收' : change.branch ? '核对当前验收配置' : '验收助手更换了模型'}}</h3>
       <p v-if="job">{{actualChannel(board,view,job)}} · {{memberName(view,job.bot)}}</p>
       <p v-else-if="first.config">{{board.channels.find(c=>c.id===first.config?.reviewChannel)?.name}} · {{memberName(view,first.config.reviewer)}}</p>
-      <p v-if="change.branch">{{change.previous}}，仅按以下配置接续未完成项。<br><strong>{{change.current}} · {{change.branch}}</strong></p>
+      <template v-if="change.currentHome">
+        <small>{{change.current}}</small>
+        <p class="safe"><ShieldCheck aria-hidden="true" />原委托已失效。确认后按以下工程的当前内容运行测试，不写回代码。</p>
+        <dl class="checkouts">
+          <template v-for="id in first.projects" :key="id">
+            <dt>{{projectName(view,id)}}</dt>
+            <dd>{{view.options.find(o=>o.project===id)?.checkout || '提交待核对'}}</dd>
+          </template>
+        </dl>
+      </template>
+      <p v-else-if="change.branch">{{change.previous}}，仅按以下配置接续未完成项。<br><strong>{{change.current}} · {{change.branch}}</strong></p>
       <div v-else class="model-diff">
         <small>原模型</small><span>{{change.previous}}</span>
         <ArrowDown aria-hidden="true" />
         <small>当前模型</small><strong>{{change.current}}</strong>
       </div>
-      <p class="safe"><ShieldCheck aria-hidden="true" />仅验收，沿用原成员、工程范围和分支，不写回代码。</p>
-      <small>{{first.projects.map(p=>projectName(view,p)).join('、')}}</small>
+      <template v-if="!change.currentHome">
+        <p class="safe"><ShieldCheck aria-hidden="true" />仅验收，沿用原成员、工程范围和分支，不写回代码。</p>
+        <small>{{first.projects.map(p=>projectName(view,p)).join('、')}}</small>
+      </template>
       <section>
-        <h3>本次接续 {{runs.length}} 条 · {{tasks}} 项任务</h3>
-        <p v-if="first.precheckHold && previous" class="boundary">此前记录的反例 · {{previous.text}}</p>
+        <h3>{{change.currentHome ? '本次复验' : '本次接续'}} {{runs.length}} 条 · {{tasks}} 项任务</h3>
+        <template v-if="first.precheckHold">
+          <p v-for="entry in precheckNotes(first,task)" :key="entry.label" class="boundary">{{entry.label}} · {{entry.text}}</p>
+        </template>
         <p class="clauses"><span v-for="r in runs" :key="r.id">{{r.clause}}</span></p>
         <small>保留原任务和历史记录。{{evidenceHint}}</small>
       </section>
@@ -140,25 +157,31 @@ function confirm(category?:'observation'|'counterexample') {
         <h3>保持原状 {{other.length}} 条</h3>
         <p v-if="waiting.length">{{waiting.map(r=>r.clause).join('、')}} 缺少证据，暂不重复执行。</p>
         <p v-if="held.length">{{held.map(r=>r.clause).join('、')}} 已登记反例，留待修复后单独复验。</p>
-        <p v-if="other.length>waiting.length+held.length">其余 {{other.length-waiting.length-held.length}} 条不在本次范围内。</p>
+        <p v-if="stopped.length">{{stopped.map(r=>r.clause).join('、')}} 已撤销，不会恢复。</p>
+        <p v-if="remaining">其余 {{remaining}} 条不在本次范围内。</p>
       </section>
     </template>
     <template v-else-if="panel.mode==='finding' && task && first">
-      <h3>{{first.clause}}　{{clause?.title || task.title}}</h3>
+      <DrawerTitle :title="first.clause + '　' + (clause?.title || task.title)" />
       <small>任务 #{{task.number}} · {{task.scope?.version.slice(0,12)}} · 仅记录在本机</small>
-      <Collapsible v-if="clause">
+      <Collapsible v-if="clause" :default-open="!!role">
         <CollapsibleTrigger class="criteria-toggle">验收预期与范围 <ChevronDown aria-hidden="true" /></CollapsibleTrigger>
         <CollapsibleContent>
-          <p>{{describe(clause)}}</p>
+          <p v-if="verificationContext(clause).steps">{{verificationContext(clause).steps}}</p>
+          <p>{{experienceGoal}}</p>
           <small>{{verificationContext(clause).boundary}}</small>
         </CollapsibleContent>
       </Collapsible>
-      <p v-if="role" class="safe"><ShieldCheck aria-hidden="true" />实测已齐。仅由指定的{{role}}体验后反馈，不代替签收。</p>
-      <label :for="inputId">{{role ? '范围、责任和下一步能否辨认？' : '实测现象'}}</label>
-      <small v-if="earlier">上轮记录已保留，请填写本轮实测结果。</small>
-      <small v-else-if="previous">已带入{{previous.label}}，输入新内容会另存一条，原记录保留。</small>
+      <p v-if="role" class="safe"><ShieldCheck aria-hidden="true" />{{role==='体验人' ? '请先核对体验人，再由本人反馈。' : '请由'+role+'本人体验后反馈。'}}记录体验不会自动签收。</p>
+      <Collapsible v-if="previous">
+        <CollapsibleTrigger class="criteria-toggle">查看此前记录 · 原文保留 <ChevronDown aria-hidden="true" /></CollapsibleTrigger>
+        <CollapsibleContent>
+          <p v-for="note in precheckNotes(first,task)" :key="note.label" class="boundary"><b>{{note.label}}</b>　{{note.text}}</p>
+        </CollapsibleContent>
+      </Collapsible>
+      <label :for="inputId">{{role ? '实际体验与预期是否一致？' : previous ? '追加本次实测' : '实测现象'}}</label>
       <Textarea ref="input" :id="inputId" v-model="text" :rows="role ? 2 : 6" maxlength="3000" :disabled="busy"
-        :aria-describedby="inputId+'-help'" :placeholder="role ? '如有不清楚的地方，写下具体位置。' : '做了什么，实际发生了什么？可附错误码或验证环境。'" />
+        :aria-describedby="inputId+'-help'" :placeholder="role ? '请写明实际结果，以及与预期的差异。' : '做了什么，实际发生了什么？可附错误码或验证环境。'" />
       <small :id="inputId+'-help'"><span role="status">{{hint}}</span> {{text.length}} / 3000</small>
     </template>
   </div>
@@ -169,12 +192,12 @@ function confirm(category?:'observation'|'counterexample') {
       <Play aria-hidden="true" />{{busy ? '正在核对…' : '确认补验 '+runs.length+' 条'}}
     </Button>
     <Button v-else-if="panel.mode==='renew'" :disabled="busy || !valid" @click="confirm()">
-      <Play aria-hidden="true" />{{busy ? '正在核对…' : '确认并接续 '+runs.length+' 条'}}
+      <Play aria-hidden="true" />{{busy ? '正在核对…' : (change?.currentHome ? '确认派发复验 ' : '确认并接续 ')+runs.length+' 条'}}
     </Button>
     <template v-else>
       <Button v-if="!role || text.trim()" variant="outline" :disabled="busy || !valid || !text.trim() || (!!duplicate && !promote)" @click="confirm('counterexample')">{{promote ? '记为反例' : '保存反例'}}</Button>
-      <Button v-if="role && !first?.experienceRecorded && !text.trim()" :disabled="busy || !valid"
-        @click="text='本人已体验，能辨认范围、责任和下一步。'; confirm('observation')">已体验，三项均清楚</Button>
+      <Button v-if="role && experienceGoal && !first?.experienceRecorded && !text.trim()" :disabled="busy || !valid"
+        @click="text='本人已按本条预期体验，实际结果与预期一致。'; confirm('observation')">本人已体验，与预期一致</Button>
       <Button v-else :disabled="busy || !valid || !text.trim() || !!duplicate" @click="confirm('observation')">{{role ? '保存反馈' : '保存实测'}}</Button>
     </template>
   </div>
@@ -188,6 +211,8 @@ h4 small { font-weight:400; }
 .boundary { white-space:pre-line; }
 section { padding-top:12px; border-top:1px solid var(--acb-line); }
 .model-diff, .boundary { padding:12px; border-radius:8px; background:var(--acb-tint); }
+.checkouts { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:5px 12px; }
+.checkouts dd { color:var(--acb-muted); font-variant-numeric:tabular-nums; }
 .clauses { display:flex; flex-wrap:wrap; gap:4px 12px; margin:6px 0; font-variant-numeric:tabular-nums; }
 .clauses span { white-space:nowrap; }
 .model-diff { display:grid; grid-template-columns:56px 1fr; align-items:center; gap:5px 8px; }

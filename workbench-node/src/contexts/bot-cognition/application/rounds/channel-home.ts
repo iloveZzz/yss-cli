@@ -200,6 +200,7 @@ export async function channelHome(ctx: RoundRuntimeContext, p: ExecuteRoundParam
   // Only the live, explicitly dispatched reviewer gets this callback. Keep
   // controls and folder limits identical to a subsequent channel_home run.
   const measured:string[]=[]
+  const hints:string[]=[]
   if (canRun && commands && !canEdit && ctx.activeJobs.has(p.jobId) &&
       !ctx.activeJobs.get(p.jobId)?.restrictions?.some(rule=>rule.readOnly)) {
     const runnable=[...entries].filter(([,member])=>member.runnable)
@@ -214,8 +215,10 @@ export async function channelHome(ctx: RoundRuntimeContext, p: ExecuteRoundParam
       if (!result) continue
       await verifyCommand(name)
       used.add(name)
-      for (const summary of JSON.parse(result)) measured.push(JSON.stringify({project:name,...summary}))
+      for (const summary of JSON.parse(result))
+        (summary.historyHint ? hints : measured).push(JSON.stringify({project:name,...summary}))
     }
+    measured.push(...hints.slice(0,4))
   }
   const actions = [...queryActions, ...(canRun ? ['run'] : []), ...(canEdit ? ['edit', 'write'] : [])]
   const tools = {

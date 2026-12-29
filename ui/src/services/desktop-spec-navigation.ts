@@ -1,8 +1,10 @@
 import type { Router } from 'vue-router'
+import { AC_ID_BODY, FR_ID_BODY, normalizeClauseId } from '@yss/protocol/spec-reader'
 
 const launchKey = 'desktopSpecRoute'
 const navigateEvent = 'yss:desktop-spec-navigate'
-const clauseId = /^(?:(?:FR|AC)(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)(?:\.\d+)*$/i
+const clauseId = new RegExp('^(?:' + FR_ID_BODY + '|' + AC_ID_BODY + ')(?:\\.\\d+)*$', 'i')
+const locationId = (value: string) => value.replace(/^[^.]+/, normalizeClauseId)
 const projectId = /^[a-f0-9]{32}$/
 const playbookQuestions = new Set(['basis', 'agreement', 'prototype', 'tests'])
 const legacyStages = new Set(['research', 'analysis', 'spec', 'prototype', 'handoff', 'implementation', 'verification', 'delivery'])
@@ -35,7 +37,7 @@ export function specRoute(value: unknown): string | undefined {
     if (tab.length === 1 && ['clauses', 'playbook'].includes(tab[0]!)) safe.set('tab', tab[0]!)
     if (clause.length === 1 && clauseId.test(clause[0]!)) {
       if (!safe.has('tab')) safe.set('tab', 'clauses')
-      safe.set('clause', clause[0]!)
+      safe.set('clause', locationId(clause[0]!))
     }
     if (safe.get('tab') === 'playbook') {
       const stage = query.getAll('stage')
@@ -46,7 +48,7 @@ export function specRoute(value: unknown): string | undefined {
       if (fact.length === 1 && /^[a-zA-Z0-9_.:-]{1,160}$/.test(fact[0]!)) safe.set('fact', fact[0]!)
     } else if (!safe.has('tab')) {
       const locate = query.getAll('locate')
-      if (locate.length === 1 && clauseId.test(locate[0]!)) safe.set('locate', locate[0]!)
+      if (locate.length === 1 && clauseId.test(locate[0]!)) safe.set('locate', locationId(locate[0]!))
     }
     return safe.size ? path + '?' + safe.toString() : path
   } else if (path === '/settings' && ['cua', 'mobile'].includes(query.get('section') ?? '') && Array.from(query).length === 1) {

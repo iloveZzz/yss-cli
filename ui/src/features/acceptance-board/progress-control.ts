@@ -39,7 +39,10 @@ export function verificationCandidates(view: ProgressView, work: Map<string, Wor
     if (saved.has(clause)) held.push(clause)
     else if (!prior.has(clause) && !tasks?.some(reviewedBySelf)) fresh.push(clause)
   }
-  return { ids: (held.length ? held : fresh).slice(0, 1000), continuing: held.length > 0 }
+  // Without a receiver a scoped action can only append unsaved conditions.
+  // Once a receiver is available, continue exactly the previously retained scope.
+  const continuing = held.length > 0 && !(scope && view.receiver === null && fresh.length)
+  return { ids: (continuing ? held : fresh).slice(0, 1000), continuing }
 }
 
 export const activeRun = (run: ProgressRun) => !['waiting','passed','blocked','failed','paused','stopped'].includes(run.phase)

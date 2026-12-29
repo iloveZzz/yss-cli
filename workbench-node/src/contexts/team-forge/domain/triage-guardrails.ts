@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { digest, opaqueId, sha256 } from '../../../protocol.js'
+import { clauseId, mentionedClauseIds } from '../../../protocol/spec-reader.js'
 import type { TriageBindingStatus, TriageLifecycle, TriageMrStatus } from './mr-triage-state-machine.js'
 
 export type { TriageBindingStatus, TriageLifecycle, TriageMrStatus }
@@ -302,15 +303,15 @@ export function detectPromptInjection(textValue: string): boolean {
   return PROMPT_INJECTION_PATTERNS.some(re => re.test(textValue))
 }
 
+function mentionedInSpec(specText: string, eventText: string) {
+  // Without an explicit reference there is no basis to attribute feedback
+  // to the first acceptance condition (which can belong to another FR).
+  const known = new Set(mentionedClauseIds(specText))
+  return mentionedClauseIds(eventText).filter(id => clauseId.test(id) && known.has(id))
+}
+
 export function extractMentionedAcs(specText: string, eventText: string): string[] {
-  const found = new Set<string>()
-  const acMatches = eventText.match(/\bAC-\d{1,3}\b/gi) ?? []
-  for (const m of acMatches) found.add(m.toUpperCase())
-  if (found.size === 0) {
-    const specAcs = specText.match(/\bAC-\d{1,3}\b/gi) ?? []
-    if (specAcs.length > 0) found.add(specAcs[0]!.toUpperCase())
-  }
-  return [...found].slice(0, 12)
+  return mentionedInSpec(specText, eventText).filter(id => !id.startsWith('FR-')).slice(0, 12)
 }
 
 export function asBinding(raw: Record<string, unknown> | null): StoredTriageBinding | null {
@@ -371,7 +372,7 @@ export function extractSpecClauseHighlights(specText: string, maxChars = 12_000)
     if (/^#{1,4}\s/.test(line)) {
       inAcSection = /(AC-|FR-|验收|需求|范围|边界)/i.test(line)
     }
-    if (inAcSection || /\b(?:AC|FR)-\d{1,3}\b/i.test(line)) {
+    if (inAcSection || mentionedClauseIds(line).some(id => clauseId.test(id))) {
       acLines.push(line)
     }
   }
@@ -429,7 +430,8 @@ export async function defaultReadOnlyAnalyzer(input: TriageAnalysisInput): Promi
     }
   }
 
-  const affectedAcs = extractMentionedAcs(input.adoptedSpecText, combined)
+  const mentions = mentionedInSpec(input.adoptedSpecText, combined)
+  const affectedAcs = mentions.filter(id => !id.startsWith('FR-')).slice(0, 12)
   if (input.event.sourceKind === 'ci_failure') {
     return {
       verdict: 'in_spec',
@@ -439,7 +441,7 @@ export async function defaultReadOnlyAnalyzer(input: TriageAnalysisInput): Promi
     }
   }
 
-  const hasExplicitAcOrFr = /\b(?:AC|FR)-\d{1,3}\b/i.test(combined)
+  const hasExplicitAcOrFr = mentions.length > 0
   const hasInlineAnchor = Boolean(input.event.filePath)
   const hasDefectSignal = IN_SPEC_DEFECT_SIGNAL_RE.test(combined)
   if (!hasExplicitAcOrFr && !hasInlineAnchor && !hasDefectSignal) {

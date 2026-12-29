@@ -1,7 +1,7 @@
 import MarkdownIt from 'markdown-it'
 import { example, mentionCollector, tableOwnership } from './reader-mentions.js'
 import { sha256 } from '../../../protocol.js'
-import { excludedClauses, unobserved, type EvidenceStage, type SpecReader } from '../../../protocol/spec-reader.js'
+import { clauseId, excludedClauses, unobserved, type EvidenceStage, type SpecReader } from '../../../protocol/spec-reader.js'
 import { splitTableRow } from '../domain/spec-clauses-parser.js'
 
 const stages = new Map<string, EvidenceStage>([
@@ -27,12 +27,12 @@ function quotation(view: SpecReader, path: string, heading: string, start: numbe
   const basis = main && (/依据|采用版本|材料来源|调研来源|原始反馈|来源与|参考资料/.test(heading) ||
     /^(来源|依据|材料)$/.test(columns[0] ?? ''))
   if (!report && !decision && !basis) return
-  if (!writeback && !report && !decision && /^(?:AC|FR)-/.test(cells[0] ?? '') && !columns.includes('适用条款')) return
-  if (/^(?:FR|AC)-/.test(heading) || columns.some(c => /^(对应需求|验收编号|实测结果|实际观察)$/.test(c))) return
+  if (!writeback && !report && !decision && /^(?:AC-|FR-|AV-AC)/.test(cells[0] ?? '') && !columns.includes('适用条款')) return
+  if (/^(?:FR-|AC-|AV-AC)/.test(heading) || columns.some(c => /^(对应需求|验收编号|实测结果|实际观察)$/.test(c))) return
   const field = (key: string) => cells[columns.indexOf(key)]?.trim()
   const labels = (field('适用条款') ?? field('条款') ?? (writeback ? cells[0] : '') ?? '').replaceAll('`', '').split(/[、，,\s]+/).filter(Boolean)
   const omitted = excludedClauses(original)
-  const clauses = (main || owned) && labels.every(id => /^(FR|AC)(-[A-Z0-9]+)+$/.test(id))
+  const clauses = (main || owned) && labels.every(id => clauseId.test(id))
     ? labels.filter(id => !omitted.has(id)) : []
   const kind = report ? '报告原文' : decision ? '正文记载' : '引用材料'
   const source = path + ' · ' + (heading ? heading + ' · ' : '') + '第 ' + (start + 1) + ' 行'
@@ -124,7 +124,7 @@ export function readObservations(view: SpecReader, text: string, path: string): 
       const labels = field('条款') ?? field('AC') ?? field('验收编号') ?? ''
       const omitted = excludedClauses(line)
       const clauses = labels.split(/[、，,\s]+/).map(s => s.replaceAll('\x60', '')).filter(id => id && !omitted.has(id))
-      if (clauses.some(c => !/^(FR|AC)(-[A-Z0-9]+)+$/.test(c)) || (!clauses.length && !field('场景'))) { clue(); continue }
+      if (clauses.some(c => !clauseId.test(c)) || (!clauses.length && !field('场景'))) { clue(); continue }
       clue(clauses)
       const source = path + ' · 第 ' + (i + 1) + ' 行'
       view.evidence.push({

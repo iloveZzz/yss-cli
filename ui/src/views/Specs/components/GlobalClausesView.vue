@@ -9,6 +9,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCap
 import LoadingRegion from '@/components/LoadingRegion.vue'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import SingleSelect from '@/components/SingleSelect.vue'
+import { requirementBody } from '@yss/protocol/acceptance-criteria'
 import { clauseCells } from '@/domains/markdown'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { expired, type ProjectRecord, type WorkQuery } from '@/services/workbench'
@@ -32,8 +33,9 @@ const router = useRouter()
 function change(patch: Record<string, string | undefined>) {
   void router.replace({ query: { ...route.query, ...patch } })
 }
-const dimension = computed(() => route.query.cDim === 'fr' ? 'fr' : 'ac')
 const text = computed(() => typeof route.query.cQ === 'string' ? route.query.cQ : '')
+const dimension = computed(() => route.query.cDim === 'ac' ||
+  (!route.query.cDim && /^AC-/i.test(text.value.trim())) ? 'ac' : 'fr')
 // Preserve list and bookmark scope until the user changes these filters here.
 const projectIds = computed(() => scopeIds('cProject', props.selection.projectIds))
 const specIds = computed(() => scopeIds('cSpec', props.selection.specIds))
@@ -129,7 +131,7 @@ onScopeDispose(clear)
 function clausePreview(row: GlobalClause) {
   const [first = '', ...tail] = row.summary.split('\n')
   const cells = row.cells ?? clauseCells(first)
-  if (!cells) return row.summary
+  if (!cells) return row.kind === 'fr' ? requirementBody(row) || row.title : row.summary
   const compact = (value: string) => value.replace(/[\s*`：:]/g, '')
   const parts = cells.slice()
   const head = compact(parts[0] ?? '')

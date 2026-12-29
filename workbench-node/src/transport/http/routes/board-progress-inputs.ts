@@ -1,6 +1,6 @@
 import { sha256 } from '../../../protocol.js'
 import type { ProgressChanges } from '../../../protocol/board-progress.js'
-import type { SpecReader } from '../../../protocol/spec-reader.js'
+import { mentionedClauseIds, type SpecReader } from '../../../protocol/spec-reader.js'
 import { delegationTree as git, verificationSources as sources, type VerificationInputs } from '../../../contexts/execution-sandbox/index.js'
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
 import { hash, type Candidate, type Execution, type Session, type State } from './board-progress-model.js'
@@ -82,7 +82,7 @@ function recommendations(view: SpecReader, clauses: string[]) {
     const linked = view.frs.filter(f => ac.frRefs?.includes(f.id))
     const text = [ac, ...linked].flatMap(row => [row.title, row.summary, ...row.cells ?? []]).join(' ').toLowerCase()
     const terms = [...new Set(text.match(/[a-z][a-z0-9_-]{3,39}|[\p{Script=Han}]{3,20}/gu) ?? [])]
-      .filter(term => !/^(?:(?:ac|fr)-|(?:true|false|null|return|class|test|function|验收条件|用户操作|已完成|预期结果)$)/.test(term))
+      .filter(term => !/^(?:(?:ac|fr)-|av-ac\d|(?:true|false|null|return|class|test|function|验收条件|用户操作|已完成|预期结果)$)/.test(term))
     return { id: ac.id, refs: [ac.id, ...linked.map(f => f.id)], text, terms: terms.slice(0, 32) }
   })
   return (path: string, changed: string) => {
@@ -90,10 +90,10 @@ function recommendations(view: SpecReader, clauses: string[]) {
     const material = name + '\n' + changed.toLowerCase()
     // Apply the same ID boundaries as the Spec reader. AC-1 must not
     // recommend a file for AC-10, even if the ID also occurs in a cell.
-    const refs = new Set(material.match(/(?<![a-z0-9_-])(?:ac|fr)(?:-[a-z0-9]+)+(?![a-z0-9_-])/g) ?? [])
+    const refs = new Set(mentionedClauseIds(material))
     for (const rule of rules) {
       if (rule.text.includes(name)) return rule.id + ' 的要求直接提到该文件'
-      const ref = rule.refs.find(id => refs.has(id.toLowerCase()))
+      const ref = rule.refs.find(id => refs.has(id))
       if (ref) return rule.id + ' 关联的编号 ' + ref + ' 出现在文件名或差异中'
     }
     for (const rule of rules) {

@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { plainChannelDraft } from '@yss/protocol/contracts/bot-channel-info'
+import { clauseId, normalizeClauseId } from '@yss/protocol/spec-reader'
 import type { ProgressRequest, ProgressScope } from '@yss/protocol/board-progress'
 import { readBoard, readProgress, submitProgress, progressReceipt } from '@/services/acceptance-board'
 import { readSpec } from '@/services/spec-reader'
@@ -10,10 +11,11 @@ import type { useBots } from './useBots'
 // Only an explicit, standalone imperative. Incidental AC mentions, replies,
 // uploads, questions and ordinary chat must retain their usual semantics.
 export function channelProgressCommand(text:string) {
-  const match = /^(?:请(?:帮我)?|帮我)?(暂停|继续|自动推进|推进并验收|研发并验收|推进|仅验收|只验收|验收)[ \t]*(?:[《「]([^》」\n]{1,160})[》」][ \t]*)?(本版(?:未完成项|验收)?|(?:FR|AC)(?:-[A-Z0-9]+)+)?[。！!]?$/i.exec(text.trim())
+  const match = /^(?:请(?:帮我)?|帮我)?(暂停|继续|自动推进|推进并验收|研发并验收|推进|仅验收|只验收|验收)[ \t]*(?:[《「]([^》」\n]{1,160})[》」][ \t]*)?(本版(?:未完成项|验收)?|AV-AC\d+|(?:FR|AC)(?:-[A-Z0-9]+)+)?[。！!]?$/i.exec(text.trim())
   if (!match || (!match[2] && !match[3])) return
   const [,verb,reference]=match
-  const id=(match[3] ?? '本版').toUpperCase()
+  const id=normalizeClauseId(match[3] ?? '本版')
+  if (!id.startsWith('本版') && !clauseId.test(id)) return
   const scope:ProgressScope = id.startsWith('本版') ? {kind:'all'} :
     id.startsWith('FR-') ? {kind:'requirement', requirement:id} : {kind:'selected', clauses:[id]}
   const control=verb==='暂停' ? 'pause' as const : verb==='继续' ? 'resume' as const : undefined

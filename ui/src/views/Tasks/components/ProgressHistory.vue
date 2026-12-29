@@ -5,6 +5,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import type { ProgressRun } from '@yss/protocol/board-progress'
 import { attemptFinished, type Work } from '@/services/acceptance-board'
 import { precheckNotes } from '../schemas/acceptance'
+import { executionStats, launchReason } from '../schemas/executionStats'
 import { linkedWork, type ProgressIntent } from '../schemas/delivery'
 
 const props = defineProps<{runs:ProgressRun[]; tasks:Work[]}>()
@@ -35,18 +36,7 @@ const events = computed(()=>{
   })
 })
 const jobs = computed(()=>[...new Map(props.runs.flatMap(r=>r.jobs.filter(j=>j.job).map(j=>[j.job,j.status] as const))).values()])
-const trials = computed(()=>{
-  const links=props.runs.flatMap(r=>r.evidence.flatMap(e=>e.receipt && e.trial?[[e.receipt,e.trial] as const]:[]))
-  const distinct=new Map(links)
-  const errors=new Map<string,number>()
-  let cases=0
-  for (const trial of distinct.values()) {
-    cases+=trial.total
-    for (const issue of trial.repeatedErrors ?? []) errors.set(issue.code,(errors.get(issue.code) ?? 0)+issue.count)
-  }
-  return {count:distinct.size,cases,reused:links.filter(([,trial])=>trial.reused).length,
-    errors:[...errors].sort((a,b)=>b[1]-a[1])}
-})
+const trials = computed(()=>executionStats(props.runs))
 const unverified=computed(()=>props.runs.flatMap(r=>r.evidence).filter(e=>
   ['Home 验收','修复后复验'].includes(e.stage) && e.result==='unverified' && !e.experience).length)
 const rules=computed(()=>new Set(props.runs.flatMap(r=>r.jobs.filter(j=>j.job && j.structured).map(j=>j.job))).size)
@@ -72,7 +62,7 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
           <b>{{item.label}} · {{item.single.clause}}</b><span>查看依据</span>
         </button>
         <Collapsible v-else>
-          <CollapsibleTrigger>
+          <CollapsibleTrigger class="event-link">
             <b>{{item.label}} {{item.ids.length}} 条</b>
             <span v-if="item.count">{{item.count}} 项任务</span><ChevronDown aria-hidden="true" />
           </CollapsibleTrigger>
@@ -90,11 +80,41 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
       <span v-if="trials.count">{{trials.count}} 份实测回执 · {{trials.cases}} 用例次</span>
       <span v-if="trials.reused">复用实测 {{trials.reused}} 次</span>
     </footer>
-    <Collapsible v-if="trials.errors.length" class="repeated">
-      <CollapsibleTrigger>重复错误 · {{trials.errors.length}} 种<ChevronDown aria-hidden="true"/></CollapsibleTrigger>
+    <Collapsible v-if="trials.count || trials.starts.length || trials.checked || trials.unknown || trials.mismatches.length || trials.intercepted" class="repeated">
+      <CollapsibleTrigger class="event-link">
+        <span v-if="trials.starts.length || !trials.legacy">本版测试启动 {{trials.starts.length}} 次 · 同输入重复 {{trials.repeats.length}} 次</span>
+        <span v-else>历史回执未记录启动次数</span>
+        <span v-if="trials.checked || trials.mismatches.length">已确认误派发 {{trials.mismatches.length}} 次</span>
+        <span v-else-if="trials.unknown">误派发暂无可靠统计</span>
+        <span v-if="trials.intercepted">派发前拦截 {{trials.intercepted}} 个请求</span>
+        <ChevronDown aria-hidden="true"/>
+      </CollapsibleTrigger>
       <CollapsibleContent>
-        <p v-for="[code,n] in trials.errors" :key="code">{{code}} · {{n}} 用例次</p>
-        <small>按实测回执去重。需先核对共同前提，不能直接推算缺陷数。</small>
+        <small>同版本、范围、测试计划和环境下，首次启动以后的每次启动均计入重复，含必要复验。复用、等待和未启动均不计。</small>
+        <p v-if="trials.legacy">{{trials.legacy}} 份历史回执未纳入启动统计<span v-if="trials.legacyRepeats">，其中 {{trials.legacyRepeats}} 份为相同输入的额外记录</span>。</p>
+        <p v-if="trials.unknown">{{trials.unknown}} 个作业缺少完整派发依据，已排除，无需补录。</p>
+        <button v-for="({prior,start},i) in trials.repeats" :key="i" class="event-link"
+          @click="emit('progress',{action:'history',runs:[...new Set([prior.run,start.run])]})">
+          <b>{{start.runner}} · {{prior.clause}} → {{start.clause}}</b>
+          <span>{{stamp(prior.at)}} → {{stamp(start.at)}} · {{launchReason[start.reason]}}</span>
+        </button>
+        <button v-for="job in trials.mismatches" :key="job.job" class="event-link"
+          @click="emit('progress',{action:'history',runs:[job.run]})">
+          <b>{{job.clause}} · 派发与委托不符</b><span>查看作业 {{job.job.slice(0,8)}}</span>
+        </button>
+        <small>只计已启动且可核对的验收助手作业。共用作业只算一次，历史依据不足的单列。</small>
+      </CollapsibleContent>
+    </Collapsible>
+    <Collapsible v-if="trials.errors.length" class="repeated">
+      <CollapsibleTrigger class="event-link">同类问题 · {{trials.errors.length}} 组<ChevronDown aria-hidden="true"/></CollapsibleTrigger>
+      <CollapsibleContent>
+        <button v-for="[key,issue] in trials.errors" :key="key" class="event-link"
+          @click="emit('progress',{action:'history',runs:[...issue.runs.keys()]})">
+          <b>{{issue.code}} · {{issue.count}} 用例次</b>
+          <span>{{issue.stage}} · 版本组合 {{issue.combination.slice(0,8)}} · 环境 {{issue.environment.slice(0,8)}}</span>
+          <span>查看 {{issue.receipts.size}} 份回执关联的 {{issue.runs.size}} 条验收</span>
+        </button>
+        <small>按工程、受测版本、环境和执行器分别归组，回执去重。同一错误码只提示优先核对共同前提。</small>
       </CollapsibleContent>
     </Collapsible>
   </div>
@@ -103,6 +123,8 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
 .event-link { color:var(--acb-accent); }
 .timeline { padding:15px 18px; font-size:13px; color:var(--acb-muted); }
 .repeated { margin-top:10px; border-top:1px solid var(--acb-line); overflow-wrap:anywhere; }
+.repeated button { max-width:100%; padding:6px 0; }
+.repeated small { display:block; font-size:12px; }
 header, footer, button { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; }
 header, footer { justify-content:space-between; font-size:12px; }
 h3, b { font-weight:600; color:var(--acb-ink); }

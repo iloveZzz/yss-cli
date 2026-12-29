@@ -3,6 +3,7 @@ import { hash, type Execution, type Services, type Session, type State } from '.
 import { load } from './acceptance-board-source.js'
 import { sha256 } from '../../../protocol.js'
 import type { TrialReadback } from '../../../protocol/board-progress.js'
+import { testClauseIds } from '../../../protocol/spec-reader.js'
 
 export type Trial = Awaited<ReturnType<typeof observeNativeTest>> & {readback?:TrialReadback}
 const kind='acceptanceObservation'
@@ -38,16 +39,25 @@ export function original(ctx:Services, identity:string, run:State, receipt:strin
   return row.result as Trial
 }
 
-export function previousObservation(e:Execution,key:string) {
+function previous(e:Execution,key:string,scope:'project'|'home') {
   const book=load(e.ctx,e.identity).progress?.find(b=>b.spec===e.spec && b.version===e.version)
+  let latest:{run:State;at:string;receipt:string}|undefined
   for (const run of book?.runs ?? []) {
     if ((run.homeScope ?? run.binding)!==(e.run.homeScope ?? e.run.binding) ||
         !run.projects.every(p=>e.allowed.has(p))) continue
-    const entry=run.evidence.findLast(ev=>ev.trial?.key===key && ev.trial.scope==='project')
-    if (!entry?.receipt) continue
-    const result=original(e.ctx,e.identity,run,entry.receipt)
-    if (result && !result.issue && result.code!==null) return result
+    const entry=run.evidence.findLast(ev=>ev.trial?.key===key && ev.trial.scope===scope && !ev.trial.reused)
+    if (entry?.receipt && (!latest || entry.at>latest.at)) latest={run,at:entry.at,receipt:entry.receipt}
   }
+  if (!latest) return
+  const result=original(e.ctx,e.identity,latest.run,latest.receipt)
+  if (result && !result.issue && result.code!==null) return result
+}
+
+export const previousObservation=(e:Execution,key:string)=>previous(e,key,'project')
+export function previouslyPartial(e:Execution,key:string) {
+  const trial=previous(e,key,'home')
+  return !!trial && trial.code===0 && !trial.skipped && !!trial.cases.length &&
+    trial.cases.every(c=>c.passed && c.partial && !c.service)
 }
 
 // No watcher or persisted dispatch permission. Only an already running,
@@ -67,7 +77,8 @@ export function followUp(s:Session, completed:State, runs:State[]) {
     !r.pendingCheck && r.projects.every(p=>s.allowed.has(p)))
   for (const r of candidates) if (r.blocker==='changed' && r.checkedInput!==current)
     next.set(r.id,{reason:'其他条款已核实新版本。'})
-  const gaps=candidates.filter(r=>r.blocker==='evidence' && !r.evidence.at(-1)?.experience && r.checkedInput===current)
+  const gaps=candidates.filter(r=>r.blocker==='evidence' && !r.evidence.at(-1)?.experience &&
+    r.evidence.at(-1)?.stage!=='核对验收方式' && r.checkedInput===current)
   const failures=candidates.filter(r=>r.phase==='failed' && r.checkedInput && r.checkedInput!==current)
   if ((!gaps.length && !failures.length) || !s.batch.measured?.size) return next
   for (const ev of completed.evidence) {
@@ -78,7 +89,7 @@ export function followUp(s:Session, completed:State, runs:State[]) {
     const unseen = gaps.filter(r=>!r.evidence.some(prior=>prior.receipt===ev.receipt))
     for (const c of trial.cases) {
       if (c.partial || !c.assertions?.length) continue
-      const refs=c.name.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g)
+      const refs=testClauseIds(c.name)
       const key=hash([project,trial.runner,c.path,c.name]).slice(0,16)
       const ids=new Set(c.assertions.map(a=>a.id))
       for (const r of unseen) {

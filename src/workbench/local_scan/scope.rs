@@ -1,5 +1,7 @@
 // Offline adoption accepts unambiguous FR headings and AC table rows. Ambiguous
 // Markdown stays editable, but must not produce a deceptively complete scope.
+mod paired;
+
 use super::{
     approval::{field, hash, invalid, items},
     materials::Capture,
@@ -61,6 +63,10 @@ fn clause_id(id: &str) -> bool {
             .all(|b| b == b'-' || b.is_ascii_digit() || b.is_ascii_uppercase())
 }
 fn fragments(text: &str) -> Result<BTreeMap<String, Value>> {
+    if let Some(result) = paired::parse(text) {
+        return result;
+    }
+    // Preserve the legacy extractor for previously recorded decisions.
     let mut lines = vec![];
     let mut comment = false;
     let mut fence = None;
@@ -216,7 +222,10 @@ pub(super) fn adopt(
     if ids.is_empty() || ids.len() > 5000 || bound.len() > 500 {
         return Err(invalid("请核实采用的条款与材料范围"));
     }
-    if ids.iter().any(|id| !clause_id(id)) {
+    if ids
+        .iter()
+        .any(|id| !clause_id(id) && !paired::identifier(id))
+    {
         return Err(invalid("仅接受明确的 FR 或 AC 编号"));
     }
     let source = hash(text.as_bytes());

@@ -13,10 +13,11 @@ const groups = computed(() => runGroups(props.runs.filter(r=>r.renewal?.token &&
 <template>
   <div v-for="{change,ready,total} in groups" :key="change.group" class="renewal">
     <div>
-      <b>{{change.branch ? '验收配置待核对' : '验收助手更换了模型'}}<span v-if="ready.length<total">，本次核对前 {{ready.length}} 条，共 {{total}} 条</span><span v-else-if="ready.length>1">，本组只需核对一次</span></b>
-      <small v-if="change.branch">{{change.current}} · {{change.branch}}</small>
+      <b>{{change.currentHome ? '原委托已失效' : change.branch ? '验收配置待核对' : '验收助手更换了模型'}}<span v-if="ready.length<total">，本次核对前 {{ready.length}} 条，共 {{total}} 条</span><span v-else-if="ready.length>1">，本组只需核对一次</span></b>
+      <small v-if="change.currentHome">核对 {{ready[0].projects.length}} 个工程的当前分支和验收助手，确认后只运行验收，不写回代码。</small>
+      <small v-else-if="change.branch">{{change.current}} · {{change.branch}}</small>
       <small v-else>{{change.previous.split('/').at(-1)}} <ArrowRight aria-label="变更为" /> {{change.current.split('/').at(-1)}}</small>
-      <small>原工程、分支和成员已核对 · 仅验收，不写回代码</small>
+      <small v-if="!change.currentHome">原工程、分支和成员已核对 · 仅验收，不写回代码</small>
     </div>
     <Button v-if="canWrite && ready.length" :disabled="busy" @click="emit('progress',{action:'renew',runs:ready.map(r=>r.id)})">
       {{ready.length<total ? '核对前 '+ready.length+' 条' : ready.length>1 ? '核对本组 · '+ready.length+' 条' : '核对 '+ready[0].clause+' 委托'}}

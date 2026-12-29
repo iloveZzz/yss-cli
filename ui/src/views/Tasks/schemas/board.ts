@@ -1,6 +1,7 @@
 import { actionable, assigned, executionIssue, hasPendingRequest, linkedTasks } from '@/features/acceptance-board'
 import { isPrivatePlan, observationResult, workStatus } from '@/services/acceptance-board'
 import type { Work, Decision, Stage, BoardSnapshot, Proof } from '@/services/acceptance-board'
+import { removed } from '@yss/protocol/acceptance-criteria'
 import type { Clause, Evidence, Reader } from '@/services/spec-reader'
 
 export const stages: Stage[] = ['待开始', '进行中', '等待中', '待确认', '已结束']
@@ -15,9 +16,7 @@ export const executor = (t: Work, b: BoardSnapshot) =>
     : (b.channels.find((c) => c.id === t.channel)?.members.find((m) => m.id === t.executor)?.name ??
       t.attempts.find((r) => r.bot === t.executor)?.actor ??
       (t.executor ? '已关联' : '未配置'))
-export const removed = (c: Clause) =>
-  /^(?:本期)?(?:移出|已移出|裁剪|延后|不纳入本期)(?:[\s·：:，、（]|$)/.test(c.title.trim()) ||
-  c.cells?.some((v, i) => /^(本期范围|状态|适用性)$/.test(c.headers?.[i] ?? '') && /^(移出|裁剪|延后|不适用)$/.test(v))
+export { removed }
 export function progress(tasks: Work[], reader: Reader, viewer?:string) {
   const links = linkedTasks(tasks, reader.specId, reader.version, reader.sourcePath ?? reader.title, viewer)
   const issues = new Set(reader.issues?.map(i => i.clauseId))

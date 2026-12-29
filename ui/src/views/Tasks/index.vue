@@ -40,7 +40,11 @@ function selectView(value: string | number) {
 </template>
 
 <style scoped>
-.task-page { display:flex; flex:1; flex-direction:column; min-width:0; min-height:min-content; gap:12px; }
+.task-page {
+  display:flex; flex:1; flex-direction:column; min-width:0; min-height:min-content; gap:12px;
+  /* Overlay scrollbars paint inside the scrollport even with scrollbar-gutter: stable. */
+  padding-inline-end:calc(var(--workbench-scrollbar-size) + 8px);
+}
 .task-nav { container-type:inline-size; flex:1 1 395px; min-width:0; }
 .task-tabs[data-slot] { max-width:100%; overflow:auto; scrollbar-width:none; padding:0; border-radius:0; height:auto; width:100%; gap:20px; justify-content:flex-start; background:none; border:0; }
 .task-tabs :deep([data-slot=tabs-trigger]) { flex:none; background:none; box-shadow:none; border:0; border-radius:0; min-height:40px; padding-inline:3px; font-size:14px; }

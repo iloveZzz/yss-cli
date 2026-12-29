@@ -24,8 +24,9 @@ import {
   Inbox,
   SlidersHorizontal,
 } from '@lucide/vue'
-import { editionActions, editionState, precheckLabels, statusLabel, supplements } from '../schemas/acceptance'
+import { editionActions, editionState, precheckLabels, supplements } from '../schemas/acceptance'
 import AcceptanceResults from './AcceptanceResults.vue'
+import { currentRequirements } from '../schemas/requirements'
 import EditionContext from './EditionContext.vue'
 import ProgressAction from './ProgressAction.vue'
 import RequirementWorkspace from './RequirementWorkspace.vue'
@@ -48,7 +49,7 @@ const props = defineProps<{
   loadingProgress?: boolean
   local: boolean
   savedView?: {identity:string;restore:string}; board: BoardSnapshot; reader?: Reader; view: string; project: string; busy: boolean }>()
-const emit = defineEmits<{ projectChange:[project:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; source:[id:string,clause:string,fact:string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
+const emit = defineEmits<{ projectChange:[project:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; source:[id:string,clause:string,fact?:string,section?:string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
 const selected = defineModel<string[]>('selected', { required: true })
 const spec = defineModel<string>('spec', { required: true })
 const tab = computed(() => (props.view === 'scope' ? 'scope' : props.view === 'inbox' ? 'inbox' : 'team'))
@@ -68,8 +69,9 @@ const router = useRouter()
 const route = useRoute()
 const workspace = ref<InstanceType<typeof RequirementWorkspace>>()
 const resultList = ref<InstanceType<typeof AcceptanceResults>>()
-const browsing = ref(false)
+const browsing = ref(true)
 const resultGroup = ref('')
+const resultClause = ref('')
 function forwardProgress(intent:ProgressIntent) {
   // Keep the current requirement mounted when its first run enables the edition overview.
   if (workspace.value && intent.action==='auto') browsing.value=true
@@ -84,7 +86,10 @@ async function showRequirements(id?:string) {
 }
 function showOverview() {
   browsing.value=false
-  void nextTick(()=>root.value?.querySelector<HTMLElement>('.groups [aria-pressed=true]')?.focus())
+  void nextTick(()=> {
+    const row=root.value?.querySelector<HTMLElement>('[data-result-id][aria-expanded=true]')
+    ;(row ?? root.value?.querySelector<HTMLElement>('.results [aria-pressed=true]'))?.focus()
+  })
 }
 async function switchTab(view: 'team' | 'scope', id?:string) {
   await router.push({ query: { ...route.query, view, work: undefined, request: undefined } })
@@ -168,8 +173,9 @@ const fold = reactive(new Set<string>())
 watch(() => [props.reader?.specId,props.reader?.version] as const, (next,prev) => {
   if (next[0] === prev[0] && next[1] === prev[1]) return
   expanded.value = []
-  browsing.value=false
+  browsing.value=true
   resultGroup.value=''
+  resultClause.value=''
   Object.assign(filters.scope,initial('列表'))
 })
 function accessKey() {
@@ -186,7 +192,7 @@ function rememberView() {
         identity: accessKey(),
         restore: JSON.stringify({
           top: scroller()?.scrollTop ?? 0, expanded:expanded.value,
-          tab: tab.value, browsing:browsing.value, resultGroup:resultGroup.value,
+          tab: tab.value, browsing:browsing.value, resultGroup:resultGroup.value, resultClause:resultClause.value,
           filters, section,
           selected: selected.value,
           spec: spec.value,
@@ -219,8 +225,9 @@ if (restore) {
       selected.value = restore.selected.filter((id: string) => reader.acs.some((c) => c.id === id))
       void nextTick(() => {
         Object.assign(filters.scope, restore.filters.scope)
-        browsing.value=!!restore.browsing
+        browsing.value=restore.browsing!==false
         resultGroup.value=restore.resultGroup ?? ''
+        resultClause.value=restore.resultClause ?? ''
         expanded.value = restore.expanded ?? []
         if (tab.value === restore.tab) void nextTick(() => scroller()?.scrollTo(0, restore.top))
       })
@@ -255,6 +262,7 @@ function filterWork(list: Work[], filter: typeof filters.team, project: string) 
 const matchingPlans = computed(() => filterWork(personalPlans.value, filters.plans, ''))
 const filtered = computed(() => plans.value ? matchingPlans.value : filterWork(teamTasks.value, filters.team, props.project))
 const acs = computed(() => outcomeRows(props.reader ? progress([...props.board.tasks,...(props.board.related ?? [])], props.reader,props.board.actor) : [], runs.value))
+const requirementCount = computed(() => props.reader ? currentRequirements(props.reader).length : 0)
 const validRows = computed(() => acs.value.filter(row => row.valid))
 const labels = computed(() => precheckLabels(validRows.value,props.delivery))
 const planOptions = computed(() => validRows.value.map(({c})=>({value:c.id,label:c.id+' '+c.title,description:c.frRefs?.join(' · ')})))
@@ -277,7 +285,7 @@ function takeOver(ids:string[]) {
 }
 const edition = computed(() => props.delivery ? editionActions(validRows.value, props.delivery) : undefined)
 const hasOverview = computed(() => !!(props.local && props.delivery && props.reader && validRows.value.length &&
-  (edition.value?.runs.length || supplements(props.reader,validRows.value).length)))
+  (edition.value?.runs.length || supplements(props.reader,validRows.value).size)))
 const overview = computed(() => hasOverview.value && !browsing.value && !selected.value.length)
 const focused = computed(() => tab.value==='scope' && !overview.value)
 const visibleRetained = computed(() => {
@@ -285,24 +293,11 @@ const visibleRetained = computed(() => {
   const visible = new Set(workspace.value?.focusRows.map(row=>row.c.id))
   return retained.value.filter(id=>visible.has(id))
 })
-const actions = computed(() => {
-  if (!focused.value) return edition.value
-  if (!props.delivery || !workspace.value) return
-  return editionActions(workspace.value.focusRows.filter(row=>row.valid),props.delivery,false,workspace.value.activeRequirement)
-})
 const primary = computed(() => {
-  const general = actions.value?.primary
-  if (tab.value!=='scope') return general
-  if (overview.value) {
-    if (general?.intent.action!=='renew') return general
-    // After setting aside an exception, offer the original preview for one unambiguous remaining group.
-    if (resultGroup.value!=='待复验' || decisionCount.value!==1 ||
-        !validRows.value.some(row=>row.run && statusLabel(row.run)==='待复验')) return
-    const ids = new Set(general.intent.runs)
-    if (ids.size===exceptions.value.length && exceptions.value.every(r=>ids.has(r.id) && !r.precheckHold && r.renewal?.token))
-      return {...general,label:'核对另外 '+ids.size+' 条委托'}
-    return
-  }
+  if (focused.value) return
+  const general = edition.value?.primary
+  // The visible group owns its preview. Never promote another group's action here.
+  if (tab.value==='scope' && overview.value && general?.intent.action==='renew') return
   return general
 })
 const decisionCount = computed(()=>runGroups(exceptions.value).length)
@@ -439,11 +434,11 @@ function filterStatus(status: string) {
 const visibleTasks = computed(() => filtered.value.filter((t) => accept(t.stage)))
 const totals = computed(() => ({
   team: progressMissing.value ? undefined : scheduled.value.length,
-  scope: props.reader ? new Set(props.reader.frs.map(fr=>fr.id)).size : undefined,
+  scope: props.reader ? requirementCount.value : undefined,
   inbox: progressMissing.value ? undefined : decisionTotal.value,
 }))
 defineExpose({totals,rememberView, activeRequirement:computed(()=>workspace.value?.activeRequirement), outsideIds: () => workspace.value?.outsideIds() ?? [],
-  showFinding: (run:string) => resultList.value?.showFinding(run),
+  showFinding: (run:string, counter:boolean) => resultList.value?.showFinding(run,counter),
   locate: (id:string) => showRequirements(id), showClause: (id:string) => switchTab('scope',id)})
 const kanban = computed(() => f.value.mode === '看板')
 const planGroups = computed(() => {
@@ -533,16 +528,15 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
           <h2 v-else>{{ reader?.title || board.specs[0].title }}</h2>
         </div>
       </div>
-      <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="reader.frs.length" :view="local ? delivery : undefined" />
+      <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="requirementCount" :view="local ? delivery : undefined" />
     </div>
-    <ProgressAction v-if="canStart && primary && validRows.length && !selected.length && !workspace?.selecting"
+    <ProgressAction v-if="canStart && primary && validRows.length && !selected.length"
       :action="primary" :busy="busy" @progress="forwardProgress" />
-    <ProgressAction v-if="focused && canStart && actions?.pause" :action="actions.pause" :busy="busy" @progress="emit('progress',$event)" />
     <div v-if="reader?.version && (!focused || loadingProgress || !delivery || visibleRetained.length)" class="acb-line summaryline" role="status">
       <LoadingIndicator v-if="loadingProgress" active label="正在核对本版进度…" />
       <template v-else-if="local && delivery && validRows.length">
         <b v-if="!focused && statusMessage">{{statusMessage}}</b>
-        <ProgressAction v-if="!focused && canStart && actions?.pause" :action="actions.pause" :busy="busy" @progress="emit('progress',$event)" />
+        <ProgressAction v-if="!focused && canStart && edition?.pause" :action="edition.pause" :busy="busy" @progress="emit('progress',$event)" />
         <button v-if="visibleRetained.length && canWrite" class="accent" title="查看范围或撤回"
           @click="emit('progress',{action:'prepare',scope:selectedScope(visibleRetained)})">已保留 {{visibleRetained.length}} 条 · 未派发<ChevronRight /></button>
         <span v-else-if="!focused && retained.length">本版已保留 {{retained.length}} 条 · 未派发</span>
@@ -551,7 +545,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
         <span v-if="decisionCount && overview && tab==='scope'">{{decisionCount}} 组 · 涉及 {{exceptions.length}} 条</span>
         <button v-else-if="decisionCount" class="accent" @click="selectDecisions">{{decisionCount}} 组待决定 · {{exceptions.length}} 条<ChevronRight /></button>
         <span v-if="validRows.length!==acs.length">另有 {{acs.length-validRows.length}} 条移出或待核实</span>
-        <strong><progress aria-label="本版验收通过" :value="allPassed" :max="validRows.length" /> {{allPassed}} / {{validRows.length}} 通过</strong>
+        <strong><progress aria-label="已通过的有效验收条件" :value="allPassed" :max="validRows.length" /> {{allPassed}} / {{validRows.length}} 条条件通过</strong>
         </template>
       </template>
       <span v-else-if="!validRows.length">本版暂无有效验收条件</span>
@@ -559,7 +553,9 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     </div>
   </header>
   <template v-if="tab==='scope' && !loadingProgress">
-    <AcceptanceResults v-if="reader && overview" ref="resultList" v-model="resultGroup" :reader="reader" :entries="validRows" :labels="labels" :can-write="canWrite" :busy="busy"
+    <AcceptanceResults v-if="reader && overview" ref="resultList" v-model="resultGroup" v-model:clause="resultClause"
+      :reader="reader" :entries="validRows" :labels="labels" :can-write="canWrite" :busy="busy"
+      @source="(id,clause,fact)=>emit('source',id,clause,fact)"
       @progress="emit('progress',$event)" @show-requirements="showRequirements" />
     <template v-else-if="reader">
     <button v-if="hasOverview && !selected.length" class="back-overview" @click="showOverview"><ListFilter />按原因查看</button>
@@ -567,7 +563,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       :can-write="canWrite" :local="local" v-model:query="filters.scope.q" v-model:status="filters.scope.status"
       v-model:current="filters.scope.filter" v-model:selected="selected" v-model:expanded="expanded"
       @open="emit('open',$event)" @progress="forwardProgress" @clause="emit('clause',$event)"
-      @source="(id,clause,fact)=>emit('source',id,clause,fact)"
+      @source="(id,clause,fact,section)=>emit('source',id,clause,fact,section)"
       @records="showWork=false; switchTab('team')" @compose="emit('compose',$event)" @single="(mode,id)=>emit('single',mode,id)" />
     </template>
     <div v-else class="acb-empty">

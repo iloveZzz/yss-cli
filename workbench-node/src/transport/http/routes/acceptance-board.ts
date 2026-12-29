@@ -627,7 +627,7 @@ function registerBoardOrigin(ctx: Context) {
         !rule ||
         !project ||
         !rule.projects.includes(project) ||
-        /(?:AC|FR)-|规格|\bspec\b|旧版/i.test(prompt))
+        /(?:AC|FR)-|AV-AC\d|规格|\bspec\b|旧版/i.test(prompt))
     )
       return
     if (!tag && (!cap?.tools.receive || !cap.hostCanAssign || cap.busy || cap.blocked || cap.folderScope === 'blocked')) return

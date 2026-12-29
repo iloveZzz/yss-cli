@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type Rout
 import { Ellipsis, Inbox, Users, RefreshCw, Plus, SlidersHorizontal, ArrowLeft, X, LockKeyhole, ArrowUpRight } from '@lucide/vue'
 import SingleSelect from '@/components/SingleSelect.vue'
 import { Button } from '@/components/ui/button'
+import DrawerTitle from './DrawerTitle.vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import CollaborationSettings from './CollaborationSettings.vue'
@@ -113,8 +114,8 @@ function configureChannel() {
 const readingIds = computed(() => {
   const entry = props.reading
   if (!entry) return []
-  return entry.doc.acs.filter(c => !removed(c) && c.frRefs?.length &&
-    (entry.requirement ? c.frRefs.includes(entry.clause) : c.id === entry.clause)).map(c => c.id)
+  return progress([],entry.doc).filter(({valid,c}) => valid &&
+    (entry.requirement ? c.frRefs?.includes(entry.clause) : c.id === entry.clause)).map(({c}) => c.id)
 })
 const readable = computed(() => props.reading?.doc.version && !readError.value &&
   data.value?.specs.some(s => s.id === props.reading?.doc.specId))
@@ -151,6 +152,7 @@ function pruneProgress() {
 }
 watch(data, pruneProgress)
 const intake = ref<InstanceType<typeof BoardIntake>>()
+const correction = ref<InstanceType<typeof ScopeCorrection>>()
 const preparing = computed(() => mode.value === '准备 Bot 草稿' && intake.value?.brief !== false)
 function forgetRegistration(key: string) {
   for (const [id, session] of drafts) {
@@ -173,7 +175,7 @@ async function checkRequest() {
   }
   if (id && cmd?.action.kind === 'create') finishCreate(id, cmd.action, cmd.key)
   else if (id && ((cmd?.action.kind === 'move' && mode.value === '调整上级') ||
-    (cmd?.action.kind === 'bind' && mode.value === '更正范围'))) back()
+    (cmd?.action.kind === 'bind' && mode.value === '更正范围'))) returnToParent()
 }
 const mode = ref('')
 const nonce = ref(0)
@@ -259,7 +261,7 @@ async function executeDelivery(operation:ProgressOperation, fromRow=false) {
   if (['auto','start','prepare'].includes(operation.action) && !props.reading) {
     selected.value = remainingSelection(selected.value,[...accepted,...(delivery.value.retained ?? [])],fromRow)
   }
-  if (mode.value === progressMode && progressPanel.value?.mode !== 'runs') back()
+  if (mode.value === progressMode && progressPanel.value?.mode !== 'runs') returnToParent()
   if (operation.action === 'auto' && mode.value === '交办任务' && accepted.size) close()
   if (['auto','start'].includes(operation.action) && accepted.size && !props.reading && !origin.value) {
     if (accepted.size===1) acceptedClause.value = [...accepted][0]
@@ -470,9 +472,9 @@ async function findingSaved(command:Extract<BoardAction,{kind:'finding'}>, id:st
   const task = current()
   if (!task) return
   // Stay in nested task and evidence views. Only follow a direct save on this edition's results.
-  if (counter && !props.reading && props.view==='scope' && !stack.value.length && (!mode.value || panel?.mode==='finding') &&
+  if (!props.reading && props.view==='scope' && !stack.value.length && (!mode.value || panel?.mode==='finding') &&
     task.scope?.spec===reader.value?.specId && command.version===reader.value?.version) {
-    const saved = await rows.value?.showFinding(command.run)
+    const saved = await rows.value?.showFinding(command.run,counter)
     if (!current()) return
     if (saved) {
       if (panel) focus.value = saved
@@ -559,10 +561,19 @@ function remember(): BoardFrame {
   }
 }
 const stack = ref<BoardFrame[]>([])
+// A confirmation inside a drawer is one step above its form, not a new board frame.
+const localBack = computed(() => {
+  const plan = progressDrawer.value?.plan
+  if (plan?.withdrawing) return { label: '返回准备清单', run: plan.cancelWithdrawal }
+  if (correction.value?.review) return { label: '返回修改', run: correction.value.edit }
+  if (work.value?.adding) return { label: '返回计划 #' + task.value?.number, run: work.value.closeChild }
+  const editor = intake.value
+  if (editor?.review && !editor.direct) return { label: '返回填写', run: editor.back }
+  if (editor?.transferred) return { label: '返回 Bot 草稿', run: editor.back }
+  return undefined
+})
 const backLabel = computed(() => {
-  if (work.value?.adding) return '返回计划 #' + task.value?.number
-  if (intake.value?.review && !intake.value.direct) return '返回填写'
-  if (intake.value?.transferred) return '返回 Bot 草稿'
+  if (localBack.value) return localBack.value.label
   const prior = stack.value.at(-1)
   if (!prior) return ''
   if (prior.mode === 'task') {
@@ -576,6 +587,12 @@ const backLabel = computed(() => {
     prior.progressPanel?.mode==='prepare' ? '返回准备清单' : '返回执行详情'
   if (prior.mode === '建个人计划') return '返回计划编辑'
   return prior.editor?.brief ? '返回 Bot 草稿' : '返回交办任务'
+})
+const returnLabel = computed(() => {
+  if (backLabel.value) return backLabel.value
+  if (linkedParent()) return '返回 ' + (crossing?.saved.trail.at(-1)?.clause || '需求与验收')
+  if (recordReturn()) return '返回工作记录'
+  return '返回' + (props.reading ? '规格' : props.view === 'scope' ? '需求与验收' : props.view === 'team' ? '执行记录' : '我的事项')
 })
 const task = computed(() => data.value?.tasks.find((t) => t.id === taskId.value))
 // Opening another task's original version must not change the outer list's source or selection.
@@ -808,7 +825,7 @@ function returnFocus() {
 let sheetPosition: number | undefined
 function backThroughSheet() {
   if (!mode.value || sheetPosition === undefined || !(window.history.state?.position < sheetPosition)) return
-  if (!backLabel.value && route.query.work && !props.reading && !writing.value) {
+  if (!backLabel.value && route.query.work && !props.reading && !writing.value && !advancing.value) {
     close(true)
     return
   }
@@ -844,8 +861,10 @@ function recordReturn() {
 }
 function back() {
   if (writing.value || advancing.value) return
-  if (work.value?.adding) return work.value.closeChild()
-  if ((intake.value?.review && !intake.value.direct) || intake.value?.transferred) return intake.value.back()
+  if (localBack.value) return localBack.value.run()
+  returnToParent()
+}
+function returnToParent() {
   const prior = stack.value.pop()
   if (!prior) {
     if (linkedParent()) return router.back()
@@ -976,7 +995,7 @@ async function action(a: BoardAction, t = task.value, key?: string) {
   }
   if (id && mode.value && data.value?.tasks.some((w) => w.id === id)) {
     if (a.kind === 'create' && key) return finishCreate(id,a,key)
-    if (a.kind === 'move' || a.kind === 'bind') return back()
+    if (a.kind === 'move' || a.kind === 'bind') return returnToParent()
     if (a.kind === 'answer') target.value = a.id + '/' + a.decision
     nonce.value++
     mode.value = 'task'
@@ -1029,7 +1048,7 @@ function beginSelf(ids:string[], independent = false, review = true, fromBot = f
   const first = selfRows.value[0]
   if (!first || !selfOptions.value.some(o => o.value === selfPrimary.value) ||
       !b.projects.some(p => p.id === selfProject.value) || selfRows.value.length !== ids.length) return
-  const subject = first.title.replace(/^(?:AC|FR)(?:-[A-Z0-9]+)+[\s:：·-]*/i,'').trim()
+  const subject = first.title.replace(/^(?:AV-AC\d+|(?:AC|FR)(?:-[A-Z0-9]+)+)[\s:：·-]*/i,'').trim()
   const requirement = doc.frs.find(f=>f.id===selfPrimary.value)?.title.trim()
   const name = ids.length===1 && subject && subject.length<=28 ? subject : requirement || subject || '所选条款'
   const label = ids.length===1 ? first.id : selfPrimary.value+' · '+ids.length+' 条'
@@ -1052,13 +1071,14 @@ function compose(next: string, parent?: Work) {
 function clause(id: string) {
   show('clause', task.value?.id, id)
 }
-function source(id: string, c?: string, fact?: string) {
+function source(id: string, c?: string, fact?: string, section?: string) {
   const link = props.reading ? route.fullPath : router.resolve({
     path: '/tasks', query: { ...route.query, view: props.view, work: task.value?.id, request: target.value || undefined },
   }).fullPath
   visit({
     path: '/specs/' + (team.value ? 'team/' : '') + encodeURIComponent(id),
-    query: { tab: fact ? 'playbook' : 'clauses', clause: c, fact, return: link },
+    query: section && !team.value ? { section, return: link } :
+      { tab: fact ? 'playbook' : 'clauses', clause: c, fact, return: link },
   }, link)
 }
 function bot(next: string, a?: Attempt) {
@@ -1190,14 +1210,9 @@ async function saveChannel(settings:ChannelSettings) {
   >
     <SheetContent v-if="data" class="acb-sheet" :class="{'compact-settings':mode==='协作设置'}" @pointer-down-outside.prevent="back" @escape-key-down.prevent="back" @close-auto-focus.prevent="returnFocus">
       <SheetHeader>
-        <Button v-if="backLabel" class="acb-back accent" variant="ghost" :disabled="writing" @click="back"><ArrowLeft />{{backLabel}}</Button>
-        <Button v-else-if="linkedParent()" class="acb-back accent" variant="ghost" :disabled="writing" @click="back">
-          <ArrowLeft />返回 {{ crossing?.saved.trail.at(-1)?.clause || '需求与验收' }}
-        </Button>
-        <Button v-else-if="recordReturn()" variant="ghost" @click="back"><ArrowLeft />返回工作记录</Button>
-        <Button v-else-if="mode !== '协作设置'" class="acb-back accent" variant="ghost" :disabled="writing" @click="back"
-          :title="'返回'+(reading ? '规格' : view==='scope' ? '需求与验收' : view==='team' ? '执行记录' : '我的事项')">
-          <ArrowLeft /><span class="sr-only">返回{{ reading ? '规格' : view==='scope' ? '需求与验收' : view==='team' ? '执行记录' : '我的事项' }}</span>
+        <Button class="acb-back accent" variant="ghost" :disabled="writing || advancing"
+          :aria-label="returnLabel" :title="returnLabel" @click="back">
+          <ArrowLeft /><span class="acb-destination">{{ returnLabel }}</span><span class="acb-short-back">返回</span>
         </Button>
         <SheetTitle>{{ sheetTitle }}</SheetTitle>
         <SheetDescription class="ms-auto inline-flex items-center gap-1">
@@ -1208,7 +1223,7 @@ async function saveChannel(settings:ChannelSettings) {
       >
       <div v-if="error" role="alert">{{ error }} <Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
       <small v-if="handoff" role="status">{{ handoff }}</small>
-      <p v-if="dispatching" role="status">正在核对原请求和执行回执…</p>
+      <p v-if="dispatching || advancing" role="status">正在核对原请求和执行回执…</p>
       <div v-if="deliveryHint && (mode === progressMode || mode === '交办任务' || mode === 'clause' || !!task)" role="status" class="acb-line">
         {{deliveryHint}}<Button variant="outline" @click="readDelivery">刷新执行记录</Button>
       </div>
@@ -1294,11 +1309,11 @@ async function saveChannel(settings:ChannelSettings) {
         />
         <p v-else role="alert">原任务不可用，请核对访问权限。</p>
       </template>
-      <ScopeCorrection v-else-if="mode === '更正范围' && task && canWrite" :task="task" :board="data" :team="team"
+      <ScopeCorrection ref="correction" v-else-if="mode === '更正范围' && task && canWrite" :task="task" :board="data" :team="team"
         :busy="writing || dispatching || !!uncertain" @cancel="back" @bind="action" />
       <div v-else-if="mode === 'clause'" class="acb-scroll" tabindex="-1">
         <template v-if="ac && detailReader && (!task || task.scope?.version === detailReader.version)">
-          <h3>{{ ac.c.title }}</h3>
+          <DrawerTitle :title="ac.c.title" />
           <div class="acb-line">
             <b class="acb-badge">{{ deliveryEnabled && !pageDelivery ? '进度待核实' : currentClause?.outcome ?? ac.status }}</b>
             <small>{{ ac.c.frRefs?.join(' · ') }} · {{ ac.work.length }} 项工作</small>

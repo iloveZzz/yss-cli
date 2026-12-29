@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { AC_ID_BODY, EXTERNAL_HEADER_RE, FR_ID_BODY } from '@yss/protocol/spec-reader'
 import { citationToken, installAssistantCitationRules, type AssistantCitationRenderState } from './assistant-citation-markdown'
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false })
@@ -23,10 +24,12 @@ type MarkdownEnvironment = MarkdownOptions & {
   inAcceptanceSection?: boolean
   acceptanceDepth?: number
   inTableHead?: boolean
+  externalReferences?: boolean
 }
-const MD_FR_ID_RE = /^(?:FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+)/
-const MD_AC_ID_RE = /^(?:AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)/
-const MD_COMBINED_RE = /^(FR(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+)\s*\/\s*(AC(?:-[A-Z][A-Z0-9]*)*-[A-Z]?\d+|AV-AC\d+)/
+const idBoundary = '(?=$|[\\s·:：—–（(【-])'
+const MD_FR_ID_RE = new RegExp('^' + FR_ID_BODY + idBoundary)
+const MD_AC_ID_RE = new RegExp('^' + AC_ID_BODY + idBoundary)
+const MD_COMBINED_RE = new RegExp('^(' + FR_ID_BODY + ')\\s*[/／]\\s*(' + AC_ID_BODY + ')' + idBoundary)
 const MD_WRITEBACK_SECTION_RE = /(?:实测结果|实测回写|实测验证|实测记录|实测矩阵|闭环实测|补验[\s\S]*实测|验收结果回写|测试回写|运行实测|回写记录)/
 const MD_ACCEPTANCE_SECTION_RE = /(?:验收|acceptance|\bAC\b)/i
 function claimClauseId(env: MarkdownEnvironment, id: string): boolean {
@@ -43,6 +46,14 @@ function extractInlinePlain(token: { children?: Array<{ content?: string }> | nu
   return (token.content ?? '').trim()
 }
 installAssistantCitationRules(markdown, env => (env as MarkdownEnvironment).assistantCitations)
+
+// Keep raw HTML disabled. Only plain break markers in documents are layout,
+// never tags with attributes or characters inside code spans or fenced examples.
+markdown.renderer.rules.text = (tokens, index, _options, rawEnv) => {
+  const value = markdown.utils.escapeHtml(tokens[index]?.content ?? '')
+  const env = rawEnv as MarkdownEnvironment
+  return env.documentPreview || env.staticExternalLink ? value.replace(/&lt;br\s*\/?&gt;/gi, '<br>') : value
+}
 
 markdown.renderer.rules[citationToken] = (tokens, index, _options, rawEnv) => {
   const number = tokens[index]?.meta?.number
@@ -195,6 +206,7 @@ markdown.renderer.rules.table_open = (tokens, index, options, rawEnv, renderer) 
   if (env.documentPreview) {
     // Markdown-it opens the table, head, row, and first cell before its inline text.
     const firstHeader = tokens[index + 4]?.children?.map((child) => child.content).join('').trim() ?? ''
+    env.externalReferences = EXTERNAL_HEADER_RE.test(firstHeader)
     if (/^(?:编号|序号|标识|(?:验收|需求|规则|场景|用例)编号|id|ac|fr)$/i.test(firstHeader)) {
       tokens[index]?.attrSet('class', 'document-table-identifiers')
     }
@@ -242,7 +254,7 @@ markdown.renderer.rules.tr_open = (tokens, index, options, rawEnv, renderer) => 
   const env = rawEnv as MarkdownEnvironment
   const token = tokens[index]
   if (env.documentPreview && token?.map) token.attrSet('data-source-line', String(token.map[0] + 1))
-  if (env.documentPreview && !env.inTableHead && !env.inResultWriteback) {
+  if (env.documentPreview && !env.inTableHead && !env.inResultWriteback && !env.externalReferences) {
     // Look ahead to the first td's inline token
     let cellInline: string | undefined
     for (let i = index + 1; i < Math.min(tokens.length, index + 8); i++) {
@@ -277,6 +289,20 @@ markdown.renderer.rules.tr_open = (tokens, index, options, rawEnv, renderer) => 
 markdown.renderer.rules.paragraph_open = (tokens, index, options, rawEnv, renderer) => {
   const env = rawEnv as MarkdownEnvironment
   const token = tokens[index]
+  // An empty, named anchor immediately before a heading keeps old chapter
+  // links usable after regrouping. Carry only its name, never arbitrary HTML.
+  if (env.documentPreview && token?.level === 0) {
+    const inline = tokens[index + 1]
+    const end = tokens[index + 2]
+    const next = tokens[index + 3]
+    const alias = inline?.content.match(/^<a id="([\p{L}\p{N}_-]{1,160})"><\/a>$/u)?.[1]
+    if (alias && end?.type === 'paragraph_close' && next?.type === 'heading_open') {
+      next.attrSet('data-heading-alias', alias)
+      inline.children = []
+      end.hidden = true
+      return ''
+    }
+  }
   if (env.documentPreview && token?.map) token.attrSet('data-source-line', String(token.map[0] + 1))
   if (env.markStandaloneStrong && tokens[index]?.level === 0) {
     // Plain trailing text is invisible to CSS :only-child, e.g. "**Result**: passed".

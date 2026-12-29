@@ -65,6 +65,10 @@ export type ProgressPhase =
   | 'paused'
   | 'stopped'
 export type ProgressJob = {
+  /** Recorded on a live review only. Absent on old or unverifiable jobs. */
+  dispatch?: 'checked' | 'mismatch' | 'noModel'
+  /** A preflight rejection is not a model start. One mark per original request. */
+  intercepted?: boolean
   /** Local rule check in a live authorized job, before dispatching a model. */
   structured?: boolean
   /** Reference to a completed review, never an extra dispatch. */
@@ -82,7 +86,17 @@ export type TrialReadback = {
   after:Record<string,Record<string,number|boolean>>
   screenshots:{name:string;digest:string}[]
 }
+/** One test-runner launch, including launches interrupted before a receipt. */
+export type TestStart = {
+  key:string
+  at:string
+  runner:string
+  project:string
+  reason:'counterexample'|'followUp'|'browser'|'request'|'prepare'
+  receipt?:string
+}
 export type ProgressTrial = {
+  via?: 'started'|'batch'|'project'|'waiting'|'shared'|'suite'|'unavailable'
   key:string
   project:string
   runner:string
@@ -90,6 +104,8 @@ export type ProgressTrial = {
   environment:string
   plan?:string
   repeatedErrors?:{code:string; count:number}[]
+  /** Single occurrences may form a group across different plans on the same input. */
+  singleErrors?:string[]
   total:number
   partial:number
   service?:number
@@ -98,7 +114,7 @@ export type ProgressTrial = {
   reused:boolean
 }
 export type ProgressEvidence = {
-  /** Objective checks complete. A named role must still report their experience. */
+  /** This role must report their own experience. A human-only AC has no test receipt. */
   experience?: string
   trial?:ProgressTrial
   missing?:number[]
@@ -126,7 +142,7 @@ export type ProgressRun = {
   gapUpdate?: { group: string; projects: string[]; model?: string }
   taskRevision?: number
   /** An explicit comparison, limited to an unchanged original inspection scope. */
-  renewal?: { group: string; previous: string; current: string; token?: string; branch?: string }
+  renewal?: { group: string; previous: string; current: string; token?: string; branch?: string; currentHome?: true }
   /** A verified historical receipt. Never counted as a current pass. */
   priorPass?: boolean
   /** Recommendation only. An input change alone does not suggest a batch rerun. */
@@ -153,6 +169,7 @@ export type ProgressRun = {
   updated: string
   projects: string[]
   jobs: ProgressJob[]
+  testStarts?:TestStart[]
   evidence: ProgressEvidence[]
 }
 export type Preparation = {

@@ -12,7 +12,7 @@ import {
   type Board, type Execution, type Services, type Session, type State,
 } from './board-progress-model.js'
 import { assignments, bind, progressRequest } from './board-progress-config.js'
-import { gapPreview, heldForRecheck, modelRenewal, priorGap, reviewActions, setupRenewal, testGroup, type HomeSnapshot } from './board-progress-renewal.js'
+import { gapPreview, heldForRecheck, priorGap, reviewActions, renewal, testGroup, type HomeSnapshot } from './board-progress-renewal.js'
 import { assertAutomatic, resolveAutomatic } from './board-progress-autonomy.js'
 import { busyChannels, waitForChannel } from './board-progress-bots.js'
 import { projectStatus, registerProgressDetails, verifyBindings } from './board-progress-detail.js'
@@ -238,6 +238,12 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         if (!run || !active(run)) return
         const execution = snapshot(s, run, controller)
         try {
+          if (s.batch?.dispatchMismatch) {
+            run.phase='paused'
+            run.reason='本批验收作业与委托不符，已暂停后续派发。'
+            execution.save()
+            return
+          }
           run.phase = s.binding.home ? await advanceHome(execution) : await advance(execution)
           if (!s.binding.home && run.phase === 'passed')
             run.reason = run.step === 'actual' ? '已写回本地工程并通过独立复验' : '当前工程已通过独立实测，无需写回'
@@ -468,7 +474,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
           const task = before.tasks.find(t => t.id === prior?.task)
           const input = (await snapshot(candidate)).digest
           const change = prior && task && attached(before, prior) &&
-            (modelRenewal(prior, candidate, task, input) ?? setupRenewal(prior,candidate,task,input,previous!.runs))
+            renewal(prior,candidate,task,input,previous!.runs)
           if (!prior || !change?.token || change.token !== command.currentTargets?.[prior.id] ||
               renewalGroup && renewalGroup !== change.group) conflict(staleRenewal)
           renewalGroup = change.group
@@ -594,6 +600,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       const combination = combinations.get(clause)!
       const run = current ? structuredClone(current) : proposal(s, clause)
       const original = board.tasks.find(t => t.id === plan.task)
+      if (current && heldForRecheck(current,original)) s.batch!.recheck=current.id
       const existing = s.binding.targets.find(t => t.host.channel === original?.channel &&
         (!original.executor || original.executor === 'human' || original.executor === t.host.bot))
       if (existing) run.owner = { channel: existing.host.channel, bot: existing.host.bot }
@@ -676,6 +683,11 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       return []
     }
     const accepted = queue.map((r) => r.clause)
+    // Only include active grants from this request. Stopping an AC removes
+    // its class hints as well. No additional launch or review is scheduled.
+    if (queue.length>1) common.batch.together = binding=>queue
+      .filter(r=>r.binding===binding && grants.get(r.id)===binding && !r.counterexamples?.length && !r.followUp)
+      .map(r=>r.clause)
     startFirstChecks(queue,batch)
     if (retained.length) keepWaiting(board)
     finishPreparation(board, key, command, accepted, retained)

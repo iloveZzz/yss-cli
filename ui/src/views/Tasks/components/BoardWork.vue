@@ -2,6 +2,7 @@
 import { computed, reactive, ref, shallowRef, watch, nextTick, onMounted } from 'vue'
 import { Ellipsis, Bot, ChevronRight, Layers, ListChecks, BookOpen, ArrowRight, Clock, Plus } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import DrawerTitle from './DrawerTitle.vue'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import BoardIntake from './BoardIntake.vue'
 import type { ProgressDraft } from '../hooks/boardReturn'
@@ -40,6 +41,9 @@ const emit = defineEmits<{
   rebind: []
 }>()
 const t = computed(() => props.task)
+const projectNames = computed(() => t.value.projects.map(id =>
+  props.board.projects.find(project => project.id === id)?.name).filter(Boolean).join('、'))
+const titleExpanded = ref(false)
 const kids = computed(() => props.board.tasks.filter((c) => c.parent === t.value.id))
 const unfinishedChildren = computed(() => kids.value.filter(c => c.stage !== '已结束').length)
 const parent = computed(() => props.board.tasks.find((c) => c.id === t.value.parent))
@@ -223,7 +227,7 @@ function closeChild() {
   void nextTick(() => childButton.value?.focus())
 }
 const inputs = reactive({
-  adding,
+  adding, titleExpanded,
   supplement, uncovered, question, options, handoff,
   reviewer, recipient, forward, branch, agreement, bindChannel, candidate, corrections, redirects,
 })
@@ -371,21 +375,22 @@ function sendReview() {
 }
 </script>
 <template>
-  <div ref="scroller" class="acb-scroll" tabindex="-1">
+  <div ref="scroller" class="acb-scroll work-detail" tabindex="-1">
     <p v-if="missing" data-request="missing" tabindex="-1" role="alert">指定问题已失效或不可见，请核对原请求。</p>
 
-    <div v-if="t.scope" class="accent"><Layers /> <template v-if="managed">{{ board.specs.find(s => s.id === t.scope?.spec)?.title }} · </template>{{ t.scope.primary }} · {{ t.scope.version.slice(0, 12) }}</div>
-    <details v-if="t.title.length > 60">
-      <summary>{{ t.title.slice(0, 46) }}… · 查看全文</summary>
-      <p>{{ t.title }}</p>
-    </details>
-    <h3 v-else>{{ t.title }}</h3>
-    <small
-      >{{ t.projects.map((id) => board.projects.find((p) => p.id === id)?.name).join('、') }} ·
-      {{ executor(t, board) }}</small
-    >
-    <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p>{{ t.product }}</p></details>
-    <small v-if="t.deliveryHistory">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
+    <header class="work-heading">
+      <small v-if="t.scope" class="acb-line">
+        <Layers aria-hidden="true" />
+        <template v-if="managed">{{ board.specs.find(s => s.id === t.scope?.spec)?.title }} · </template>
+        {{ t.scope.primary }} · {{ t.scope.version.slice(0, 12) }}
+      </small>
+      <DrawerTitle v-model:expanded="titleExpanded" :title="t.title" />
+      <dl>
+        <template v-if="projectNames"><dt>工程</dt><dd>{{ projectNames }}</dd></template>
+        <dt>执行</dt><dd>{{ executor(t, board) }}</dd>
+      </dl>
+    </header>
+    <small v-if="t.deliveryHistory" class="work-history">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
     <BoardStatus v-else :task="t" :next-shown-below="earlierWait || currentDelivery?.some(item => item.notes.some(note=>note.text===t.next))">
       <details v-if="earlierWait"><summary>查看原等待说明</summary><p class="whitespace-pre-line">{{t.next}}</p></details>
       <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
@@ -437,9 +442,13 @@ function sendReview() {
       <Button v-else-if="!managed && ended && manage" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
         >续办原目标</Button
       >
-        <span class="grow" />
+        <div v-if="manage && !ended && !t.hidden" class="acb-line work-reminder">
+          <Button variant="ghost" @click="run({kind:'remind',done:t.personal || t.hasReminder ? !t.reminderDone : false})">{{
+            t.personal || t.hasReminder ? t.reminderDone ? '恢复提醒' : '处理提醒' : '提醒我'
+          }}</Button><small>仅自己可见 · 不改进度</small>
+        </div>
         <DropdownMenu v-if="t.scope || t.log.length || t.attempts.length || (t.personal && manage)" :modal="false">
-          <DropdownMenuTrigger aria-label="更多操作" data-return-id="more" class="p-2 rounded-md hover:bg-muted"><Ellipsis /></DropdownMenuTrigger>
+          <DropdownMenuTrigger aria-label="更多操作" data-return-id="more" class="work-more rounded-md hover:bg-muted"><Ellipsis /></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem v-if="manage && t.personal && !delivering" @select="emit('move')">调整上级</DropdownMenuItem>
             <DropdownMenuItem v-if="manage && t.scope && !ended && !t.personal && !delivering" @select="emit('rebind')">更正范围</DropdownMenuItem>
@@ -448,11 +457,7 @@ function sendReview() {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div v-if="manage && !ended && !t.hidden" class="acb-line">
-        <Button variant="ghost" @click="run({kind:'remind',done:t.personal || t.hasReminder ? !t.reminderDone : false})">{{
-          t.personal || t.hasReminder ? t.reminderDone ? '恢复提醒' : '处理提醒' : '提醒我'
-        }}</Button><small>仅自己可见 · 不改进度</small>
-      </div>
+      <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p class="preserve">{{ t.product }}</p></details>
       <details v-if="canChangeOwner">
         <summary>更换负责人</summary>
         <div class="acb-box">
@@ -673,7 +678,7 @@ function sendReview() {
         <BoardIntake v-if="adding && t.personal && mayRead" inline mode="建个人计划" :team="team" :board="board" :reader="source"
           :busy="busy || stale" :parent="t" :selected="[]" :drafts="drafts" :origin="t.id"
           @cancel="closeChild" @adjust="emit('child')" @create="(a,k) => emit('create',a,k)" />
-        <button v-else ref="childButton" class="acb-line accent self-start" @click="addChild"><Plus />添加子任务</button>
+        <button v-else ref="childButton" class="acb-line accent self-start work-child" @click="addChild"><Plus />添加子任务</button>
       </template>
       <small v-if="unfinishedChildren && !ended" class="child-notice">
         {{ unfinishedChildren }} 项子任务尚未结束
@@ -802,3 +807,18 @@ function sendReview() {
     </fieldset>
   </div>
 </template>
+
+<style scoped>
+.work-heading { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.work-heading small { gap: 6px; }
+.work-heading dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12px; }
+.work-heading dt { color: var(--acb-muted); }
+.work-history { padding: 8px 10px; border-radius: 7px; background: var(--acb-tint); }
+.work-primary:empty { display: none; }
+.work-reminder { gap: 4px; }
+.work-more { display: grid; place-items: center; margin-inline-start: auto; min-width: 32px; min-height: 32px; }
+.work-child { min-height: 32px; gap: 6px; }
+@media (width < 720px), (pointer: coarse) {
+  .work-more { min-width: 44px; }
+}
+</style>

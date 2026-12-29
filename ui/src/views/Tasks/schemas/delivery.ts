@@ -12,7 +12,7 @@ export const phaseNames: Record<ProgressPhase, string> = {
 }
 export const phaseName = (run:ProgressRun) => run.phase==='waiting' && run.config?.automatic
   ? '等待频道空闲' : phaseNames[run.phase]
-export const needsDecision = (r: ProgressRun) => !!r.needsDecision && !(r.precheckHold && r.renewal?.token) && (r.phase === 'blocked' || r.phase === 'failed')
+export const needsDecision = (r: ProgressRun) => !!r.needsDecision && !r.precheckHold && (r.phase === 'blocked' || r.phase === 'failed')
 export const canAdvance = (r?: ProgressRun) => !r || (!exiting(r) && ['failed','blocked'].includes(r.phase))
 export const canResume = (r: ProgressRun) => r.config?.automatic ? canContinue(r) :
   !exiting(r) && r.blocker!=='receipt' && r.blocker!=='access' && (r.phase === 'paused' || canAdvance(r))
@@ -86,6 +86,7 @@ export function linkedWork(run: ProgressRun, tasks: Work[]) {
 }
 export type ProgressOperation = Omit<ProgressRequest,'identity'|'version'|'spec'>
 export type ProgressPanel = {
+  expanded?: Record<string, boolean>
   scope: ProgressScope
   mode: 'scope' | 'setup' | 'runs' | 'resume' | 'prepare' | 'stop' | 'renew' | 'gap' | 'finding'
   currentTargets?: Record<string,string>

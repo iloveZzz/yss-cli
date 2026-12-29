@@ -125,7 +125,8 @@ export async function verifyBindings(context:Omit<Session,'binding'|'config'>,bo
       for (const r of book.runs) {
         if (r.binding !== signature || !r.projects.every(p => allowed.has(p))) continue
         const gap = !pending.has(r.id) && priorGap(r)
-        const interrupted=replaced && r.homeScope && r.blocker==='access' && r.needsDecision && !r.evidence.length
+        const interrupted=replaced && r.homeScope && r.blocker==='access' && r.needsDecision &&
+          r.phase==='blocked' && !pending.has(r.id) && (!r.evidence.length || r.projects.length>1)
         if (replaced && !gap && !interrupted && !(r.homeScope && (r.phase==='passed' || r.blocker==='evidence'))) continue
         if (!gap && !interrupted &&
             !(r.phase === 'passed' || (r.step === 'current' && !pending.has(r.id) && (r.waitingFor ||

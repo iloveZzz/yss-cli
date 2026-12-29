@@ -177,7 +177,7 @@ export function startDelivery(ctx: BoardContext, state: BoardState, input: Start
     if (state.tasks.some((t) => t.id === taskKey) || state.receipts.some((r) => r.key === taskKey))
       return blocked('原任务已经登记，请核实推进记录。')
     const ac = view.acs.find((c) => c.id === clause)!
-    const title = /(?:AC|FR)-|旧版|上版|历史版本/i.test(ac.title)
+    const title = /(?:AC|FR)-|AV-AC|旧版|上版|历史版本/i.test(ac.title)
       ? '推进并验收 ' + clause
       : clause + ' ' + ac.title.slice(0, 120)
     const id = applyBoard(ctx, state, {

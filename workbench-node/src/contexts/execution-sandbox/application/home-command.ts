@@ -202,7 +202,10 @@ export async function runHomeCommand(
         kill('SIGKILL')
       }
       child.stdin.on('error', () => { /* The command may already have exited. */ })
-      child.once('spawn', () => options.onStarted?.())
+      child.once('spawn', () => {
+        try { options.onStarted?.() }
+        catch { stop('命令启动记录未保存，已停止执行。') }
+      })
       child.once('error', error => { clean(); reject(error) })
       child.once('close', (code, childSignal) => {
         clean()

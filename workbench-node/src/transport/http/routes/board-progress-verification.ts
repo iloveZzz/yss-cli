@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { WorkbenchError } from '../../../protocol.js'
+import { acceptanceMethod, experienceInstruction } from '../../../protocol/acceptance-criteria.js'
 import { unobserved, type SpecReader } from '../../../protocol/spec-reader.js'
 import { delegationTree as git, verificationSources as sources } from '../../../contexts/execution-sandbox/index.js'
 import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
@@ -36,6 +37,27 @@ export async function waitForVerification(ctx: Session['ctx'], signal: AbortSign
   return false
 }
 
+export function methodFor(view: SpecReader, clause: string) {
+  const ac = view.acs.find(c => c.id === clause)
+  if (!ac) conflict('验收条件原文不可用，请核对来源和版本。')
+  return acceptanceMethod(ac)
+}
+
+// Neither a successful test nor an assistant verdict substitutes for an agreed human observation.
+export function holdForReview(run: State, view: SpecReader, combination: string, receipt?: string) {
+  const method = methodFor(view, run.clause)
+  if (method.kind === 'measured' || (method.kind === 'both' && !receipt)) return false
+  const role = 'role' in method ? method.role : undefined
+  run.checkedInput = combination
+  run.reason = role
+    ? (receipt ? '实测已齐。' : '') + experienceInstruction(role)
+    : '验收方式待核对，请确认本条需要的实测或体验。'
+  run.blocker = 'evidence'
+  run.evidence.push({ stage: receipt ? '实测后体验' : role ? '人工体验' : '核对验收方式',
+    at: now(), result: 'unverified', detail: run.reason, experience: role, combination, receipt })
+  return true
+}
+
 const checkLabel = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ')
 
 // Only an explicit list in the AC definition declares machine-matchable
@@ -48,7 +70,7 @@ export function requiredChecks(view: SpecReader, clause: string) {
     const header = label.replace(/[\s*_\x60]/g, '')
     if (!/^(?:(?:必验|必测|必要|必需)(?:场景|检查项|项)|(?:验收)?(?:场景|检查项)清单|场景编号|required(?:checks|scenarios))$/i.test(header)) continue
     const cell = ac.cells?.[index]?.trim()
-    if (!cell || /^(?:AC|FR)-/i.test(cell) && header === '场景编号') continue
+    if (!cell || /^(?:(?:AC|FR)-|AV-AC\d)/i.test(cell) && header === '场景编号') continue
     for (const value of cell.split(/<br\s*\/?>|[、;；,，\n]/i)) {
       const name = checkLabel(value.replace(/[\x60*]/g, '').replace(/^\s*(?:[-+]|\d+[.)])\s+/, ''))
       if (name && name !== '-' && name !== '—') required.add(name)

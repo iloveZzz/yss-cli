@@ -115,7 +115,7 @@ export async function currentTree(root: string, head: string) {
   // File names can suggest a focused recheck. Reuse object ids and the
   // existing dirty-file reads. A preview never opens additional files.
   const tests = new Map<string,string>()
-  const named = /(?:^|\/)[^/]*\bAC-[A-Z0-9-]+[^/]*(?:\.(?:test|spec)\.[cm]?[jt]sx?|Tests?\.java)$/i
+  const named = /(?:^|\/)[^/]*\b(?:AC-[A-Z0-9-]+|AV-AC\d+)[^/]*(?:\.(?:test|spec)\.[cm]?[jt]sx?|Tests?\.java)$/i
   const files = rows(entries).map(line => {
     const path = line.slice(line.indexOf('\t')+1)
     if (named.test(path)) tests.set(path,line)

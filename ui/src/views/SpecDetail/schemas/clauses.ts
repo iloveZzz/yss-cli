@@ -12,7 +12,7 @@ export function label(row: Clause) {
 
 // Decorative hints only. Neither the title nor the icon establishes a relationship.
 export function topic(row: Clause) {
-  if (row.id.startsWith('AC-')) return ListChecks
+  if (!row.id.startsWith('FR-')) return ListChecks
   const name = row.title
   if (/归档|存档/.test(name)) return Archive
   if (/权限|授权|撤权/.test(name)) return FolderKey

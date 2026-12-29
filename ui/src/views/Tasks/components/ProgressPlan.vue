@@ -249,7 +249,10 @@ function snapshot(): ProgressPanel {
     (customized || mode==='resume') && config.value ? {...config.value,inputs:selectedInputs} : undefined
   return {...props.panel, initial:[...selection.value], draft:current ? JSON.parse(JSON.stringify(current)) : undefined}
 }
-defineExpose({ snapshot })
+function cancelWithdrawal() {
+  withdrawing.value = []
+}
+defineExpose({ snapshot, withdrawing: computed(() => !!withdrawing.value.length), cancelWithdrawal })
 </script>
 
 <template>
@@ -419,7 +422,7 @@ defineExpose({ snapshot })
     </label>
     <small v-if="conflict && !(conflict===missing && (!advanced || setup?.inlineIssue))" role="status">{{conflict}}</small>
     <div class="acb-line">
-      <Button variant="ghost" :disabled="busy" @click="withdrawing.length ? withdrawing=[] : emit('cancel')">{{withdrawing.length?'返回':'取消'}}</Button>
+      <Button variant="ghost" :disabled="busy" @click="withdrawing.length ? cancelWithdrawal() : emit('cancel')">{{withdrawing.length?'返回':'取消'}}</Button>
       <button v-if="preparing && !withdrawing.length && !changed" class="withdraw" @click="withdrawing=[...prepared]">撤回这 {{prepared.size}} 条</button>
       <span class="grow" />
       <small v-if="mode==='setup'">{{product?.name}} · 仅保存分工，不执行或授权</small>

@@ -1,9 +1,8 @@
 import { sha256 } from '../../../protocol.js'
-import { unobserved, excludedClauses, type SourceMention, type SpecReader } from '../../../protocol/spec-reader.js'
+import { clauseReference as code, unobserved, excludedClauses, type SourceMention, type SpecReader } from '../../../protocol/spec-reader.js'
 import { splitTableRow } from '../domain/spec-clauses-parser.js'
 
 export const example = /(?:示例|样例|范例)(?:$|[：:（ (·]|数据|格式|记录|说明)|(?:填写|记录|格式|空白)模板$|^examples?\b/i
-const code = /(?<![A-Za-z0-9_-])(?:AC|FR)(?:-[A-Z0-9]+)+(?![A-Za-z0-9_-])/g
 const ownerField = /^(?:(?:spec|规格)\s*id|规格路径)$/i
 const metadata = /^\s*(?:[-*]\s+)?(?:\*\*)?((?:spec|规格)\s*id|规格路径)(?:\*\*)?\s*[：:]\s*(.*)$/i
 const budgets = new WeakMap<SpecReader, number>()
@@ -88,7 +87,7 @@ export function mentionCollector(doc: SpecReader, path: string, text: string, li
   return (start: number, end: number, heading: string, body: string, headers: string[] = [], cells: string[] = [],
     direct: string[] = [], owned = false) => {
     const mentions = doc.mentions!
-    if (definitions.has(start + 1) || !/(?:AC|FR)-/.test(body) || /<!--|-->/.test(body)) return
+    if (definitions.has(start + 1) || !/(?:AC|FR)-|AV-AC/.test(body) || /<!--|-->/.test(body)) return
     if (!general && !owned) return
     const content = plain(body)
     const ids = new Set<string>()

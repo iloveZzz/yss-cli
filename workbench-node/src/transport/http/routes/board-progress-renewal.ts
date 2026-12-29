@@ -3,7 +3,7 @@ import type { ProgressRun } from '../../../protocol/board-progress.js'
 import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { attestHome } from './board-progress-home-run.js'
 import { seatChanged } from './board-progress-autonomy.js'
-import { inspectionModel, localInspection, receiptOf } from './board-progress-bots.js'
+import { inspectionSummary, localInspection } from './board-progress-bots.js'
 import { currentTarget, hash, projectRun, verificationScope, type Session, type State } from './board-progress-model.js'
 import type { homeVersion } from './board-progress-home-tests.js'
 import { reconcile } from './board-progress-recovery.js'
@@ -55,7 +55,7 @@ export function gapPreview(r: State, s: Session, task: Work, current: HomeSnapsh
   try {
     const seat = s.binding.review
     const job = r.jobs.at(-1)
-    if (!job || job.project !== seat.project || receiptOf(s, job).status !== 'completed') return
+    if (!job || job.project !== seat.project || inspectionSummary(s.ctx,job)?.status !== 'completed') return
     const channel = s.ctx.botMatters.context(seat.conversation, true)
     const member = s.ctx.botMatters.capabilities.describe(channel, seat.bot)
     if (member.blocked || member.deliveryTag !== seat.tag) return
@@ -71,24 +71,46 @@ function compareModel(s: Session, previous: { provider: string; id: string }) {
   return s.ctx.botMatters.capabilities.compareDeliveryModel(channel, seat.bot, previous)
 }
 
-// Compare the model from the original read-only receipt with the current
-// selection. A changed channel, project, branch, permission or service is
-// never interchangeable, even when the visible names happen to be equal.
-export function modelRenewal(r: State, s: Session, task: Work, input?: string,
-  comparisons?: Map<string, ReturnType<typeof compareModel>>): Renewal | undefined {
-  if (!r.config || !r.homeScope || r.task!==task.id || task.hidden || task.personal || task.stage==='已结束' ||
+// The current Home and the historical model comparison must refer to the
+// same checked job. A view of its metadata grants no access to the old trial.
+function reviewSource(r:State,s:Session,task:Work) {
+  const scope=verificationScope(s)
+  if (!scope || !r.config || !r.homeScope || r.task!==task.id || task.hidden || task.personal || task.stage==='已结束' ||
       r.phase !== 'blocked' || r.step !== 'current' || r.pendingCheck || r.waitingFor ||
       !(r.blocker === 'access' && r.needsDecision && r.reason===seatChanged ||
          r.blocker === 'evidence' && !r.needsDecision) ||
-      hash(r.config) !== hash(s.config) || !verificationScope(s) ||
+      hash(r.config) !== hash(s.config) ||
       hash([...r.projects].sort()) !== hash(Object.keys(s.binding.checkouts).sort())) return
   const seat = s.binding.review
   const job = r.jobs.at(-1)
   if (!job || job.channel !== seat.channel || job.bot !== seat.bot || job.conversation !== seat.conversation ||
       job.project !== seat.project || job.stage !== 'Home 验收') return
   try {
-    const previous = inspectionModel(s.ctx, job)
-    if (!previous) return
+    const source=inspectionSummary(s.ctx,job)
+    return source && {...source,scope}
+  } catch { return }
+}
+
+function jobsSettled(r:State, s:Session) {
+  if (r.jobs.every(j=>attemptFinished(j.status))) return true
+  const copy=structuredClone(r)
+  reconcile(s.ctx,copy)
+  return copy.jobs.every(j=>!j.job || attemptFinished(j.status))
+}
+
+// A historical trial can only use the narrower original model comparison.
+export function modelRenewal(r:State,s:Session,task:Work) {
+  const previous=reviewSource(r,s,task)?.model
+  return previous && modelChange(r,s,task,previous)
+}
+
+// Compare the model from the original read-only receipt with the current
+// selection. A changed channel, project, branch, permission or service is
+// never interchangeable, even when the visible names happen to be equal.
+function modelChange(r: State, s: Session, task: Work, previous:{provider:string;id:string}, input?: string,
+  comparisons?: Map<string, ReturnType<typeof compareModel>>): Renewal | undefined {
+  const seat=s.binding.review
+  try {
     const key = hash([seat, previous])
     const match = comparisons?.get(key) ?? compareModel(s, previous)
     if (match) comparisons?.set(key, match)
@@ -98,9 +120,7 @@ export function modelRenewal(r: State, s: Session, task: Work, input?: string,
       current: match.current.provider + '/' + match.current.id }
     // A different model alone supplies no new test evidence.
     if (r.blocker==='evidence' && (!input || !r.checkedInput || input===r.checkedInput)) return change
-    const copy = structuredClone(r)
-    reconcile(s.ctx, copy)
-    if (copy.jobs.some(j => j.job && !attemptFinished(j.status))) return
+    if (!jobsSettled(r,s)) return
     return { ...change, token: hash([group, hash(r), task.revision, r.blocker==='evidence' ? input : null]) }
   } catch {
     // Missing or untraceable historical receipts cannot authorize a retry.
@@ -169,6 +189,36 @@ export function setupRenewal(r:State,s:Session,task:Work,digest:string,runs:Stat
   } catch { return }
 }
 
+// A multi-project inspection may outlive the original service settings. Offer
+// a fresh, explicit read-only check, never a transfer of the previous grant.
+function homeRenewal(r:State,s:Session,task:Work,digest:string,source:NonNullable<ReturnType<typeof reviewSource>>):Renewal|undefined {
+  const {scope,status}=source
+  if (r.homeScope===scope || r.projects.length<2 || r.binding===hash(s.binding) || task.shared ||
+      !attemptFinished(status) || r.blocker==='evidence' && (!r.checkedInput || digest===r.checkedInput)) return
+  const seat=s.binding.review
+  const projects=hash([...r.projects].sort())
+  if (r.jobs.some(j=>!j.job || j.stage!=='Home 验收' || j.project!==seat.project || j.channel!==seat.channel ||
+        j.conversation!==seat.conversation || j.bot!==seat.bot || projects!==hash([...(j.homeProjects ?? [])].sort()))) return
+  try {
+    if (!jobsSettled(r,s)) return
+    const member=s.ctx.botMatters.capabilities.describe(s.ctx.botMatters.context(seat.conversation,true),seat.bot)
+    if (member.blocked || !member.service || member.deliveryTag!==seat.tag) return
+    const current=member.service
+    const group=hash(['current-home',r.homeScope,scope,s.binding,digest,current])
+    return {group,previous:'原委托已失效',current,currentHome:true,token:hash([group,hash(r),task.revision])}
+  } catch { return }
+}
+
+// Preview and submission must agree on both eligibility and grouping.
+export function renewal(r:State,s:Session,task:Work,digest:string|undefined,runs:State[],
+  comparisons?:Map<string,ReturnType<typeof compareModel>>) {
+  const source=reviewSource(r,s,task)
+  const model=source?.model && modelChange(r,s,task,source.model,digest,comparisons)
+  if (model || !digest) return model
+  if (r.projects.length===1) return setupRenewal(r,s,task,digest,runs)
+  return source && homeRenewal(r,s,task,digest,source)
+}
+
 // Only a changed test for this clause can join the suggested recheck.
 // Its snapshot must still match on submit. This never authorizes a run.
 export function testGroup(r:State, home:Session, input:HomeSnapshot) {
@@ -229,9 +279,9 @@ export function reviewActions(r: State, run: ProgressRun, task: Work | undefined
         return run
       }
     }
-    run.renewal = modelRenewal(r, home, task, input?.digest, comparisons) ??
-      (input && setupRenewal(r,home,task,input.digest,runs))
+    run.renewal = renewal(r,home,task,input?.digest,runs,comparisons)
     if (run.renewal?.token && run.precheckHold) run.reason = '反例已保留，修复后请单独复验本条。'
+    else if (run.renewal?.currentHome) run.reason = '原委托已失效。可核对当前工程范围，重新发起只读验收。'
     else if (run.renewal?.branch) run.reason = '原验收配置无法核实。核对当前配置后仅接续未完成项。'
     else if (run.renewal?.token) run.reason = '验收助手的模型已变更，核对后可接续原委托。'
     else if (run.renewal && r.blocker === 'evidence')

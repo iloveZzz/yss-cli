@@ -15,7 +15,7 @@ const spec = ref('')
 const error = ref('')
 const busy = ref(false)
 const explicit = computed(() => props.draft.length <= 240 &&
-  /验完|只验收|仅验收|推进并验收|帮我验收|完成验收|验收\s*(?:AC|FR)-/i.test(props.draft) &&
+  /验完|只验收|仅验收|推进并验收|帮我验收|完成验收|验收\s*(?:(?:AC|FR)-|AV-AC\d)/i.test(props.draft) &&
   !/不要(?:再)?验|不验收|不用验|暂不|先别|取消验收|停止验收|别验收|如何|怎么|为什么|[?？]/.test(props.draft))
 let request:AbortController|undefined
 function clear() {

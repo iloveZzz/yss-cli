@@ -61,7 +61,15 @@ function developmentEntry(bytes: Buffer) {
   } catch {
     throw new WorkbenchError('UNSUPPORTED_FORMAT', '原型 HTML 入口须使用 UTF-8。', 422)
   }
-  return /\/@vite\/client|src\s*=\s*["'](?:\/|\.\/)src\/|\.(?:tsx?|vue)["']/i.test(text)
+  if (/\/@vite\/client/i.test(text)) return true
+  // Match resource paths and module imports, not e.g. a .vue filename in a
+  // bundled manifest or a .tsx token in a syntax highlighting dictionary.
+  const urls = /(?:\b(?:src|href)\s*=\s*|\b(?:from|import(?:\s*\()?)\s*(?=["']))(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi
+  for (const match of text.matchAll(urls)) {
+    const path = (match[1] ?? match[2] ?? match[3] ?? '').split(/[?#]/, 1)[0]!
+    if (/^\.?\/src\/|\.(?:tsx?|vue)$/i.test(path)) return true
+  }
+  return false
 }
 
 export function resolvePrototypeEntry(root: string, target: string, authorize?: (path:string)=>void) {

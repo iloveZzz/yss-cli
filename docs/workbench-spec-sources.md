@@ -94,7 +94,7 @@
 {
   "specId": "word-preview",
   "version": "A",
-  "clauses": ["AC-01"],
+  "clauses": ["AC-WD-01"],
   "stages": ["verification"],
   "kind": "实测",
   "action": "切换修订显示",

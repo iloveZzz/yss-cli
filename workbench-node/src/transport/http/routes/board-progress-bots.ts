@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { sha256 } from '../../../protocol.js'
+import { requirementBody } from '../../../protocol/acceptance-criteria.js'
 import { attemptHalted } from '../../../protocol/acceptance-board.js'
 import { isolatedCandidateIntent } from '../../../protocol/contracts/bot-professional-routing.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
@@ -71,7 +72,7 @@ export function goal(e: Execution, clause = e.run.clause) {
     clause: ac.id,
     acceptanceHeaders: ac.headers,
     acceptance: ac.cells ?? [ac.title, ac.summary],
-    requirements: frs.map((f) => [f.id, f.title, f.summary]),
+    requirements: frs.map((f) => [f.id, f.title, requirementBody(f)]),
   }
 }
 
@@ -111,6 +112,7 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
     e.save()
   }
   const requestId = record.request
+  let checkedHere = false
   await e.check()
   const receipt = ctx.bots.receipt(conversation, requestId)
   if (receipt.state === 'accepted' && receipt.job?.id) {
@@ -141,6 +143,16 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
       recipientIds.push(lane.member)
     }
     // A private queued draft preserves the user's unsent text, attachments and editor selection.
+    // A restored receipt is never authority for a new dispatch or its audit.
+    if (home && !edit) {
+      if (e.signal.aborted || e.batch?.dispatchMismatch || run.version!==e.version || run.spec!==e.spec || run.binding!==hash(e.binding) ||
+          e.batch && !e.batch.selected.has(run.id) || !['checking','retesting'].includes(run.phase)) {
+        record.intercepted=true
+        conflict('本条已不在当前验收范围，未派发。')
+      }
+      checkedHere=true
+    }
+    e.signal.throwIfAborted()
     const job = await ctx.botRounds.start(
       conversation,
       {
@@ -219,10 +231,20 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
   const deadline = Date.now() + 30 * 60_000
   for (;;) {
     e.signal.throwIfAborted()
-    const live = receiptOf(e, current)
+    const dispatch = current.dispatch
+    const live = receiptOf(e, current, checkedHere ? status=>{
+      current.dispatch='mismatch'
+      if (e.batch) e.batch.dispatchMismatch=true
+      if (!attemptHalted(status) && status!=='cancelled') ctx.botRounds.cancelJob(current.job)
+    } : undefined)
+    if (checkedHere && !current.dispatch) {
+      if (live.started) current.dispatch='checked'
+      else if (live.status==='completed' || attemptHalted(live.status) || live.status==='cancelled')
+        current.dispatch='noModel'
+    }
     if (run.firstCheck && (live.status==='completed' || attemptHalted(live.status) || live.status==='cancelled'))
       current.assistantStarted=live.started
-    if (current.status !== live.status || current.status === 'pending') {
+    if (current.status !== live.status || current.status === 'pending' || current.dispatch!==dispatch) {
       current.status = live.status
       e.save()
     }
@@ -245,8 +267,25 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
   }
 }
 
-function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch) {
+function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch, onMismatch?:(status:string)=>void) {
   const { attempt, prompt } = original(e.ctx, job.conversation, job.job, job.channel)
+  const row = e.ctx.jobLedger.findJob(job.job)
+  if (!row || row.kind !== 'botRound' || row.requestId !== job.request) conflict('原作业回执不可用。')
+  const bot = fields(row.bot)
+  const access = fields(bot.taskAccess)
+  // Count only a demonstrated discrepancy on an actual, attributable start.
+  // Missing history, a local rule check and a rejected request are not misdispatches.
+  if (onMismatch && row.agentStartedAt && job.homeProjects && (
+    attempt.bot && attempt.bot!==job.bot ||
+    attempt.projects.length && (attempt.projects.length!==1 || attempt.projects[0]!==job.project) ||
+    prompt && sha256(prompt)!==job.promptDigest ||
+    bot.accessMode && bot.accessMode!=='readOnly' ||
+    access.permission && access.permission!=='readOnly' ||
+    access.conversationId && access.conversationId!==job.conversation ||
+    bot.approvedChannelWrites || bot.channelCall || bot.consultation || bot.delegation ||
+    Array.isArray(bot.recipientIds) && (bot.recipientIds.length!==1 || bot.recipientIds[0]!==job.bot) ||
+    Array.isArray(bot.boardProjects) && hash(bot.boardProjects)!==hash(job.homeProjects)
+  )) onMismatch(attempt.status)
   if (
     attempt.bot !== job.bot ||
     attempt.projects.length !== 1 ||
@@ -254,13 +293,9 @@ function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch) {
     sha256(prompt) !== job.promptDigest
   )
     conflict('作业来源、内容或执行者已变化。')
-  const row = e.ctx.jobLedger.findJob(job.job)
-  if (!row || row.kind !== 'botRound' || row.requestId !== job.request) conflict('原作业回执不可用。')
-  const bot = fields(row.bot),
-    call = fields(bot.channelCall),
+  const call = fields(bot.channelCall),
     policy = fields(bot.turnPolicy)
-  const access = fields(bot.taskAccess),
-    recipients = bot.recipientIds,
+  const recipients = bot.recipientIds,
     writes = bot.approvedChannelWrites
   if (
     bot.draftVersion !== -1 ||
@@ -325,16 +360,17 @@ export function localInspection(s:Session, job:Dispatch) {
   return {status:attempt.status,branch:String(checkout.branch),service:member.service}
 }
 
-export function inspectionModel(ctx: Session['ctx'], job: Dispatch) {
+// A preview checks the original job once. Only a request for the full receipt
+// needs to reconstruct a truncated assistant reply from historical events.
+export function inspectionSummary(ctx: Session['ctx'], job: Dispatch) {
   if (job.stage !== 'Home 验收' || !job.homeProjects?.length || !job.job) return
-  const { bot } = originalJob({ ctx }, job)
-  const model = fields(fields(bot.requestedRuntime).model)
-  if (typeof model.provider === 'string' && typeof model.id === 'string')
-    return { provider: model.provider, id: model.id }
+  const { bot, attempt } = originalJob({ ctx }, job)
+  const {provider,id} = fields(fields(bot.requestedRuntime).model)
+  return {status:attempt.status,model:typeof provider==='string' && typeof id==='string' ? {provider,id} : undefined}
 }
 
-export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch) {
-  const { row, attempt } = originalJob(e, job)
+export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch, onMismatch?:(status:string)=>void) {
+  const { row, attempt } = originalJob(e, job, onMismatch)
   const state={status:attempt.status,started:!!row.agentStartedAt,structured:false}
   const checked=fields(row.result).boardCheck
   if (job.stage==='Home 验收' && attempt.status==='completed' && !row.agentStartedAt &&

@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, Check, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import DrawerTitle from './DrawerTitle.vue'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import SingleSelect from '@/components/SingleSelect.vue'
@@ -25,6 +26,12 @@ const selected = ref<string[]>([])
 const primary = ref('')
 const review = ref(false)
 const preview = ref<HTMLElement>()
+const reasonLabel = ref<HTMLLabelElement>()
+function edit() {
+  review.value = false
+  void nextTick(() => reasonLabel.value?.querySelector('input')?.focus())
+}
+defineExpose({ review, edit })
 const onlySelected = ref(false)
 const specs = computed(() => props.board.specs.map(s=>({value:s.id,label:s.title})))
 const visible = computed(() => specs.value.some(s=>s.value===spec.value))
@@ -91,8 +98,8 @@ function submit() {
 }
 </script>
 <template>
-  <div class="acb-scroll correction">
-    <h3>#{{task.number}}　{{task.title}}</h3>
+  <div class="acb-scroll correction" tabindex="-1">
+    <DrawerTitle :title="'#' + task.number + '　' + task.title" />
     <small v-if="original">{{original.primary}} · {{original.clauses.length}} 条 · {{original.version.slice(0,12)}}</small>
     <p v-if="stale" role="alert">任务已更新，请返回并重新核对。</p>
     <template v-else-if="!review">
@@ -121,7 +128,7 @@ function submit() {
         </div>
         <label>主需求<SingleSelect v-model="primary" aria-label="主需求" :options="requirements" /></label>
         <small v-if="!selected.length">仅关联主需求，不含验收条件</small>
-        <label>更正理由<Input v-model="reason" placeholder="说明调整原因" /></label>
+        <label ref="reasonLabel">更正理由<Input v-model="reason" placeholder="说明调整原因" /></label>
       </template>
     </template>
     <template v-else>
@@ -138,7 +145,7 @@ function submit() {
   </div>
   <footer class="intake-footer">
     <div class="acb-line">
-      <Button variant="ghost" :disabled="busy" @click="review ? review=false : emit('cancel')">{{ review?'返回修改':'取消' }}</Button>
+      <Button variant="ghost" :disabled="busy" @click="review ? edit() : emit('cancel')">{{ review?'返回修改':'取消' }}</Button>
       <span class="grow" />
       <Button :disabled="!valid" @click="submit">
         <Check v-if="review" />{{review ? children.length ? '确认整组更正' : '确认更正' : '核对更正范围'}}<ArrowRight v-if="!review" />

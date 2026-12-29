@@ -3,7 +3,7 @@ import { readdirSync } from 'node:fs'
 import { z } from 'zod'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { sha256 } from '../../../protocol.js'
-import { evidenceStages, unobserved, excludedClauses, type SpecEvidence, type SpecReader } from '../../../protocol/spec-reader.js'
+import { enumeratedScope, evidenceStages, unobserved, excludedClauses, type SpecEvidence, type SpecReader } from '../../../protocol/spec-reader.js'
 import type { ModelRow } from '../../../store.js'
 import { documentTitle } from '../domain/spec-governance-helpers.js'
 import { historicalArtifactFile } from '../infrastructure/local-artifacts.js'
@@ -222,7 +222,7 @@ function decisions(view: SpecReader, workbench: Workbench, spec: ModelRow, root:
     if (scope) {
       answer.limits = [scope, answer.limits].filter(Boolean).join(' · ')
       // Leave free prose and exclusions as quotations, not automatic links.
-      const enumerated = scope.split(/[、，,；;\n]/).filter(part => /^\s*(?:FR|AC)-[A-Z0-9-]+(?:\s*[～~至]\s*(?:(?:FR|AC)-)?[A-Z0-9-]+)?\s*$/.test(part))
+      const enumerated = scope.split(/[、，,；;\n]/).filter(part => enumeratedScope.test(part))
       const refs = expandClauseReferences(enumerated.join('、'), view.frs.map(c => c.id), view.acs.map(c => c.id))
       answer.clauses = [...view.frs, ...view.acs].filter(c => refs.frIds.includes(c.id) || refs.acIds.includes(c.id)).map(c => c.id)
     }

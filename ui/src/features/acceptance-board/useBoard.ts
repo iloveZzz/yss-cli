@@ -4,6 +4,7 @@ import { useIntervalFn, useEventListener } from '@vueuse/core'
 import { apiRequest, ApiError, errorMessage, expired } from '@/services/workbench'
 import { readSpec, type Reader } from '@/services/spec-reader'
 import {
+  attemptFinished,
   readBoard,
   changeBoard,
   setChannel,
@@ -254,9 +255,17 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
   watch(active, (value) => {
     if (value) void refresh()
   })
+  // An idle personal board can follow the progress view's 30-second fallback.
+  // Active work, team views and uncertain writes keep the faster readback.
+  const pollDelay = computed(() => {
+    if (recordOnly || team() || !data.value || uncertain.value || readError.value) return 15000
+    const running = data.value.tasks.some(t => t.dispatchRequest ||
+      t.attempts.some(a => !attemptFinished(a.status)) || t.delivery?.some(d => d.status === 'running'))
+    return running ? 15000 : 30000
+  })
   useIntervalFn(() => {
     if (!document.hidden && !busy.value) void refresh()
-  }, 15000)
+  }, pollDelay)
   useEventListener(window, 'focus', () => {
     if (!busy.value) void refresh()
   })

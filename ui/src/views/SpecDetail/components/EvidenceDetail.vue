@@ -100,14 +100,14 @@ const cut = (value: string, max: number) => value.length > max ? value.slice(0,m
     </p>
     <h3><Link2 />对照当前条款</h3>
     <button v-for="row in clauses" :key="row.id" type="button" class="reader-source" @click="emit('clause',row.id)">
-      <span class="reader-code" :class="{ ac: row.id.startsWith('AC-') }">{{ row.id }}</span>
+      <span class="reader-code" :class="{ ac: !row.id.startsWith('FR-') }">{{ row.id }}</span>
       <span><b>{{ label(row) }}</b><small v-if="row.cells" class="line-clamp-2">{{ clausePreview(row) }}</small></span>
       <ArrowUpRight :size="15" />
     </button>
   </section>
   <section v-else-if="clauses.length" class="reader-section flex flex-wrap items-center gap-2">
     <Link2 :size="15" />{{ mention ? '原文提及' : '适用条款' }}
-    <button v-for="row in clauses" :key="row.id" type="button" class="reader-code" :class="{ac: row.id.startsWith('AC-')}"
+    <button v-for="row in clauses" :key="row.id" type="button" class="reader-code" :class="{ac: !row.id.startsWith('FR-')}"
       :title="row.title" @click="emit('clause',row.id)">{{ row.id }}</button>
   </section>
   <footer class="reader-section reader-meta">

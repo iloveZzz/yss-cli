@@ -243,6 +243,7 @@ async function scrollFragment(fragment?: string, { signal, animate = false }: {
   if (!canScroll() || !article.value?.getClientRects().length) return false
   cancelHeadingJump()
   const target = headings.value.find((heading) => heading.id === fragment)?.element
+    ?? headings.value.find((heading) => heading.element.dataset.headingAlias === fragment)?.element
   if (!target) {
     linkError.value = `已打开文档，但没有找到章节“${fragment}”。`
     await nextTick()
@@ -268,7 +269,7 @@ async function scrollFragment(fragment?: string, { signal, animate = false }: {
   } else {
     revealInReader(target, 'start')
   }
-  currentHeading.value = fragment
+  currentHeading.value = target.id
   jumpedToScrollTop = getScrollTop()
   if (document.activeElement === previousFocus || document.activeElement === document.body) {
     target.tabIndex = -1

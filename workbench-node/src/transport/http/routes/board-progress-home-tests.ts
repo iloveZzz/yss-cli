@@ -1,11 +1,12 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
 import { nativeTestCatalog, nativeEnvironment, observeNativeTest, selectTestClasses, assertionContext, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
 import { hash, type Execution, type Session, type TestCommand, type PreviewFacts } from './board-progress-model.js'
-import { archive, measureOnce, previousObservation, trialReceipt, type Trial } from './board-progress-observations.js'
+import { archive, measureOnce, previousObservation, previouslyPartial, trialReceipt, type Trial } from './board-progress-observations.js'
 import { now } from './acceptance-board-source.js'
 import { requiredChecks } from './board-progress-verification.js'
 import { reviewSchema } from '../../../protocol/board-review.js'
-import type { TrialReadback } from '../../../protocol/board-progress.js'
+import type { ProgressTrial, TestStart, TrialReadback } from '../../../protocol/board-progress.js'
+import { testClauseIds } from '../../../protocol/spec-reader.js'
 
 export type Observation = TestObservation & {
   id:string; caseKey:string; receipt:string; project:string; runner:string; output:string; argv:string[]; code:number
@@ -27,7 +28,7 @@ export async function homeVersion(s:Session, preview?:PreviewFacts) {
     if (home.members.length===1 && s.config.verificationOnly) {
       for (const [path,stamp] of tree.tests) {
         if (!verificationSources.safePath(path)) continue
-        for (const id of path.split('/').pop()!.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g) ?? []) {
+        for (const id of testClauseIds(path.split('/').pop()!) ?? []) {
           const list = named.get(id) ?? []
           list.push(hash([path,stamp]))
           named.set(id,list)
@@ -49,18 +50,31 @@ const batchResults = new WeakMap<NonNullable<Session['batch']>,Map<string,Trial>
 type Catalog = Awaited<ReturnType<typeof nativeTestCatalog>>
 // Discovery is permitted only by the live channel callback. A batch may
 // reuse neutral hints, never a test command, a seat grant or an AC verdict.
-const catalogs = new WeakMap<NonNullable<Session['batch']>,Map<string,Catalog>>()
-function catalogSlot(e:Execution, baseline:Version) {
+type CatalogEntry = { value?:Catalog; ready:Promise<Catalog> }
+const catalogs = new WeakMap<NonNullable<Session['batch']>,Map<string,CatalogEntry>>()
+function catalogSlot(e:Execution, baseline:Version, project:string) {
   const {run,batch,binding} = e
-  if (!batch?.selected.has(run.id) || !run.homeScope || !e.config.verificationOnly ||
-      binding.home?.members.length!==1 || !binding.home.command) return
-  const [member] = binding.home.members
-  const root = baseline.roots.get(member.project)?.root
-  if (!root || !member.writable) return
-  const key = hash([run.homeScope,run.binding,baseline.digest,member.project,root])
-  const entries = catalogs.get(batch) ?? new Map<string,Catalog>()
+  if (!batch?.selected.has(run.id) || !run.homeScope || !e.config.verificationOnly || !binding.home?.command) return
+  const root = baseline.roots.get(project)?.root
+  if (!root || !binding.home.members.some(m=>m.project===project && m.writable)) return
+  const key = hash([run.homeScope,run.binding,baseline.digest,project,root])
+  const entries = catalogs.get(batch) ?? new Map<string,CatalogEntry>()
   catalogs.set(batch,entries)
-  return {get:()=>entries.get(key), save:(catalog:Catalog)=>entries.set(key,catalog)}
+  return {
+    get:()=>entries.get(key)?.value,
+    read:async (discover:()=>Promise<Catalog>,verify:()=>Promise<void>)=>{
+      const other=entries.get(key)
+      if (other) {
+        const value=await other.ready
+        await verify()
+        return value
+      }
+      const entry:CatalogEntry={ready:discover().then(async value=>{await verify(); return value})}
+      entries.set(key,entry)
+      try { return entry.value=await entry.ready }
+      catch (err) { entries.delete(key); throw err }
+    },
+  }
 }
 function page<T>(items:T[],offset:number) {
   if (!Number.isInteger(offset) || offset<0 || (offset && offset>=items.length)) inaccessible()
@@ -111,17 +125,23 @@ export function checkReadback(expected:string[], sample:Observation, states:Tria
   return checks
 }
 
-export function measurements(e:Execution, baseline:Version, invite?:(sample:Observation, ids:string[])=>{clause:string}[]|undefined) {
+export function measurements(e:Execution, baseline:Version, invite?:(sample:Observation, ids:string[])=>{clause:string}[]|undefined,
+  serviceRequired=false) {
   const {run,binding} = e
   const observed = new Map<string,Observation>()
   const plans = new Map<string,NativePlan[]>()
-  const shared = catalogSlot(e,baseline)
+  // Only a single-project inventory can rule out a match across the entire Home.
+  const shared = binding.home?.members.length===1 ? catalogSlot(e,baseline,binding.home.members[0].project) : undefined
   const catalog = shared?.get()
   const noMatch = catalog?.numbered && catalog.forClause(run.clause).every(p=>p.recommended===false)
   let automatic:string|undefined
   let prepared:string[]|undefined
-  const cache = e.batch && batchResults.get(e.batch) || new Map<string,Trial>()
-  if (e.batch) batchResults.set(e.batch,cache)
+  // An explicit counterexample needs a fresh observation, even with unchanged
+  // sources. A targeted follow-up can still consume its own new measurement.
+  const fresh=e.batch?.recheck===run.id || !!run.counterexamples?.length && !run.followUp?.source
+  const together=()=>!fresh && !run.followUp ? e.batch?.together?.(run.binding) : undefined
+  const cache = !fresh && e.batch && batchResults.get(e.batch) || new Map<string,Trial>()
+  if (e.batch && !fresh) batchResults.set(e.batch,cache)
   let cost = 0
   // Share one serial test lane. Parallel tool calls wait for the preceding
   // result and recheck the source. Never pass a busy reply off as a test.
@@ -141,6 +161,8 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
     const member = binding.home?.members.find(m=>m.project===project)
     const source = baseline.roots.get(project)
     if (!member?.writable || !binding.home?.command || !source || source.root!==root) inaccessible()
+    const slot = verifyScope ? shared ?? catalogSlot(e,baseline,project) : undefined
+    const cohort = prepare && slot ? together() : undefined
     await check()
     await e.access(project,'write')
     await verifyScope?.()
@@ -148,13 +170,15 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
     if (target && project!==target.project) return ''
     let available = plans.get(project)
     if (!available) {
-      const previous = shared?.get()
-      const catalog = previous ?? await nativeTestCatalog(root,source.files,e.reader().acs)
-      await check()
-      await verifyScope?.()
-      if (!previous && verifyScope) shared?.save(catalog)
-      available = catalog.forClause(run.clause)
+      const discover=()=>nativeTestCatalog(root,source.files,e.reader().acs)
+      const verify=async()=>{ await check(); await verifyScope?.() }
+      const catalog = slot ? await slot.read(discover,verify) : await discover()
+      if (!slot) await verify()
+      available = catalog.forClause(run.clause,cohort)
       plans.set(project,available)
+    } else if (cohort && !argv.length) {
+      // Recompute only the class hints if a peer stopped after discovery.
+      available = slot?.get()?.forClause(run.clause,cohort) ?? available
     }
     // One short, immutable handle per discovered plan. A model never has to
     // transcribe a 60-class Maven selector or invent a command line.
@@ -201,16 +225,25 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:target.argv})
         return raw ? JSON.stringify([JSON.parse(raw)]) : ''
       }
-      const picks=new Set([broad ? native.find(p=>p.postgres) : undefined,
+      const failed=run.counterexamples
+      const affected=(p:NativePlan)=>p.files.flatMap((path,i)=>
+        failed?.some(f=>f.project===project && f.path===path) ? [String(i+1)] : [])
+      // Repair the original case first. For a new clause prefer its matching
+      // test classes. The full plan stays discoverable for required checks.
+      const picks=failed?.length ? native.filter(p=>affected(p).length) : new Set([
+        broad ? native.find(p=>p.postgres && p.recommended) ?? native.find(p=>p.postgres) : undefined,
         native.find(p=>p.recommended) ?? (broad && native.length===1 && native[0].recommended!==false ? native[0] : undefined)])
       const summaries=[]
       for (const selected of picks) if (selected && eligible(selected)) {
-        const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv:selector(selected)})
-        summaries.push(JSON.parse(raw))
+        const classes=selected.runner==='maven' || selected.runner==='postgresql'
+        const positions=classes && failed?.length ? affected(selected) : selected.relatedClasses ?? []
+        const argv=[...selector(selected),...positions]
+        const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv})
+        if (raw) summaries.push(JSON.parse(raw))
       }
       // Include the small directory once, after authorization. Uncertain
       // matches retain their exact selector, and the full list stays paged.
-      if (shared && prepare!=='build' && !summaries.length && ![...picks].some(p=>p && !eligible(p))) {
+      if (shared && !failed?.length && prepare!=='build' && !summaries.length && ![...picks].some(p=>p && !eligible(p))) {
         const entries = available.slice(0,8).map(p=>({
           runner:p.runner, path:p.files[0]?.slice(0,160), files:p.files.length,
           labels:p.labels?.slice(0,8), recommended:p.recommended, argv:selector(p)
@@ -242,6 +275,8 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         await verifyScope?.()
         const c = await e.ctx.botsAdmin.checkout(project)
         if (c.path!==root || c.managedIdentity!==binding.checkouts[project]) inaccessible()
+        if (cohort && group?.relatedClasses && hash(cohort)!==hash(together()))
+          conflict('本批验收范围已变化，已停止本次合并测试。')
       }
       await authorize()
       const peers=[...baseline.roots.values()].map(v=>v.root).filter(p=>p!==root)
@@ -256,20 +291,53 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       await current()
       // A measurement belongs to this identity, assignment and exact runner.
       // Only an OS-enforced single-project scope can outlive an unrelated edit.
-      const planKey=hash([plan.runner,plan.browser?.digest ?? plan.argv,plan.files])
       const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v7' : 'trial-script-v7'
-      const key = hash([schema,e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
-        project,dependency(baseline),planKey,environment.stamp])
-      const prior = cache.get(key) ?? (independent ? previousObservation(e,key) : undefined)
+      const lookup=(candidate:NativePlan)=>{
+        const planKey=hash([candidate.runner,candidate.browser?.digest ?? candidate.argv,candidate.files])
+        const key=hash([schema,e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
+          project,dependency(baseline),planKey,environment.stamp])
+        const cached=cache.get(key)
+        return {key,planKey,cached,prior:cached ?? (independent && !fresh ? previousObservation(e,key) : undefined)}
+      }
+      const exact=lookup(plan)
+      // Never manufacture a subset receipt. Keep the actual command, all cases
+      // and the suite's original receipt, only for automatic preparation.
+      const suite=prepare && !exact.prior && !fresh && !run.followUp && group && group.files.length>plan.files.length
+        ? lookup(group) : undefined
+      const full=suite?.prior
+      const covered=full && !full.issue && full.code===0 && !full.skipped && full.cases.every(c=>c.passed && !c.partial) &&
+        plan.files.every(path=>full.cases.some(c=>c.path===path && c.assertions?.length && (!serviceRequired || c.service)))
+      const {key,planKey,cached,prior}=covered && suite ? suite : exact
+      // An old Home-wide component run is a hint only, never current proof.
+      // Keep explicit runs, local servers and the original counterexample available.
+      if (!prior && !fresh && !independent && prepare && verifyScope && serviceRequired && run.homeScope &&
+          e.config.verificationOnly && !run.counterexamples?.length && !run.followUp && !plan.localServer &&
+          !plan.expectsCapture && (plan.runner==='vitest' || plan.runner==='node') && previouslyPartial(e,key)) {
+        const detail='相同输入的历史用例只提供局部证据，已略过自动重跑。仍需真实服务实测。'
+        const stage=member.entry+' · '+plan.runner+' 查重'
+        if (!run.evidence.some(ev=>ev.stage===stage && ev.combination===baseline.digest && ev.detail===detail)) {
+          run.evidence.push({stage,at:now(),result:'unverified',combination:baseline.digest,detail})
+          e.save()
+        }
+        return JSON.stringify({runner:plan.runner,historyHint:detail})
+      }
       if (!prior && ++cost>12) conflict('本条已达本轮测试次数上限。')
-      if (prepare && !prior) {
-        run.reason='正在检查 '+member.entry+' · '+plan.runner+'。'
+      // The runner's spawn signal is the only launch counter. Waiting, paging,
+      // reusing evidence and a missing database image never emit that signal.
+      let launch:TestStart|undefined
+      const started=()=>{
+        if (prepare) run.reason='正在检查 '+member.entry+' · '+plan.runner+'。'
+        launch={key,at:now(),runner:plan.runner,project,
+          reason:fresh ? 'counterexample' : run.followUp ? 'followUp' :
+            plan.browser ? 'browser' : prepare ? 'prepare' : 'request'}
+        run.testStarts ??= []
+        run.testStarts.push(launch)
         e.save()
       }
       const {result,reused}=prior ? {result:prior,reused:true} :
         await measureOnce(key,async()=>{
           const images=new Map<string,Buffer>()
-          const measured=await observeNativeTest(root,plan,combined,authorize,sandboxMode,environment,images)
+          const measured=await observeNativeTest(root,plan,combined,authorize,sandboxMode,environment,images,started)
           await current()
           archive(e,key,measured,images)
           return measured
@@ -279,16 +347,20 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       if (!prior && cache.size<64 && !plan.browser && (!result.issue || result.code===null && plan.postgres && !environment.image))
         cache.set(key,result)
       const receipt = trialReceipt(key,result)
+      if (launch) launch.receipt=receipt
+      const via:ProgressTrial['via']=covered ? 'suite' : cached ? 'batch' : prior ? 'project' :
+        reused ? 'waiting' : launch ? 'started' : 'unavailable'
       const readback=result.readback
       const codes=new Map<string,number>()
       for (const c of result.cases) if (!c.passed && c.errorCode) codes.set(c.errorCode,(codes.get(c.errorCode) ?? 0)+1)
-      const repeatedErrors=[...codes].filter(([,n])=>n>1).sort((a,b)=>b[1]-a[1]).slice(0,4)
+      const singleErrors=[...codes].filter(([,n])=>n===1).slice(0,16).map(([code])=>code)
+      const repeatedErrors=[...codes].filter(([,n])=>n>1).sort((a,b)=>b[1]-a[1]).slice(0,16)
         .map(([code,count])=>({code,count}))
       const cases = result.cases.map((row,index)=>{
         const id = hash([receipt,index,row]).slice(0,16)
         const caseKey=hash([project,plan.runner,row.path,row.name]).slice(0,16)
         if (!result.issue && result.code!==null)
-          observed.set(id,{...row,id,caseKey,receipt,project,argv:plan.argv,runner:plan.runner,output:result.digest,code:result.code})
+          observed.set(id,{...row,id,caseKey,receipt,project,argv:covered && group ? group.argv : plan.argv,runner:plan.runner,output:result.digest,code:result.code})
         return {id,caseKey,...row}
       })
       const failed = cases.filter(c=>!c.passed).length
@@ -300,7 +372,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         run.evidence.push({stage:member.entry+' · '+plan.runner,at:now(),result:'unverified',
           detail:(reused?'复用实测 · ':'')+(result.issue ||
             '执行 '+cases.length+' 个用例，失败 '+failed+' 个'+(skipped?'，另跳过 '+skipped+' 个':'')+'，局部证据 '+partial+' 个。'),
-          trial:{key,project,runner:plan.runner,plan:planKey,repeatedErrors,environment:environment.stamp,scope:independent?'project':'home',
+          trial:{key,project,runner:plan.runner,plan:planKey,repeatedErrors,singleErrors,via,environment:environment.stamp,scope:independent?'project':'home',
             reused,total:cases.length,failed,partial,service,skipped},
           combination:baseline.digest,versions:baseline.versions,receipt})
         if (prepare) run.reason='正在核对测试回执与验收条件。'
@@ -310,7 +382,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         assertions:assertions?.slice(0,16),assertionCount:assertions?.length}))
         .sort((a,b)=>Number(a.passed)-Number(b.passed) || Number(a.partial)-Number(b.partial) ||
           Number(b.name.includes(run.clause))-Number(a.name.includes(run.clause)))
-      const summary={receipt,code:result.code,issue:result.issue,total:rows.length,failed,partial,service,skipped,reused,repeatedErrors}
+      const summary={receipt,code:result.code,issue:result.issue,total:rows.length,failed,partial,service,skipped,reused,via,repeatedErrors:repeatedErrors.slice(0,4)}
       const get=(offset:number)=>{
         const {entries,next}=page(rows,offset)
         return JSON.stringify({...summary,cases:entries,nextArgv:next?['cases',receipt,next]:undefined})
@@ -325,7 +397,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         let also
         if (invite && sample && index?.numbered && rows.length===1 && !skipped && !partial &&
             sample.passed && sample.code===0 && sample.assertions?.length && plan.recommended) {
-          const refs = new Set(sample.name.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g))
+          const refs = new Set(testClauseIds(sample.name))
           const unique = (id:string) => plan.labels?.includes(id) && index.forClause(id).filter(p=>p.recommended).length===1
           if (refs.has(run.clause.toUpperCase()) && refs.size>1 && unique(run.clause.toUpperCase()))
             also=invite(sample,[...refs].filter(unique))
@@ -356,7 +428,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       return get(0)
     } finally {release()}
   }
-  const noPrior = !run.followUp && !run.counterexamples?.length && !run.evidence.some(ev=>ev.receipt || ev.trial)
+  const noPrior = !fresh && !run.followUp && !run.counterexamples?.length && !run.evidence.some(ev=>ev.receipt || ev.trial)
   if (shared) command.structured=async()=>{
     if (observed.size>1 || (!automatic && !prepared)) return
     await same()

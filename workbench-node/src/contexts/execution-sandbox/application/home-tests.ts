@@ -3,6 +3,7 @@ import { join, relative, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 import { sha256, WorkbenchError } from '../../../protocol.js'
+import { testClauseIds } from '../../../protocol/spec-reader.js'
 import { safePath, safeText } from '../worktree/verification-sources.js'
 import { mavenBatches, mavenInvocation, readMavenCases } from './home-maven.js'
 import { scriptAssertions, type Assertion } from './home-assertions.js'
@@ -17,6 +18,8 @@ export type NativePlan = {
   localServer?:boolean
   expectsCapture?:boolean
   recommended?:boolean
+  /** Positions in this exact, server-discovered Java plan. Hints only. */
+  relatedClasses?:string[]
   labels?:string[]
   argv:string[]
   files:string[]
@@ -35,7 +38,7 @@ const blocked = /(?:^|[/.-])(?:deploy|publish|production|destructive|migration|r
 
 type Target = {id:string; title:string}
 const testFile = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|Test[s]?\.java)$/
-const references = (text:string) => text.toUpperCase().match(/\bAC-[A-Z0-9]+(?:-[A-Z0-9]+)*/g) ?? []
+const references = (text:string) => testClauseIds(text) ?? []
 
 // Only direct, statically named tests can suggest a different clause. A
 // variable, alias or mixed suite stays searchable. Never keep source bodies.
@@ -122,12 +125,15 @@ export async function nativeTestCatalog(root:string, files:string[], targets:Tar
   // second entry point. A skipped file or an unknown suite keeps discovery open.
   const numbered = !!tests.length && !browserConfig && tests.length===node.length+vitest.length &&
     plans.every(p=>p.runner==='node' || p.runner==='vitest') && tests.every(f=>related.get(f)?.explicit)
-  return {empty, numbered, forClause(id?:string):NativePlan[] {
+  return {empty, numbered, forClause(id?:string, together:string[]=[]):NativePlan[] {
+    const selected = new Set([id, ...together].map(c=>c?.toUpperCase()))
     return plans.map(plan=>{
       const hints = plan.files.map(f=>related.get(f))
       const labels = hints.length && hints.every(h=>h?.explicit) ? [...new Set(hints.flatMap(h=>[...h!.labels]))] : undefined
       const match = id && hints.some(h=>h?.labels.has(id.toUpperCase()))
-      return {...plan, labels, expectsCapture:plan.files.some(f=>captures.has(f)) || undefined,
+      const relatedClasses = match && (plan.runner==='maven' || plan.runner==='postgresql')
+        ? hints.flatMap((hint,i)=>hint && [...hint.labels].some(c=>selected.has(c)) ? [String(i+1)] : []) : undefined
+      return {...plan, labels, relatedClasses, expectsCapture:plan.files.some(f=>captures.has(f)) || undefined,
         recommended:match ? true : id && labels ? false : undefined}
     })
   }}
@@ -267,7 +273,8 @@ export async function nativeEnvironment(root:string, plan:NativePlan, signal:Abo
   return {stamp,image,excludeRoots:standalone?peers:undefined}
 }
 export async function observeNativeTest(root:string, plan:NativePlan, signal:AbortSignal, check:()=>Promise<void>,
-  sandboxMode:'required'|'off'='off', environment?:Awaited<ReturnType<typeof nativeEnvironment>>, images?:Map<string,Buffer>) {
+  sandboxMode:'required'|'off'='off', environment?:Awaited<ReturnType<typeof nativeEnvironment>>, images?:Map<string,Buffer>,
+  onStarted?:()=>void) {
   const start = new Date().toISOString()
   const maven = plan.runner === 'maven' || plan.postgres ? mavenInvocation(plan.argv) : undefined
   if (plan.postgres && (sandboxMode!=='off' || !environment?.image))
@@ -275,7 +282,7 @@ export async function observeNativeTest(root:string, plan:NativePlan, signal:Abo
       issue:'未检测到可用的本机 PostgreSQL 测试镜像或运行权限，未连接共享数据库。' }
   const argv=plan.postgres ? postgresInvocation(plan.postgres,environment!.image!,maven!.argv) : maven?.argv ?? plan.argv
   let readback:ReturnType<typeof readTrialOutput>
-  const result = await runHomeCommand(root,argv,signal,check,{testRunner:true,timeoutMs:480000,sandboxMode,
+  const result = await runHomeCommand(root,argv,signal,check,{testRunner:true,timeoutMs:480000,sandboxMode,onStarted,
     collect:images && !maven ? dir=>{readback=readTrialOutput(dir,images)} : undefined,
     cleanup:!!plan.postgres,loopback:!!plan.postgres || plan.localServer,excludeRoots:environment?.excludeRoots})
   signal.throwIfAborted()
