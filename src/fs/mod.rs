@@ -991,12 +991,12 @@ pub fn validate_control(root: &Root) -> Result<()> {
                 }
             }
             "transactions" => {}
-            "spec-ledger" => {
+            "spec-ledger" | "spec-evidence" => {
                 if !matches!(
-                    root.inspect(&RelPath::new(".yss/spec-ledger")?)?,
+                    root.inspect(&RelPath::new(format!(".yss/{name}"))?)?,
                     FileSnapshot::Directory { .. }
                 ) {
-                    return Err(unsafe_path("Spec 账本目录不安全"));
+                    return Err(unsafe_path("Spec 账本或交付证据目录不安全"));
                 }
             }
             "home-local.json" => {
