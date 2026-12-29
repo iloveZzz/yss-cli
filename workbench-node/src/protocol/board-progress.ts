@@ -181,6 +181,8 @@ export type Preparation = {
   updated: string
 }
 export type Inspection = {
+  /** A visible, still-open assignment on a comparable earlier edition. */
+  priorOpen?: boolean
   channel?: string
   clause: string
   action: 'create' | 'resume' | 'done' | 'blocked'
@@ -190,6 +192,8 @@ export type Inspection = {
   observations: number
 }
 export type ProgressView = {
+  /** Default new work only. An absent recommendation preserves the original all-AC selection. */
+  defaultClauses?: string[]
   /** Null means no eligible automatic receiver. An absent preview is inconclusive. */
   receiver?: { channel: string; member: string } | null
   /** Retained by this submission, never included in accepted runs. */

@@ -49,6 +49,7 @@ const { data, reader, spec, version, busy, writing, error, readError, epoch, dra
   () => team.value,
   () => props.active,
   !!props.reading,
+  () => !team.value && props.view === 'scope' ? projectId.value : undefined,
 )
 const dispatching = ref(false)
 async function dispatch(t:Work) {
@@ -740,7 +741,7 @@ function resumeTrip(saved: NonNullable<typeof returning>) {
 }
 watch(
   [() => data.value?.identity, () => route.query.work, () => route.query.request, () => props.active],
-  () => {
+  (_, previous) => {
     if (returning && data.value) {
       const saved = returning
       returning = undefined
@@ -761,7 +762,10 @@ watch(
     }
     if (props.reading) return
     const work = route.query.work
-    if (!work && mode.value==='task' && taskId.value && !stack.value.length && !task.value) close()
+    // A task opened from a URL belongs to that URL. A project or tab switch
+    // must not leave its modal over the newly selected manuscript.
+    if (!work && mode.value === 'task' && taskId.value && !stack.value.length &&
+        (!task.value || (previous?.[1] === taskId.value && !writing.value && !advancing.value))) close(true)
     if (typeof work === 'string' && props.active && data.value) open(work, typeof route.query.request === 'string' ? route.query.request : '')
   },
   { immediate: true },

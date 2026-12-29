@@ -18,11 +18,23 @@ import {
 // One navigation only. Browser history gets an opaque key, never the answers.
 let transfer: { id: string; owner: string; task: string; answers: Map<string, string> } | undefined
 
-export function useBoard(team: () => string, active: () => boolean, recordOnly = false) {
+export function useBoard(team: () => string, active: () => boolean, recordOnly = false,
+  project: () => string | undefined = () => undefined) {
   const data = shallowRef<BoardSnapshot>()
   const reader = shallowRef<Reader>()
   const spec = ref('')
   const version = ref('')
+  // An empty project (for example one whose specs were archived) must not
+  // silently select another project's first manuscript or start reading it.
+  function selectInScope(available: BoardSnapshot['specs']) {
+    if (recordOnly) return
+    const id = project()
+    const choices = id ? available.filter(s => s.project === id) : available
+    if (!choices.some(s => s.id === spec.value)) spec.value = choices[0]?.id ?? ''
+  }
+  watch(project, () => {
+    if (data.value) selectInScope(data.value.specs)
+  })
   const busy = ref(false)
   const writing = ref(false)
   const error = ref('')
@@ -131,13 +143,13 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
     }
     draftAccess = access
     data.value = snapshot
-    if (recordOnly) return
-    if (!snapshot.specs.some((s) => s.id === spec.value)) spec.value = snapshot.specs[0]?.id ?? ''
+    selectInScope(snapshot.specs)
   }
   async function loadSource() {
     source?.abort()
     const request = (source = new AbortController())
     if (!spec.value) {
+      readError.value = ''
       reader.value = undefined
       return
     }

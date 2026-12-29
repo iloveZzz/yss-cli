@@ -4,6 +4,7 @@ import { useElementSize } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import { ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, FileText, Folder, House, Layers3, Link2, List, Network, RefreshCw, Search, X } from '@lucide/vue'
+import CopyReference from '@/components/CopyReference.vue'
 import WorkbenchBreadcrumb from '@/components/WorkbenchBreadcrumb.vue'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import ScrollToTopButton from '@/components/ScrollToTopButton.vue'
@@ -112,6 +113,23 @@ const source = computed(() => work.value?.kind === 'markdown' ? {
 const documentKey = computed(() => JSON.stringify([scope.value, work.value?.address]))
 const pages = computed(() => catalog.value?.pages ?? [])
 const toc = computed(() => work.value?.text ? documentHeadings(work.value.text) : [])
+// Only carry the user's selected, readable source. Neither opening nor
+// copying a page creates a Spec, reactivates an archive or signs a decision.
+const reference = computed(() => {
+  const page = work.value
+  if (busy.value || !page?.digest || page.kind !== 'markdown' || page.specId ||
+      !/(?:^|\/)wiki\/.*\.(?:md|markdown)$/i.test(page.address.path) ||
+      /(?:^|\/)(?:archives?|backups?)\//i.test(page.address.path)) return ''
+  const chapter = toc.value.find(h => h.id === fragment.value)?.title
+  const label = [page.title, chapter].filter(Boolean).join(' · ')
+  const location = page.repoTitle + ' / ' + page.address.path
+  const entry = { kind: 'supplement', targetType: 'local', target: page.address.path,
+    label, usage: 'reference', version: page.digest }
+  return ['变更依据 · ' + label, location, '原件摘要 ' + page.digest,
+    !page.address.repo && inProject.value ? '同仓参考资料（按实际范围补 clauses）\n' + JSON.stringify(entry) :
+      '跨工程引用须先核对归属和可读范围，不能直接当作本仓路径。',
+    '仅供核对原规则。另行说明本次改变、保持不变的边界及相应验收条件。'].join('\n')
+})
 const tree = computed(() => catalog.value ? wikiTree(catalog.value) : [])
 const homeNavigation = computed(() => {
   const home = pages.value.find(page => matchesAddress(page.address, catalog.value?.index))
@@ -403,7 +421,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
                 <span>{{ work.repoTitle }}</span>
                 <time v-if="work.modifiedAt" :datetime="work.modifiedAt">修改于 {{ dateLabel(work.modifiedAt) }}</time>
               </div>
-              <div v-if="(!pageActionsInToolbar && specLocation) || work.kind !== 'markdown'" class="wiki-actions wiki-document-actions">
+              <div v-if="reference || (!pageActionsInToolbar && specLocation) || work.kind !== 'markdown'" class="wiki-actions wiki-document-actions">
+                <CopyReference v-if="reference" label="复制变更依据" :subject="work.title" :text="reference" />
                 <Button v-if="!pageActionsInToolbar && specLocation" as-child variant="outline" size="sm">
                   <RouterLink :to="specLocation">
                     在规格中打开<ArrowUpRight :size="14" aria-hidden="true" />

@@ -1,5 +1,6 @@
+import { defaultClauses } from '../../../contexts/spec-governance/index.js'
 import { randomBytes } from 'node:crypto'
-import { conflict, inspectDelivery, removedBoardClause } from '../../../contexts/team-forge/index.js'
+import { conflict, inspectDelivery, openPriorClauses, removedBoardClause } from '../../../contexts/team-forge/index.js'
 import type { Inspection, ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
 import { activeManualWork, type BoardCommand, type Work } from '../../../protocol/acceptance-board.js'
 import { observationIndex } from '../../../protocol/spec-reader.js'
@@ -31,13 +32,16 @@ function inventory(ctx: Services, key: Key, allowed: Set<string>, board: Board) 
   return { inspect, view, local }
 }
 
-type Summary = Pick<ProgressView, 'inspection' | 'preparation' | 'otherPreparations'>
+type Summary = Pick<ProgressView, 'defaultClauses' | 'inspection' | 'preparation' | 'otherPreparations'>
 
 export function preparationView(ctx: Services, key: Key, allowed: Set<string>): Summary {
   const board = load(ctx, key.identity)
   const { inspect, view, local } = inventory(ctx, key, allowed, board)
   const ids = new Set(view.acs.filter(c => !removedBoardClause(c)).map(c => c.id))
-  const result: Summary = { inspection: Array.from(ids, inspect) }
+  const result: Summary = { inspection: Array.from(ids, inspect), defaultClauses: defaultClauses(view, ctx.workbench) }
+  const ongoing = openPriorClauses(local, board, key.spec, key.version)
+  for (const item of result.inspection ?? [])
+    if (item.action === 'create' && ongoing.has(item.clause)) item.priorOpen = true
   // Only project current, still readable work. Other ledgers' ACs and notes
   // are loaded after the user intentionally switches to that edition.
   result.otherPreparations = board.preparations?.flatMap(p => {

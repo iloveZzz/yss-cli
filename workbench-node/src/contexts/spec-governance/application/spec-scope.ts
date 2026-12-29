@@ -92,7 +92,7 @@ export function acceptedClauses(w: ScopeReader, spec: ModelRow, version?: string
   const root = getRoot(w.project(String(spec.projectId)))
   const current = fragments(w.source(String(spec.id)).text).parts
   const unavailable = new Set<string>()
-  const changed: string[] = []
+  const changed = new Set<string>()
   const payload = new Map<string, string>()
   const restoredSources = new Map<string, Map<string, Fragment>>()
   const materialState = new Map<string, boolean>()
@@ -125,7 +125,7 @@ export function acceptedClauses(w: ScopeReader, spec: ModelRow, version?: string
     const now = current.get(part.id)
     if (now && sha256(now.text) === part.hash) payload.set(part.id, now.text)
     else {
-      changed.push(part.id)
+      changed.add(part.id)
       try {
         const restored = w.store.readArtifactBlob(part.hash, part.bytes)
         if (sha256(restored) === part.hash) payload.set(part.id, Buffer.from(restored).toString('utf8'))
@@ -147,7 +147,7 @@ export function acceptedClauses(w: ScopeReader, spec: ModelRow, version?: string
     if (!payload.has(part.id) || part.materials.some((k) => !materialState.get(k))) unavailable.add(part.id)
   }
   const ids = new Set(head.parts.map((p) => p.id))
-  for (const key of current.keys()) if (!ids.has(key)) changed.push(key)
+  for (const key of current.keys()) if (!ids.has(key)) changed.add(key)
   const deps = new Map(head.parts.map((p) => [p.id, p.refs]))
   const dependents = new Map<string, string[]>()
   for (const [id, refs] of deps)
@@ -157,7 +157,10 @@ export function acceptedClauses(w: ScopeReader, spec: ModelRow, version?: string
       items.push(id)
       dependents.set(ref, items)
     }
-  for (const key of unavailable) for (const id of dependents.get(key) ?? []) unavailable.add(id)
+  // Reading an original fragment and adopting its edited dependencies are
+  // separate facts. An available history can still differ from today's scope.
+  for (const set of [unavailable, changed])
+    for (const key of set) for (const id of dependents.get(key) ?? []) set.add(id)
   const text = head.parts
     .filter((p) => !unavailable.has(p.id))
     .map((p) => payload.get(p.id))
@@ -176,13 +179,14 @@ export function acceptedClauses(w: ScopeReader, spec: ModelRow, version?: string
     }))
   return {
     digest: head.version,
+    ids: [...ids],
     decision: head.decision,
     scope: head.parts.map((p) => p.id).join('、'),
     sourceDigest: sha256(text),
     text,
     clauses,
     unavailable: [...unavailable],
-    changed,
+    changed: [...changed],
   }
 }
 export function acceptedSource(w: ScopeReader, spec: ModelRow, version: string) {

@@ -171,6 +171,23 @@ export function citations(view: SpecReader, workbench: Workbench, root: string, 
       if (/\.(md|markdown|evidence\.json)$/i.test(path)) {
         const original = workbench.document(view.specId, path, { interactionOnly })
         observe?.(path, original.digest)
+        // An explicitly referenced Wiki baseline is context, never a new
+        // observation, sign-off or activation of the historical specification.
+        const baselines = meta?.resources?.filter(item => item.kind === 'supplement' && item.usage === 'reference' &&
+          item.targetType === 'local' && item.target === path && /(?:^|\/)wiki\/.*\.(?:md|markdown)$/i.test(path))
+        if (baselines?.length) {
+          if (!observe) {
+            const versions = new Set(baselines.map(b => b.version))
+            const label = baselines[0].label || documentTitle(original.text) || path
+            const declared = new Set(baselines.flatMap(b => b.clauses ?? []))
+            const clauses = [...view.frs, ...view.acs].filter(c => declared.has(c.id)).map(c => c.id)
+            const limits = versions.size === 1 && versions.has(original.digest) ? '与引用版本一致，仅作变更依据。' :
+              '知识库版本有差异或未注明，请先核对原规则。当前稿和采用范围保持不变。'
+            view.evidence.push({ id: 'citation:' + factId(path), stages: ['research'], kind: '引用文档',
+              title: label, source: path, target: path, clauses, observation: label, version: original.digest, limits })
+          }
+          continue
+        }
         if (!observe && !/(?:^|[-/])spec\.md$/i.test(path) && /\.(?:md|markdown)$/i.test(path)) {
           const label = meta?.resources?.find(row => row.target === path)?.label || documentTitle(original.text) || path
           view.evidence.push({ id: 'citation:' + factId(path), stages: ['research'], kind: '引用文档',
@@ -201,9 +218,57 @@ function decisionParts(item: LedgerScopeEvent, history: LedgerScopeEvent[]) {
   return { parts, inheritedUnclear: !!item.parent && !prior.length && !item.parts.some(p => p.inherited) }
 }
 
+// Resolve today's readable source against the same verified scope as the
+// Spec detail. A historical decision or a task alone cannot establish adoption.
+function adoption(view: SpecReader, workbench: Workbench, spec: ModelRow): SpecReader['adoption'] {
+  const { content, sourceDigest, sourceHealth } = workbench.specView(spec, workbench.store.rows('confirmations'))
+  if (sourceHealth !== 'available' || sourceDigest !== view.version || content.metadataError ||
+      content.ledger.renameAmbiguous || content.ledger.anomalies.length) return { kind: 'unknown' }
+  const scope = content.adoptedScope
+  if (scope) {
+    const visible = new Set([...view.frs, ...view.acs].map(c => c.id))
+    const changed = new Set(scope.changed)
+    const unavailable = new Set(scope.unavailable)
+    return {
+      kind: 'partial',
+      current: scope.ids.filter(id => visible.has(id) && !changed.has(id) && !unavailable.has(id)),
+      changed: scope.ids.filter(id => visible.has(id) && changed.has(id)),
+      unavailable: scope.ids.filter(id => visible.has(id) && unavailable.has(id)),
+      omitted: scope.ids.filter(id => !visible.has(id)).length,
+    }
+  }
+  if (content.status === 'confirmed' && !content.ledger.frozenLegacyConfirmed) return { kind: 'whole' }
+  if (content.blockers.length) return { kind: 'unknown' }
+  return { kind: content.confirmations.length ? 'previous' : 'draft' }
+}
+
+function readAdoption(view: SpecReader, workbench: Workbench, spec: ModelRow,
+  ctx: ReturnType<Workbench['specLedgerContext']>): NonNullable<SpecReader['adoption']> {
+  if (ctx.renameChain.ambiguous || ctx.anomalies.length || !view.version) return { kind: 'unknown' }
+  if (!ctx.confirmations.length && !ctx.ledger.scopes?.some(e => ctx.renameChain.paths.has(e.specPath)))
+    return { kind: 'draft' }
+  try { return adoption(view, workbench, spec) ?? { kind: 'unknown' } }
+  catch { return { kind: 'unknown' } }
+}
+
+// Recommendations only. Keep explicit selection and existing run controls intact.
+export function defaultClauses(view: SpecReader, workbench: Workbench) {
+  try {
+    const spec = workbench.spec(view.specId)
+    const root = getRoot(workbench.project(String(spec.projectId)))
+    const scope = readAdoption(view, workbench, spec, workbench.specLedgerContext(spec, root))
+    if (scope.kind === 'draft' || scope.kind === 'whole') return
+    if (scope.kind !== 'partial') return []
+    const adopted = new Set(scope.current)
+    return view.acs.filter(ac => adopted.has(ac.id) && ac.frRefs?.length &&
+      ac.frRefs.every(id => adopted.has(id))).map(ac => ac.id)
+  } catch { return [] }
+}
+
 function decisions(view: SpecReader, workbench: Workbench, spec: ModelRow, root: string,
   questions: ReturnType<typeof citations>) {
-  const { ledger, renameChain, confirmations, responses, anomalies, tamperedQuestionIds, pendingResponseIds } = workbench.specLedgerContext(spec, root)
+  const ctx = workbench.specLedgerContext(spec, root)
+  const { ledger, renameChain, confirmations, responses, anomalies, tamperedQuestionIds, pendingResponseIds } = ctx
   if (renameChain.ambiguous || anomalies.length) view.notices.push('部分原始决定的归属或内容无法核实。')
   if (renameChain.ambiguous) return
   // The original answer stays on its own version. Only an unchanged, explicitly
@@ -228,7 +293,9 @@ function decisions(view: SpecReader, workbench: Workbench, spec: ModelRow, root:
     }
     view.evidence.push(answer)
   }
-  const scopes = (ledger.scopes ?? []).filter(item => renameChain.paths.has(item.specPath) &&
+  const history = (ledger.scopes ?? []).filter(item => renameChain.paths.has(item.specPath))
+  view.adoption = readAdoption(view, workbench, spec, ctx)
+  const scopes = history.filter(item =>
     !ledger.tamperedIds.has(item.id) && scopeVersion(item.parts) === item.version)
   for (const item of scopes) {
     const { parts, inheritedUnclear } = decisionParts(item, scopes)

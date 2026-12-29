@@ -52,7 +52,21 @@ export function isDeliveryHistory(ctx: BoardContext, state: BoardState, task: Wo
   }
 }
 
-export function overlaps(task: Work, scope: Scope) {
+// Do not suggest a second assignment while an accessible original is still
+// being worked. This is not coverage, and does not block an explicit new test.
+export function openPriorClauses(ctx: BoardContext, state: BoardState, spec: string, version: string) {
+  const ids = new Set<string>()
+  for (const task of state.tasks) {
+    const scope = task.scope
+    if (scope?.spec !== spec || scope.version === version || !scope.clauses.length ||
+        task.hidden || task.unsynced || task.stage === '已结束' || task.deliveryHistory ||
+        isPrivatePlan(task) || !permitted(ctx, task, 'view') || !impact(ctx, scope).comparison) continue
+    for (const id of scope.clauses) ids.add(id)
+  }
+  return ids
+}
+
+export function overlaps(task: Work, scope: Pick<Scope, 'spec' | 'version' | 'path' | 'clauses'>) {
   const other = task.scope
   return !isPrivatePlan(task) && other?.spec === scope.spec && other.version === scope.version &&
     other.path === scope.path && other.clauses.some(id => scope.clauses.includes(id))

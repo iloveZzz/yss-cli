@@ -7,7 +7,7 @@ import {
 import { applyBoard } from './acceptance-board.js'
 import { canReadDelivery, type BoardContext } from './board-context.js'
 import { holdsScope, obstacle, overlaps, owned } from './board-ownership.js'
-import { bind, subset } from './board-scope.js'
+import { deliveryClaim, subset } from './board-scope.js'
 import { conflict, fingerprint, inaccessible } from './team-protocol.js'
 
 export type DeliveryTarget = { spec: string; version: string; clause: string; primary?: string }
@@ -48,8 +48,7 @@ function inspect(ctx: BoardContext, state: BoardState, target: DeliveryTarget, s
   if (!view || view.specId !== spec || !version || view.version !== version)
     return blocked('规格版本已变化，请重新核对。')
   const primary = target.primary || view.acs.find((c) => c.id === clause)?.frRefs?.[0] || ''
-  const scope = bind(ctx, { spec, version, clauses: [clause], primary }, '')
-  if (!scope) return blocked('无法核对条款归属。')
+  const scope = deliveryClaim(ctx, spec, version, clause, primary)
   const matches = state.tasks.filter(t => overlaps(t, scope))
   const open = matches.filter(t => holdsScope(ctx, state, t))
   if (open.length > 1) return blocked('同一条款有多个未结束任务，请先核对分工。')

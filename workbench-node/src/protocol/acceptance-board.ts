@@ -9,6 +9,8 @@ export type Scope = {
   clauses: string[]
   requirements: string[]
   basis: string
+  /** Frozen comparison only. Never proves acceptance or extends a grant. */
+  impactBasis?: string
   path: string
   lines: { id: string; line?: number; frRefs?: string[] }[]
 }

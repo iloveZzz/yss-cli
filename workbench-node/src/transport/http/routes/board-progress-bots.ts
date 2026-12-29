@@ -437,7 +437,8 @@ export async function independentReview(e: Execution, result: Result) {
     logBlobSha256: c.logBlobSha256,
     logTruncated: c.logTruncated,
     upstreamDigest: c.upstreamDigest,
-    measurements: measurements.map(({ specDigest, item, check, observation, result, upstreamDigest }) => ({
+    measurements: measurements.map(({ specDigest, item, check, observation, result, upstreamDigest, environment, scope }) => ({
+      environment, scope,
       specDigest,
       item,
       check,

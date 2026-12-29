@@ -70,7 +70,13 @@ export interface SpecEvidence {
   target?: string
 }
 
+// Display only. A scope digest is not a source version or an execution grant.
+export type ReaderAdoption =
+  | { kind: 'unknown' | 'draft' | 'previous' | 'whole' }
+  | { kind: 'partial'; current: string[]; changed: string[]; unavailable: string[]; omitted: number }
+
 export interface SpecReader {
+  adoption?: ReaderAdoption
   specId: string
   title: string
   projectId?: string

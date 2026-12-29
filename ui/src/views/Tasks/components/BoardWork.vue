@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch, nextTick, onMounted } from 'vue'
-import { Ellipsis, Bot, ChevronRight, Layers, ListChecks, BookOpen, ArrowRight, Clock, Plus } from '@lucide/vue'
+import { Ellipsis, Bot, ChevronRight, Layers, ListChecks, BookOpen, ArrowRight, Clock, Plus, FileText } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import DrawerTitle from './DrawerTitle.vue'
+import WorkLogEntry from './WorkLogEntry.vue'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import BoardIntake from './BoardIntake.vue'
 import type { ProgressDraft } from '../hooks/boardReturn'
@@ -14,6 +15,7 @@ import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
 import { isPrivatePlan, awaitingBotStart, boardPrompt, workStatus, attemptFinished, attemptHalted, branchKey, reviewConflict, type Signoff, supersedes, type BoardSnapshot, type Work, type BoardAction, type Attempt, type Decision } from '@/services/acceptance-board'
 import { readSpec, type Reader } from '@/services/spec-reader'
+import { jobStatusLabels } from '@/services/workbench-platform'
 import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, decisionKey, draftKey, localTime, receipt } from '@/features/acceptance-board'
 import BoardMember from './BoardMember.vue'
 import { canFillGap, observationSummary, precheckNotes, progressLabel } from '../schemas/acceptance'
@@ -43,6 +45,16 @@ const emit = defineEmits<{
 const t = computed(() => props.task)
 const projectNames = computed(() => t.value.projects.map(id =>
   props.board.projects.find(project => project.id === id)?.name).filter(Boolean).join('、'))
+// Multi-condition self checks already name their scope in the generated title.
+const heading = computed(() => {
+  const { scope, responsibility, title } = t.value
+  if (scope && scope.clauses.length > 1 && responsibility === '本人处理') {
+    const prefix = ['核对', '复验'].map(action => `${action} ${scope.primary} · ${scope.clauses.length} 条`)
+      .find(label => title.startsWith(label + ' · '))
+    if (prefix && title.length > prefix.length + 3) return { context: prefix, title: title.slice(prefix.length + 3) }
+  }
+  return { context: scope?.primary, title }
+})
 const titleExpanded = ref(false)
 const kids = computed(() => props.board.tasks.filter((c) => c.parent === t.value.id))
 const unfinishedChildren = computed(() => kids.value.filter(c => c.stage !== '已结束').length)
@@ -70,6 +82,8 @@ const scroller = ref<HTMLElement>()
 const selectedRequest = computed(() => t.value.decisions.find(d => decisionKey(d) === props.targetRequest))
 const missing = computed(() => {
   if (!props.targetRequest) return false
+  if (props.targetRequest === 'signoff')
+    return !manage.value || !props.team || t.value.personal || !t.value.scope || t.value.stage === '已结束'
   if (props.targetRequest === 'clauses') return !t.value.scope?.clauses.length
   if (props.targetRequest === 'handoff' || props.targetRequest === 'delivery')
     return !manage.value || t.value.stage === '已结束' || (props.targetRequest === 'handoff' && t.value.personal)
@@ -382,12 +396,13 @@ function sendReview() {
       <small v-if="t.scope" class="acb-line">
         <Layers aria-hidden="true" />
         <template v-if="managed">{{ board.specs.find(s => s.id === t.scope?.spec)?.title }} · </template>
-        {{ t.scope.primary }} · {{ t.scope.version.slice(0, 12) }}
+        {{ heading.context }}
+        <code>{{ t.scope.version.slice(0, 12) }}</code>
       </small>
-      <DrawerTitle v-model:expanded="titleExpanded" :title="t.title" />
+      <DrawerTitle v-model:expanded="titleExpanded" :title="heading.title" />
       <dl>
-        <template v-if="projectNames"><dt>工程</dt><dd>{{ projectNames }}</dd></template>
-        <dt>执行</dt><dd>{{ executor(t, board) }}</dd>
+        <div v-if="projectNames"><dt>工程</dt><dd>{{ projectNames }}</dd></div>
+        <div><dt>执行</dt><dd>{{ executor(t, board) }}</dd></div>
       </dl>
     </header>
     <small v-if="t.deliveryHistory" class="work-history">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
@@ -396,7 +411,7 @@ function sendReview() {
       <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
       <small v-if="t.completion">本轮完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}</small>
       <span v-if="t.comparison">{{ t.comparison }}</span>
-      <span v-if="t.delivered && t.result === '成功' && ended">工程交付 · {{ new Date(t.delivered).toLocaleString() }}</span>
+      <small v-if="t.delivered && t.result === '成功' && ended" class="work-delivered">工程交付 · {{ localTime(t.delivered) }}</small>
       <small v-if="t.remoteOrigin && t.creator === board.actor">执行与转问请回到原工作台</small>
       <small v-if="t.hidden">已撤回共享</small>
     </BoardStatus>
@@ -442,6 +457,9 @@ function sendReview() {
       <Button v-else-if="!managed && ended && manage" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
         >续办原目标</Button
       >
+        <Button v-if="manage && t.scope?.clauses.length && mayRead" variant="outline" @click="emit('brief')">
+          <FileText aria-hidden="true" />准备 Bot 草稿
+        </Button>
         <div v-if="manage && !ended && !t.hidden" class="acb-line work-reminder">
           <Button variant="ghost" @click="run({kind:'remind',done:t.personal || t.hasReminder ? !t.reminderDone : false})">{{
             t.personal || t.hasReminder ? t.reminderDone ? '恢复提醒' : '处理提醒' : '提醒我'
@@ -685,20 +703,19 @@ function sendReview() {
       </small>
       <template v-if="t.scope">
         <details v-if="t.scope.clauses.length" data-request="clauses" tabindex="-1" :open="targetRequest==='clauses' || (t.personal && t.scope.clauses.length <= 3)">
-          <summary>关联验收 · {{ t.scope.clauses.length }} 条</summary>
+          <summary>关联验收<small>{{ t.scope.clauses.length }} 条</small></summary>
         <button v-for="id in t.scope.clauses" :key="id" :data-return-id="'clause:' + id" class="acb-jump" @click="emit('clause', id)">
           <span class="grow"><small>{{ id }}</small>{{ mayRead ? source?.acs.find((c) => c.id === id)?.title || '条款待核实' : '原版本待核实' }}</span><ChevronRight />
         </button>
         </details>
-        <Button v-if="manage && t.scope.clauses.length && mayRead" variant="outline" @click="emit('brief')">准备 Bot 草稿</Button>
         <details v-if="proofs.length || t.excerpts?.length || (manage && !t.personal && observations.length)" :open="proofs.length === 1">
-          <summary>证据与成果{{ proofs.length || t.excerpts?.length ? ' · ' + (proofs.length + (t.excerpts?.length ?? 0)) :
-            observations.some(o=>o.linkable) ? ' · 可关联' : ' · 参考实测 '+observations.length+' 条' }}</summary>
+          <summary>证据与成果<small>{{ proofs.length || t.excerpts?.length ? (proofs.length + (t.excerpts?.length ?? 0)) + ' 条' :
+            observations.some(o=>o.linkable) ? '可关联' : '参考实测 '+observations.length+' 条' }}</small></summary>
           <div v-for="p in proofs" :key="p.id" class="acb-box">
             <b>{{ p.kind }} · {{ p.scenario }} · {{ p.actor }}</b
             >{{ p.combination }}
             <p>{{ p.action }} · {{ p.observation }}</p>
-            <small>{{ p.at }} · {{ p.limits || '仅限记录范围' }}</small>
+            <small>{{ localTime(p.at) }} · {{ p.limits || '仅限记录范围' }}</small>
             <button v-if="mayRead" class="accent" @click="emit('source', t.scope.spec, p.clauses[0], p.id)">在 Playbook 查证</button>
           </div>
           <p v-for="excerpt in t.excerpts" :key="excerpt.id">
@@ -719,7 +736,8 @@ function sendReview() {
         </details>
         <small v-else class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' :
           currentDelivery?.some(item=>item.notes.length) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>
-        <details v-if="manage && !t.personal && team && (!ended || t.result === '成功')">
+        <details v-if="manage && !t.personal && team && (!ended || t.result === '成功')"
+          data-request="signoff" tabindex="-1" :open="targetRequest==='signoff' && !missing">
           <summary>送验指定分支</summary>
           <div class="acb-box">
             <small v-if="!eligible.length">缺少本版实测通过记录，请先核实证据。</small>
@@ -735,9 +753,10 @@ function sendReview() {
             <Button :disabled="!target || !uncovered.trim() || !reviewer || !!t.blocked" @click="sendReview">请验收此分支</Button>
           </div>
         </details>
-        <details ref="basis">
-          <summary>规格依据 · {{ t.scope.path }}</summary>
-          <p>{{ t.scope.version }}</p>
+        <details ref="basis" class="work-basis">
+          <summary>规格依据<small :title="t.scope.path">{{ t.scope.path.split('/').at(-1) }}</small></summary>
+          <p>{{ t.scope.path }}</p>
+          <code>{{ t.scope.version }}</code>
           <small v-for="c in t.scope.lines" :key="c.id">{{ c.id }} · 第 {{ c.line }} 行 {{ c.frRefs?.join('、') }}</small>
           <button v-if="mayRead" class="accent" @click="emit('source', t.scope.spec, t.scope.primary)">阅读原文</button>
 
@@ -751,7 +770,7 @@ function sendReview() {
       <small v-else-if="last">{{ last.cleared ? '原会话已清空或不可读' : '原件受限' }}，仅展示当前可查记录。</small>
       <div v-for="link in t.links" :key="link.finding + link.product" class="acb-box">
         <b>{{ link.active ? '已采用' : '已解除' }} · {{ link.finding.slice(0, 12) }} → {{ link.product.slice(0, 12) }}</b>
-        <small v-for="(change, i) in link.changes" :key="i">{{ change.by }} · {{ change.at }} · {{ change.reason }}</small>
+        <small v-for="(change, i) in link.changes" :key="i">{{ person(change.by) }} · {{ localTime(change.at) }} · {{ change.reason }}</small>
         <template v-if="t.owner === board.actor">
           <Input v-model="corrections[link.product + link.finding]" aria-label="更正依据" placeholder="更正依据" />
           <Button
@@ -771,27 +790,6 @@ function sendReview() {
           >
         </template>
       </div>
-      <details ref="history" v-if="t.attempts.length || t.log.length">
-        <summary>{{ t.attempts.length ? '技能与执行记录 · ' + t.attempts.length + ' 次尝试' : '工作记录' }}</summary>
-        <div v-for="a in t.attempts" :key="a.job" class="acb-box">
-          <b>{{ a.actor }} · {{ a.status }}</b
-          >{{ a.at }} · {{ a.permission }}
-          <details v-if="a.skills.length">
-            <summary>技能信息 · {{ a.skills.length }} 项</summary>
-            <small v-for="s in a.skills" :key="s">{{ s }}</small>
-            <small>是否执行以原始回执为准</small>
-          </details>
-          <small v-if="a.candidate">隔离候选 · 返修 {{ a.candidate.rounds }} 轮 · {{ a.candidate.written ? '有写回回执' : a.candidate.passed ? '检查通过，待核对' : '检查待核实' }}</small>
-          <button v-if="a.conversation && !a.cleared" class="accent" @click="emit('bot', 'record', a)">
-            定位原轮次 · {{ a.job.slice(0, 10) }}
-          </button>
-          <span v-else>{{ a.cleared ? '原会话已清空或不可读' : '原件受限' }}</span>
-        </div>
-        <p v-if="t.delivered && (!ended || t.result !== '成功')">上轮工程交付 · {{ localTime(t.delivered) }}</p>
-        <p v-for="(log, i) in t.log" :key="i">
-          {{ log.by }} · {{ log.label }} <small>{{ log.at }} {{ log.scope?.version }}</small>
-        </p>
-      </details>
       <template v-if="ended && manage && t.creator === board.actor && last?.status === 'interrupted'">
         <Input v-model="handoff" aria-label="退出依据" placeholder="退出依据与剩余工作" />
         <Button :disabled="!handoff.trim()" @click="run({ kind: 'verifyExit', job: last.job, reason: handoff })"
@@ -805,20 +803,64 @@ function sendReview() {
         >{{ t.hidden ? '恢复共享' : '撤回共享' }}</Button
       >
     </fieldset>
+    <details ref="history" v-if="t.attempts.length || t.log.length" class="work-log">
+      <summary>
+        {{ t.attempts.length ? '技能与执行记录' : '工作记录' }}
+        <small>{{ t.attempts.length ? t.attempts.length + ' 次尝试 · ' : '' }}{{ t.log.length }} 条</small>
+      </summary>
+      <div v-for="a in t.attempts" :key="a.job" class="acb-box">
+        <b>{{ a.actor }} · {{ jobStatusLabels[a.status] ?? a.status }}</b>
+        <small>{{ localTime(a.at) }} · {{ a.permission }}</small>
+        <details v-if="a.skills.length">
+          <summary>技能信息 · {{ a.skills.length }} 项</summary>
+          <small v-for="s in a.skills" :key="s">{{ s }}</small>
+          <small>是否执行以原始回执为准</small>
+        </details>
+        <small v-if="a.candidate">隔离候选 · 返修 {{ a.candidate.rounds }} 轮 · {{ a.candidate.written ? '有写回回执' : a.candidate.passed ? '检查通过，待核对' : '检查待核实' }}</small>
+        <button v-if="a.conversation && !a.cleared" class="accent" :disabled="busy || stale" @click="emit('bot', 'record', a)">
+          定位原轮次 · {{ a.job.slice(0, 10) }}
+        </button>
+        <span v-else>{{ a.cleared ? '原会话已清空或不可读' : '原件受限' }}</span>
+      </div>
+      <p v-if="t.delivered && (!ended || t.result !== '成功')">上轮工程交付 · {{ localTime(t.delivered) }}</p>
+      <ol v-if="t.log.length" aria-label="工作记录">
+        <WorkLogEntry v-for="(log, i) in t.log" :key="log.at + ':' + i" :entry="log" />
+      </ol>
+    </details>
   </div>
 </template>
 
 <style scoped>
 .work-heading { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.work-heading small { gap: 6px; }
-.work-heading dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 12px; }
-.work-heading dt { color: var(--acb-muted); }
+.work-heading :deep(h3) { text-wrap: balance; }
+.work-heading small { display: flex; gap: 6px; }
+.work-heading code { margin-inline-start: auto; }
+.work-heading dl { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 12px; margin-block-end: 4px; }
+.work-heading dl div { display: flex; gap: 7px; min-width: 0; }
+.work-heading dt { color: var(--acb-muted); flex: none; }
+.work-delivered { margin-inline-start: 0; font-variant-numeric: tabular-nums; }
 .work-history { padding: 8px 10px; border-radius: 7px; background: var(--acb-tint); }
+.work-primary { margin-block: 2px 4px; }
+.work-primary > button[data-slot=button] { min-height: 32px; padding-inline: 11px; gap: 6px; font-size: 13px; }
 .work-primary:empty { display: none; }
 .work-reminder { gap: 4px; }
 .work-more { display: grid; place-items: center; margin-inline-start: auto; min-width: 32px; min-height: 32px; }
 .work-child { min-height: 32px; gap: 6px; }
+.work-detail > fieldset > details > summary, .work-log > summary {
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.work-detail summary > small { margin-inline-start: auto; font-weight: 400; }
+.work-basis summary > small { max-width: 64%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.work-basis code { display: block; margin-block: 6px; font-size: 12px; color: var(--acb-muted); user-select: all; }
+.work-basis small { line-height: 1.8; }
+.work-log { margin-top: -4px; }
+.work-log > .acb-box { margin-block: 10px; }
+.work-log ol { padding: 8px 3px 4px; }
 @media (width < 720px), (pointer: coarse) {
   .work-more { min-width: 44px; }
+  .work-more, .work-primary > button[data-slot=button],
+  .work-detail > fieldset > details > summary, .work-log > summary { min-height: 44px; }
 }
 </style>

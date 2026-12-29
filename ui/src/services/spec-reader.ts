@@ -37,6 +37,7 @@ export interface Evidence {
 }
 
 export interface Reader {
+  adoption?: import('@yss/protocol/spec-reader').ReaderAdoption
   specId: string
   title: string
   projectId?: string

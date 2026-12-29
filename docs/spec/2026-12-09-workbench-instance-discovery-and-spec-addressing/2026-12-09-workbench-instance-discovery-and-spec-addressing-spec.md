@@ -44,27 +44,24 @@
 
 ## 需求与验收
 
+> 单条命令的适用版本见[命令说明](../../cli-help.md)。仅按对应版本支持的入口核对寻址，不从历史用例恢复已退役的写入命令。 [原验收编号对照](#原验收编号对照)。
+
 ### FR-01 本机运行中工作台实例索引与安全核验
 
-1. **启动登记、退出注销与审慎清理**：
-   - 任意本机工作台服务（无论由桌面端、`yss workbench` 还是手动 `serve --data-dir <目录>` 启动）在成功绑定回环端口并发布自身 `dataDir` 会话文件后，向当前用户的本机活跃实例索引登记一条记录（含规范化 `dataDir`、`databaseId`、`pid`、回环端口、启动时间、是否默认目录及启动来源类型 `desktop` / `cli` / `manual`）。
-   - 正常退出时主动移除自身条目。
-   - **区分“确认失活”与“瞬时超时”**：后续发现或登记操作仅在确认目标进程已退出、回环连接被拒绝（如 `ECONNREFUSED`）、目标 `dataDir` 会话文件缺失，或 `databaseId`/挑战身份明确不符时，才按原条目身份校验后清理失效条目（避免误删同目录已重建的新进程条目）；对高负载或启动瞬间的短暂超时仅跳过该条目并提示，不删除索引。
-2. **零凭据暴露与零盲信**：
-   - 活跃实例索引文件**绝不保存**任何会话密钥、挑战响应、登录态、已登记工程路径或 Spec 内容。
-   - CLI 从索引读取到候选 `dataDir` 后，必须像显式传入 `--data-dir` 一样，独立读取该 `dataDir` 内私有会话文件并完成回环挑战与 `databaseId` 核验；凡无法通过私有权限校验或回环挑战的条目一律视为无效/不可信，不得连接也不得绕过权限检查。
-3. **只读实例发现命令**：
-   - 新增只读子命令 `yss workbench instances [--root <工程目录>] [--json]`，列出当前本机全部经挑战核验存活的工作台实例，每项至少包含：`dataDir`、`databaseId`、`isDefault`、`port`、`pid`、`startedAt`、`sourceKind`，以及经挑战鉴权后实时读取的动态字段 `projectCount`、`specCount` 和（当传入 `--root` 或处于 Git 仓时）是否已登记当前仓库/同 Home（`matchesCurrentRepo`）。
-   - 该命令**绝不冷启动**任何工作台实例；本机无运行中工作台时正常返回空列表并注明默认数据目录路径。
+使用者能列出本机仍在运行的工作台，识别与指定工程匹配的实例。已证实失活的记录可清理，临时超时只提示。发现过程不启动新服务，也不暴露私密内容。
 
-**共享验收**　[AC-01](#fr-04-全链路-datadir-与实例身份回显)。
+[查看完整规则与例外](#细则--本机运行中工作台实例索引与安全核验)。
 
 #### 验收条件
 
-| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
-| --- | --- | --- | --- | --- |
-| AC-02 多实例并存 | FR-01、FR-02 | 同时运行两份工作台（实例 A 与自定义实例 B），两份实例均登记了演示仓 `repo-shared`；另在 A 仅登记 `repo-A`、在 B 仅登记 `repo-B`。<br>① 在 `repo-shared` 执行未传 `--data-dir` 的 `spec-status --source ...` 与 `spec-advance --source ...`；<br>② 在 `repo-B` 执行不带 `--data-dir` 的 `query --entity spec --json`；<br>③ 分别用 `--data-dir <A>`、`YSS_WORKBENCH_DATA_DIR=<B>`、两者同传（验证优先级）及 `YSS_WORKBENCH_DATA_DIR=/nonexistent/bad` 复测。 | ① `repo-shared` 未指定目录时读/写均返回 `AMBIGUOUS_WORKBENCH`（退出码 `1`，含两实例结构化候选），两库零写入；<br>② `repo-B` 内查询唯一命中实例 B 并回显 `dataDir = B`（不被 A 打断）；<br>③ `--data-dir` 优先于 `YSS_WORKBENCH_DATA_DIR`，非法/不存在的 `YSS_WORKBENCH_DATA_DIR` 明确报错且不静默回退默认目录、不自动初始化空库。 | 实测 |
-| AC-06 实例失效与恢复 | FR-01、FR-02 | 安全与故障恢复验证：① 检查本机活跃实例索引目录及文件权限与内容；<br>② `SIGKILL` 强杀某运行中工作台进程后立即执行 `instances --json` 与 `--if-running query --json`；<br>③ 注入伪造 `databaseId`/不存在端口条目，以及模拟另一健康实例短暂超时。 | ① 索引为当前用户私有权限（Unix `0700`/`0600`）且零密钥/Token/项目清单字段；<br>② 确认失活与身份不符的条目自动清理且不阻塞正常发现；<br>③ 短暂超时条目被跳过提示而不误删健康实例记录。 | 实测 |
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 | 验证范围 |
+| --- | --- | --- | --- | --- | --- |
+| AC-06 索引私有范围 | FR-01 | 检查本机活跃实例索引目录和文件权限及字段。 | Unix 目录及文件分别为 0700 和 0600，不记录密钥、令牌或项目清单。 | 实测 | 真实服务 |
+| AC-WBI-02 实例与工程匹配 | FR-01 | 在仓外用 `instances --root` 指向仅在自定义实例登记的工程。 | 准确列出目录、端口与规格数，`isDefault` 为假，`matchesCurrentRepo` 为真。 | 实测 | 真实服务 |
+| AC-WBI-03 发现不启动服务 | FR-01 | 在默认实例未运行时执行AC-01 的仓内外查询，核对查询前后的存活实例。 | 查询没有冷启动默认实例。 | 实测 | 真实服务 |
+| AC-WBI-04 唯一归属 | FR-01、FR-02 | 按 AC-02 准备两个实例，在仅 B 登记的工程中不指定目录执行 `query --entity spec --json`。 | 唯一命中 B 并回显其数据目录，未误选 A。 | 实测 | 真实服务 |
+| AC-WBI-12 失活条目清理 | FR-01 | 异常终止一份试验实例，另备身份不一致或端口已失效的索引样本，立即列举实例并仅查询存活工作台。 | 只清理已确认失活或身份不符的条目，其他实例仍可发现。 | 实测 | 真实服务 |
+| AC-WBI-13 短暂超时 | FR-01、FR-02 | 健康实例短暂超时后恢复，再次查询。 | 期间给出已跳过提示，不误删索引。恢复后仍可发现原实例。 | 实测 | 真实服务 |
 
 ### FR-02 未显式传 `--data-dir` 时的目标解析与防串库规则
 
@@ -105,74 +102,64 @@
    - 活跃实例发现与冲突检测**绝不冷启动**任何离线工作台 Node 进程；
    - 任何命令在命中只读会话、工程占锁（`LOCKED`）或 `AMBIGUOUS_WORKBENCH` 时，均不得绕过原有写入权限或并发保护。
 
-**共享验收**　[AC-01](#fr-04-全链路-datadir-与实例身份回显)，[AC-02、AC-06](#fr-01-本机运行中工作台实例索引与安全核验)。
+**共享验收**　[AC-WBI-04、AC-WBI-13](#fr-01-本机运行中工作台实例索引与安全核验)。
 
 #### 验收条件
 
 | 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
 | --- | --- | --- | --- | --- |
+| AC-02 多实例并存 | FR-02 | 使用本机真实服务。默认 A 与自定义 B 同时登记一个工程，另外各有独占工程。在共同工程中未指定数据目录，按主稿路径分别发起该版本支持的读写请求。 | 两类请求均以退出码 1 返回 `AMBIGUOUS_WORKBENCH`，列出两个结构化候选，两库均未写入。 | 实测 |
 | AC-03 默认发现规则 | FR-02 | 保持非默认自定义工作台 B 在线（仅登记 `repo-B`，未登记新仓 `repo-new`），默认目录离线。<br>① 在 `repo-new` 执行未传 `--data-dir` 的 `yss workbench register --root . --source <主Spec> --json`；<br>② 在 `repo-new` 执行未传 `--data-dir` 的 `yss workbench --if-running register --root . --source <主Spec> --refresh-only --json`；<br>③ 显式传 `--data-dir <目录>` 执行 `register`。 | ① 普通 `register` 返回 `AMBIGUOUS_WORKBENCH`（列出默认目录与运行中 B），B 与默认目录均零写入；<br>② `--refresh-only` 不误报 `AMBIGUOUS_WORKBENCH`（默认库离线返回 `NOT_READY`，默认库在线返回 `registered: false`），零新建记录；<br>③ 显式 `--data-dir` 成功登记并返回真实 `dataDir`。 | 实测 |
 | AC-04 默认目录离线 | FR-02 | 默认目录离线，本机仅 1 个自定义工作台 B 在线（含 21 条 Spec）；随后加启工作台 C。在仓库外任意目录分别执行不带 `--data-dir` 与 `--root` 的 `yss workbench --if-running query --entity spec --json`；再于两实例在线时分别执行无子命令启动与 `local-scan`。 | ① 仅 B 在线时自动连接 B 返回全部记录并回显 `dataDir = B`；<br>② B 与 C 同时在线且无仓库归属时返回 `AMBIGUOUS_WORKBENCH` 并列出 B 与 C；<br>③ `local-scan` 与无子命令默认工作台启动不受其他自定义运行实例阻断。 | 实测 |
+| AC-WBI-01 未知规格提示 | FR-02 | 使用本机真实服务。在仓外查不存在的 ID，另测默认库离线且指定 `--if-running`。 | 按对应版本分别返回 `NOT_FOUND`、`NOT_READY`，错误附可见的自定义实例摘要与 `instances` 排查指引，不初始化空库。 | 实测 |
+| AC-WBI-05 显式目录优先 | FR-02 | 使用本机真实服务。按 AC-02 准备两个实例，分别只传 `--data-dir` 指向 A、只设 `YSS_WORKBENCH_DATA_DIR` 指向 B，再同时提供两者。 | 三次分别定位 A、B、A，命令行显式目录优先。 | 实测 |
+| AC-WBI-06 无效目录不回退 | FR-02 | 使用本机真实服务。仅将环境变量设为不存在或非法的数据目录。 | 明确报错，不回退默认目录，不自动初始化新库。 | 实测 |
 
 ### FR-03 全部现役单 Spec CLI 命令支持 `--source` / `--root` 自然路径寻址，全局查询支持 `--root`
 
-1. **适用命令清单（严格对齐 `src/cli.rs` 现役命令，不虚构未存在子命令）**：
-   - **单 Spec 只读命令（9 项）**：`spec-status`、`recommend-status`、`lifecycle-status`、`lifecycle`、`lifecycle-issue`、`request`、`spec-source`、`spec-checkout`、`spec-runs`；
-   - **单 Spec 写入命令（8 项）**：`spec-advance`、`respond`、`confirm-content`、`ledger-export`、`ledger-retry`、`spec-edit`（`--source` 定位主 Spec，与 `--path` 定位单次编辑目标文件互不冲突）、`spec-edit-resolve`、`spec-review`。
-   - 上述 17 项命令统一支持 `--source <主Spec相对路径>`（配合可选 `--root <工程根目录>`）与原有 `--spec-id <SpecID>`（`lifecycle` 为 `--spec <SpecID>`）**二选一互斥**。
-   - **参数校验错误码**：同时传入 `--spec-id`（或 `--spec`）与 `--source`，或两者均未传入时，由参数解析层直接返回既有 `ARGUMENT`（退出码 `2`），与 `yss-cli` 全仓 CLI 参数约定一致。
-   - **全局只读查询补充 `--root`**：为 `query`、`project-list`、`snapshot` 增加可选 `--root <工程根目录>` 参数，用于显式声明本次查询归属的工程根，既可驱动 FR-02 第 3 条按仓库精准定位运行中实例（也供多宿主 Hook 在任意子目录或 `.agents/` 下显式传入 `repoRoot`），又便于后续按项目过滤。
-2. **路径规范化与安全基线（对齐 `app-paths.ts` `projectFile`）**：
-   - **显式传入 `--root <目录>` 时**：对 `--root` 做 `realpath` 规范化后原样作为工程根（支持 monorepo 子工程独立登记，不自动上溯父 Git 根）；`--root` 本身必须存在且为普通目录，拒绝路径上的符号链接越界；`--source` 仅相对该 `--root`（或作为位于该 `--root` 内的绝对路径）解析。
-   - **省略 `--root` 时**：自动以当前工作目录所属 Git 仓库根（非 Git 目录时为当前工作目录）作为工程根；若当前位于仓库子目录且 `--source` 为相对路径：
-     - 优先检查将其作为**仓库根相对路径**时是否匹配已有登记或仓库内文件；若未命中，再将其作为**当前子目录相对路径**归一为仓库根相对路径；
-     - 若上述两种解释同时指向仓库内两个**不同的已存在文件或已登记记录**，拒绝猜测，返回 `INVALID_INPUT` 提示改传明确路径或显式 `--root`。
-   - **源文件已删除仍可诊断**：支持对目标主 Spec 文件已从磁盘移除的已登记记录执行纯词法安全路径归一（仅校验已存在的父目录段无符号链接），确保 `spec-status` / `recommend-status` 仍可通过 `--source` 查出 `sourceHealth: missing` 诊断。
-   - **统一安全红线**：严格拒绝任何包含 `..` 路径段、`.git` 路径段、空字节、非法冒号/反斜杠越界，以及路径上任意存在的符号链接（仓内仓外一并拒绝），违规一律返回 `UNSAFE_PATH`。
-3. **只定位已有登记，绝不静默新建或混淆改名**：
-   - 按规范化 `(rootPath, sourcePath)` 在目标工作台查找已登记 Spec（遵循既有 Unicode 规范化与大小写一致性规则）；
-   - **未找到已登记记录时**：返回新增的外层统一错误码 `NOT_FOUND`（退出码 `1`），**绝不自动创建新 Spec 记录**；错误说明明确区分“新建主 Spec 请先执行 `yss workbench register`；主 Spec 改名请先按原记录在工作台修改路径后再刷新”，且若本机存在其他存活运行中工作台命中该路径，同时提示对应 `--data-dir`。
-   - **对应记录已停用（`active: false`）时**：沿用既有 `CONFLICT` 语义（提示先从原入口恢复），不静默覆盖或重建。
-   - **幂等与修订保护不变**：使用 `--source` 解析出目标 `specId` 后，后续的 `--request-id`、`--expected-revision`、`--artifact-digest`、`--question-digest` 校验与单事务原子语义与使用 `--spec-id` 时 100% 一致。
+使用者可用工程根和主稿路径定位已经登记的规格。按 FR-02 确认实例，路径与编号应指向同一对象。歧义、停用、缺失和未登记分别说明，不自动新建或改用其他工程。
+
+[查看完整规则与例外](#细则--全部现役单-spec-cli-命令支持---source----root-自然路径寻址全局查询支持---root)。
 
 #### 验收条件
 
 | 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
 | --- | --- | --- | --- | --- |
-| AC-05 按主稿路径定位 | FR-03、FR-04 | 在已登记主 Spec 的仓库内：① 用 `--source <主Spec相对路径>`（不传 `--root` 和 `--spec-id`）执行只读（`spec-status`、`recommend-status`、`lifecycle-status`、`lifecycle`、`request`、`spec-source`、`spec-checkout`）与写入（`spec-advance`、`respond`、`confirm-content`、`ledger-export`、`spec-edit --dry-run`）；<br>② 在子目录分别测试仓库根相对路径与子目录相对路径，以及同名双文件歧义反例；<br>③ 测试显式 `--root <monorepo子目录>`、已删除源文件用 `--source` 查 `spec-status`、已停用记录（`active: false`）用 `--source` 访问；<br>④ 反例测试：同时传 `--spec-id`（或 `lifecycle --spec`）与 `--source`；传 `../outside.md` 或仓内/仓外符号链接；传未登记路径。 | ① 全部读写命令结果与传 `--spec-id` 一致，stdout 为纯净 JSON 且携带 `dataDir` 与真实 `specId`；<br>② 显式 `--root` 不上溯父 Git 根，子目录同名双文件报 `INVALID_INPUT` 歧义；<br>③ 已删源文件仍可通过 `--source` 查出 `sourceHealth: missing`，停用记录报 `CONFLICT`；<br>④ 互斥/缺参报 `ARGUMENT`（退出码 `2`）、`..` 或任意符号链接报 `UNSAFE_PATH`、未登记路径报 `NOT_FOUND`（退出码 `1`）且绝不新建重复 Spec。 | 实测 |
+| AC-05 按主稿路径定位 | FR-03 | 在已登记工程根目录，仅传 `--source` 相对路径。对该版支持的单稿查询、取原文、检出核对、编辑预览和获准写入，分别与按 ID 寻址对照。 | 两种方式指向同一主稿且结果一致，不依赖手填工程根目录。历史状态、答复、确认及账本命令仅按原版本对照。 | 实测 |
+| AC-WBI-08 子目录寻址 | FR-03 | 在子目录分别使用仓根相对路径和当前目录相对路径，再准备两个同名文件，另测显式指定单仓内子工程根目录。 | 唯一文件可定位，双文件歧义报 `INVALID_INPUT`。指定子工程时不上溯父 Git 根。 | 实测 |
+| AC-WBI-09 来源缺失和停用 | FR-03 | 源文件移除后按原登记路径读取状态，另用同样方式读取已停用记录。 | 前者仍能定位原记录并报告 `sourceHealth: missing`，后者返回 `CONFLICT`。 | 实测 |
+| AC-WBI-10 参数冲突 | FR-03 | 同时传编号和路径，另测缺少必需定位参数。 | 返回 `ARGUMENT`，退出码 2，不执行目标操作。 | 实测 |
+| AC-WBI-11 路径边界 | FR-03 | 分别传含父目录跳转的路径、仓内符号链接、指向仓外的符号链接及未登记普通路径。 | 前面三种返回 `UNSAFE_PATH`，未登记路径返回 `NOT_FOUND`，退出码 1，不新建登记。 | 实测 |
 
 ### FR-04 全链路 `dataDir` 与实例身份回显
 
-1. **CLI 输出统一透传 `dataDir` 且保护 stdout 纯净**：
-   - FR-02 第 1 条所列全部依赖工作台数据目录的 CLI 命令（含 `query`、`project-list`、`snapshot`、`register`、`recovery-inventory`、`queue`、`delivery`、`mandates`、`mandate`、`verifier-credential`、`delivery-frozen`、`triage` 及 FR-03 全部 17 项单 Spec 命令），其 stdout JSON 输出对象统一携带 `dataDir`（规范化真实绝对路径）及 `databaseId`（工作台在线或可核对时）；
-   - **严禁破坏既有 stdout JSON 契约**：由于省略 `--json` 时 `yss workbench <子命令>` 默认仍向 stdout 输出格式化 JSON，任何面向人类的额外提示（如“已自动命中运行中的自定义工作台 <dataDir>”）仅允许写入 **stderr**，不得污染 stdout。
-2. **服务端续办接口始终补齐 `dataDir`**：
-   - `requestMaterial`（`/api/specs/:id/request`）返回体**始终**包含真实 `dataDir`（规范化绝对路径）与 `databaseId`，并在其生成的纯文本 `text` 中始终包含：`项目根目录`、`主规格（sourcePath）`、`Spec ID` 与 `工作台数据目录（--data-dir）`（非默认目录时醒目标注需沿用该 `--data-dir`），彻底修复当前 `AgentRequest.dataDir` 恒为空的断点。
-3. **DSH 只读会话最小暴露边界保持不变**：
-   - 遵循 [views.ts](../../../workbench-node/src/transport/http/routes/views.ts) 既有安全策略，DSH 只读会话视图继续不向外暴露宿主机绝对 `dataDir`、`pid` 与 `databaseId`；上述 `dataDir` 透传仅面向具备本机工作台访问权的本机 CLI 与本机桌面/浏览器界面会话。
+本机查阅或续办时能核对 FR-02 选中的数据目录及 FR-03 定位的主稿身份。命令行结果可直接解析，复制内容指向同一实例。只读远端不显示本机路径或实例标识。
 
-**共享验收**　[AC-05](#fr-03-全部现役单-spec-cli-命令支持---source----root-自然路径寻址全局查询支持---root)，[AC-07](#fr-05-工作台前端轻量-ui-展示与续办复制闭环)。
+[查看完整规则与例外](#细则--全链路-datadir-与实例身份回显)。
+
+**共享验收**　[AC-WBI-14](#fr-05-工作台前端轻量-ui-展示与续办复制闭环)。
 
 #### 验收条件
 
-| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
-| --- | --- | --- | --- | --- |
-| AC-01 自选数据目录 | FR-04、FR-01、FR-02 | 启动自定义 `--data-dir /private/tmp/.../custom-wb` 的工作台并登记演示仓与多条 Spec，默认目录不运行且不含该记录。<br>① 在演示仓内执行不带 `--data-dir` 的 `yss workbench --if-running query --entity spec --json` 与 `yss workbench spec-status --spec-id <自定义库SpecID> --json`；<br>② 在仓库外执行不带 `--data-dir` 的 `yss workbench spec-status --spec-id <自定义库SpecID> --json`、`yss workbench spec-status --spec-id <不存在ID> --json` 与 `yss workbench instances --root <演示仓> --json`。 | ① 已存在记录的查询均自动命中 `custom-wb`，stdout JSON 显式包含 `dataDir = .../custom-wb` 与对应 `databaseId`；<br>② 未知 `specId` 返回 `NOT_FOUND`（`--if-running` 且默认库离线返回 `NOT_READY`），并在错误中附带 `custom-wb` 摘要与 `instances` 排查指引；<br>③ `instances --root <演示仓>` 准确列出 `dataDir`、`port`、`specCount`、`isDefault: false` 与 `matchesCurrentRepo: true`；<br>④ 默认目录未被冷启动。 | 实测 |
+| 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 | 验证范围 |
+| --- | --- | --- | --- | --- | --- |
+| AC-01 自选数据目录 | FR-04 | 只有自定义工作台运行，已登记该仓多份主稿。在仓内查询列表，再在仓内、仓外按真实 ID 查询单稿。 | 均命中自定义实例，标准输出为 JSON，`dataDir` 与 `databaseId` 和该实例一致。 | 实测 | 真实服务 |
+| AC-WBI-07 寻址结果回显 | FR-04 | 逐一读取AC-05 中按路径与按编号办理的命令输出。 | 标准输出为纯 JSON，包含真实 `specId` 与当前 `dataDir`。 | 实测 | — |
+| AC-WBI-15 原版续办请求 | FR-04 | 在提供原版 `/api/specs/:id/request` 的环境中查看有效答复对应的请求。 | JSON 有非空且匹配的 `dataDir` 和 `databaseId`，续办文本带正确的 `--data-dir`。 | 实测 | — |
 
 ### FR-05 工作台前端轻量 UI 展示与续办复制闭环
 
-1. **当前工作台 `dataDir` 常驻可见与跨平台一键复制**：
-   - 在本机工作台界面现有位置（如侧栏底部/顶栏工作台身份徽标或设置摘要区，不新建复杂页面；DSH 只读会话按 FR-04 第 3 条不展示）清晰展示当前连接工作台的真实 `dataDir`（明确区分「默认目录」与「自定义目录」徽标），并提供一键复制按钮，复制按当前操作系统平台安全转义的 `--data-dir <路径>` 参数片段（兼容 macOS/Linux POSIX 引号与 Windows PowerShell/CMD 引号）。
-2. **全部「复制给 Agent / 续办 / 复制 CLI」入口统一带齐定位信息**：
-   - `ContentPanel`（复制已保存有效答复）、`AgentRequestPreview`（查看/复制完整 Agent 续办文本）、Spec 详情页其他「复制给 Agent」入口，以及 `DeliveryPanel`（复制 `delivery-frozen` CLI 取件命令），在具备本机 `dataDir` 上下文时统一补齐定位信息：
-     - 续办类文案始终包含：`项目根目录`、`主规格（sourcePath）`、`Spec ID`、`工作台数据目录（--data-dir）`（非默认目录时醒目标注）；
-     - CLI 命令类复制（如取件命令）在非默认目录时自动在 `yss workbench` 后附带 `--data-dir <平台转义路径>`。
+本机用户能辨认当前工作台的真实数据目录，复制可用于同一主稿的续办或取件参数。受限视图按 FR-04 隐藏本机信息，不因复制功能放宽可见范围。
+
+[查看完整规则与例外](#细则--工作台前端轻量-ui-展示与续办复制闭环)。
 
 #### 验收条件
 
 | 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
 | --- | --- | --- | --- | --- |
-| AC-07 数据目录贯通 | FR-05、FR-04 | 启动自定义 `--data-dir` 工作台并打开本机 Web/桌面 UI 查看一条含有效答复的 Spec（另对照 DSH 只读会话）：① 检查本机 UI 的 `dataDir` 展示与一键复制 `--data-dir` 片段；<br>② 点击「复制有效答复」「查看/复制 Agent 续办文本」及 `DeliveryPanel` 取件命令复制；<br>③ 调用 `/api/specs/:id/request` 核对 JSON 字段与 `text`；<br>④ 检查 DSH 只读会话响应。 | ① 本机 UI 清晰展示真实 `dataDir`（标注自定义目录）并可一键复制当前平台安全转义片段；<br>② 所有续办与取件复制文本均携带真实 `--data-dir` 与 `sourcePath`/`specId`/`projectRoot`；<br>③ `/api/specs/:id/request` 返回非空 `dataDir`、`databaseId` 并在 `text` 中包含 `--data-dir`；<br>④ DSH 只读会话仍隐藏本机 `dataDir`、`pid`、`databaseId`。 | 实测 |
+| AC-07 数据目录复制 | FR-05 | 在使用自定义目录的本机 Web 和桌面查看已登记主稿，复制目录参数。 | 界面明确标识实际的自定义目录，复制的 `--data-dir` 片段按本机平台正确转义。 | 实测 |
+| AC-WBI-14 续办与取件 | FR-05、FR-04 | 在支持相应入口的版本查看并复制有效答复、Agent 续办文本与交付取件命令。 | 各文本保留当前数据目录及所需主稿路径、规格编号与工程根，能定位原对象。 | 实测 |
+| AC-WBI-16 只读宿主隐藏本机信息 | FR-05 | 用 DSH 只读会话查看同一对象的界面和响应。 | 不展示或返回本机数据目录、进程号和数据库标识。 | 实测 |
 
 ### FR-06 `yss-spec-progress` 技能与多宿主非阻断 Hooks 联动
 
@@ -193,6 +180,79 @@
 | AC-08 真实宿主同步 | FR-06 | 在真实宿主（Pi / Codex / Antigravity）隔离测试仓中，**不设置** `YSS_WORKBENCH_DATA_DIR`：① 仅启动 1 个已登记该仓的自定义 `--data-dir` 工作台，执行编辑主 Spec H1 标题的会话；<br>② 再同时启动第 2 个也登记了该仓的工作台复测一次会话。 | ① 单实例命中时，`SessionStart` 注入在线摘要（含紧凑非默认 `dataDir` 标注）、`PostToolUse` 实时刷新该自定义库中的 Spec 标题、`Stop` 正常发出单次非阻断同步提醒；<br>② 双实例冲突时，三点 Hook 全程 `exit 0` fail-open 不阻断编辑或结束，`PostToolUse` 不误写任一库，`SessionStart` 与 `Stop` 均输出单行冲突指引且**不**误报为「工作台未运行（离线模式）」。 | 实测 |
 
 ## 业务范围与约束
+
+### 原验收编号对照
+
+旧版决定与实测只说明当时的范围。查阅原场景时，需一并查看保留原号的条件和从中拆出的结果。相同编号不自动沿用旧结论。
+
+- 原 AC-01 自选数据目录，另见 AC-WBI-01 至 AC-WBI-03。
+- 原 AC-02 多实例并存，另见 AC-WBI-04 至 AC-WBI-06。
+- 原 AC-05 按主稿路径定位，另见 AC-WBI-07 至 AC-WBI-11。
+- 原 AC-06 实例失效与恢复，另见 AC-WBI-12、AC-WBI-13。
+- 原 AC-07 数据目录贯通，另见 AC-WBI-14 至 AC-WBI-16。
+
+### 业务规则细则
+
+#### 细则 · 本机运行中工作台实例索引与安全核验
+
+对应 [FR-01](#fr-01-本机运行中工作台实例索引与安全核验)。
+
+1. **启动登记、退出注销与审慎清理**：
+   - 任意本机工作台服务（无论由桌面端、`yss workbench` 还是手动 `serve --data-dir <目录>` 启动）在成功绑定回环端口并发布自身 `dataDir` 会话文件后，向当前用户的本机活跃实例索引登记一条记录（含规范化 `dataDir`、`databaseId`、`pid`、回环端口、启动时间、是否默认目录及启动来源类型 `desktop` / `cli` / `manual`）。
+   - 正常退出时主动移除自身条目。
+   - **区分“确认失活”与“瞬时超时”**：后续发现或登记操作仅在确认目标进程已退出、回环连接被拒绝（如 `ECONNREFUSED`）、目标 `dataDir` 会话文件缺失，或 `databaseId`/挑战身份明确不符时，才按原条目身份校验后清理失效条目（避免误删同目录已重建的新进程条目）；对高负载或启动瞬间的短暂超时仅跳过该条目并提示，不删除索引。
+2. **零凭据暴露与零盲信**：
+   - 活跃实例索引文件**绝不保存**任何会话密钥、挑战响应、登录态、已登记工程路径或 Spec 内容。
+   - CLI 从索引读取到候选 `dataDir` 后，必须像显式传入 `--data-dir` 一样，独立读取该 `dataDir` 内私有会话文件并完成回环挑战与 `databaseId` 核验；凡无法通过私有权限校验或回环挑战的条目一律视为无效/不可信，不得连接也不得绕过权限检查。
+3. **只读实例发现命令**：
+   - 新增只读子命令 `yss workbench instances [--root <工程目录>] [--json]`，列出当前本机全部经挑战核验存活的工作台实例，每项至少包含：`dataDir`、`databaseId`、`isDefault`、`port`、`pid`、`startedAt`、`sourceKind`，以及经挑战鉴权后实时读取的动态字段 `projectCount`、`specCount` 和（当传入 `--root` 或处于 Git 仓时）是否已登记当前仓库/同 Home（`matchesCurrentRepo`）。
+   - 该命令**绝不冷启动**任何工作台实例；本机无运行中工作台时正常返回空列表并注明默认数据目录路径。
+
+#### 细则 · 全部现役单 Spec CLI 命令支持 `--source` / `--root` 自然路径寻址，全局查询支持 `--root`
+
+对应 [FR-03](#fr-03-全部现役单-spec-cli-命令支持---source----root-自然路径寻址全局查询支持---root)。
+
+1. **适用命令清单（严格对齐 `src/cli.rs` 现役命令，不虚构未存在子命令）**：
+   - **单 Spec 只读命令（9 项）**：`spec-status`、`recommend-status`、`lifecycle-status`、`lifecycle`、`lifecycle-issue`、`request`、`spec-source`、`spec-checkout`、`spec-runs`；
+   - **单 Spec 写入命令（8 项）**：`spec-advance`、`respond`、`confirm-content`、`ledger-export`、`ledger-retry`、`spec-edit`（`--source` 定位主 Spec，与 `--path` 定位单次编辑目标文件互不冲突）、`spec-edit-resolve`、`spec-review`。
+   - 上述 17 项命令统一支持 `--source <主Spec相对路径>`（配合可选 `--root <工程根目录>`）与原有 `--spec-id <SpecID>`（`lifecycle` 为 `--spec <SpecID>`）**二选一互斥**。
+   - **参数校验错误码**：同时传入 `--spec-id`（或 `--spec`）与 `--source`，或两者均未传入时，由参数解析层直接返回既有 `ARGUMENT`（退出码 `2`），与 `yss-cli` 全仓 CLI 参数约定一致。
+   - **全局只读查询补充 `--root`**：为 `query`、`project-list`、`snapshot` 增加可选 `--root <工程根目录>` 参数，用于显式声明本次查询归属的工程根，既可驱动 FR-02 第 3 条按仓库精准定位运行中实例（也供多宿主 Hook 在任意子目录或 `.agents/` 下显式传入 `repoRoot`），又便于后续按项目过滤。
+2. **路径规范化与安全基线（对齐 `app-paths.ts` `projectFile`）**：
+   - **显式传入 `--root <目录>` 时**：对 `--root` 做 `realpath` 规范化后原样作为工程根（支持 monorepo 子工程独立登记，不自动上溯父 Git 根）；`--root` 本身必须存在且为普通目录，拒绝路径上的符号链接越界；`--source` 仅相对该 `--root`（或作为位于该 `--root` 内的绝对路径）解析。
+   - **省略 `--root` 时**：自动以当前工作目录所属 Git 仓库根（非 Git 目录时为当前工作目录）作为工程根；若当前位于仓库子目录且 `--source` 为相对路径：
+     - 优先检查将其作为**仓库根相对路径**时是否匹配已有登记或仓库内文件；若未命中，再将其作为**当前子目录相对路径**归一为仓库根相对路径；
+     - 若上述两种解释同时指向仓库内两个**不同的已存在文件或已登记记录**，拒绝猜测，返回 `INVALID_INPUT` 提示改传明确路径或显式 `--root`。
+   - **源文件已删除仍可诊断**：支持对目标主 Spec 文件已从磁盘移除的已登记记录执行纯词法安全路径归一（仅校验已存在的父目录段无符号链接），确保 `spec-status` / `recommend-status` 仍可通过 `--source` 查出 `sourceHealth: missing` 诊断。
+   - **统一安全红线**：严格拒绝任何包含 `..` 路径段、`.git` 路径段、空字节、非法冒号/反斜杠越界，以及路径上任意存在的符号链接（仓内仓外一并拒绝），违规一律返回 `UNSAFE_PATH`。
+3. **只定位已有登记，绝不静默新建或混淆改名**：
+   - 按规范化 `(rootPath, sourcePath)` 在目标工作台查找已登记 Spec（遵循既有 Unicode 规范化与大小写一致性规则）；
+   - **未找到已登记记录时**：返回新增的外层统一错误码 `NOT_FOUND`（退出码 `1`），**绝不自动创建新 Spec 记录**；错误说明明确区分“新建主 Spec 请先执行 `yss workbench register`；主 Spec 改名请先按原记录在工作台修改路径后再刷新”，且若本机存在其他存活运行中工作台命中该路径，同时提示对应 `--data-dir`。
+   - **对应记录已停用（`active: false`）时**：沿用既有 `CONFLICT` 语义（提示先从原入口恢复），不静默覆盖或重建。
+   - **幂等与修订保护不变**：使用 `--source` 解析出目标 `specId` 后，后续的 `--request-id`、`--expected-revision`、`--artifact-digest`、`--question-digest` 校验与单事务原子语义与使用 `--spec-id` 时 100% 一致。
+
+#### 细则 · 全链路 `dataDir` 与实例身份回显
+
+对应 [FR-04](#fr-04-全链路-datadir-与实例身份回显)。
+
+1. **CLI 输出统一透传 `dataDir` 且保护 stdout 纯净**：
+   - FR-02 第 1 条所列全部依赖工作台数据目录的 CLI 命令（含 `query`、`project-list`、`snapshot`、`register`、`recovery-inventory`、`queue`、`delivery`、`mandates`、`mandate`、`verifier-credential`、`delivery-frozen`、`triage` 及 FR-03 全部 17 项单 Spec 命令），其 stdout JSON 输出对象统一携带 `dataDir`（规范化真实绝对路径）及 `databaseId`（工作台在线或可核对时）；
+   - **严禁破坏既有 stdout JSON 契约**：由于省略 `--json` 时 `yss workbench <子命令>` 默认仍向 stdout 输出格式化 JSON，任何面向人类的额外提示（如“已自动命中运行中的自定义工作台 <dataDir>”）仅允许写入 **stderr**，不得污染 stdout。
+2. **服务端续办接口始终补齐 `dataDir`**：
+   - `requestMaterial`（`/api/specs/:id/request`）返回体**始终**包含真实 `dataDir`（规范化绝对路径）与 `databaseId`，并在其生成的纯文本 `text` 中始终包含：`项目根目录`、`主规格（sourcePath）`、`Spec ID` 与 `工作台数据目录（--data-dir）`（非默认目录时醒目标注需沿用该 `--data-dir`），彻底修复当前 `AgentRequest.dataDir` 恒为空的断点。
+3. **DSH 只读会话最小暴露边界保持不变**：
+   - 遵循 [views.ts](../../../workbench-node/src/transport/http/routes/views.ts) 既有安全策略，DSH 只读会话视图继续不向外暴露宿主机绝对 `dataDir`、`pid` 与 `databaseId`；上述 `dataDir` 透传仅面向具备本机工作台访问权的本机 CLI 与本机桌面/浏览器界面会话。
+
+#### 细则 · 工作台前端轻量 UI 展示与续办复制闭环
+
+对应 [FR-05](#fr-05-工作台前端轻量-ui-展示与续办复制闭环)。
+
+1. **当前工作台 `dataDir` 常驻可见与跨平台一键复制**：
+   - 在本机工作台界面现有位置（如侧栏底部/顶栏工作台身份徽标或设置摘要区，不新建复杂页面；DSH 只读会话按 FR-04 第 3 条不展示）清晰展示当前连接工作台的真实 `dataDir`（明确区分「默认目录」与「自定义目录」徽标），并提供一键复制按钮，复制按当前操作系统平台安全转义的 `--data-dir <路径>` 参数片段（兼容 macOS/Linux POSIX 引号与 Windows PowerShell/CMD 引号）。
+2. **全部「复制给 Agent / 续办 / 复制 CLI」入口统一带齐定位信息**：
+   - `ContentPanel`（复制已保存有效答复）、`AgentRequestPreview`（查看/复制完整 Agent 续办文本）、Spec 详情页其他「复制给 Agent」入口，以及 `DeliveryPanel`（复制 `delivery-frozen` CLI 取件命令），在具备本机 `dataDir` 上下文时统一补齐定位信息：
+     - 续办类文案始终包含：`项目根目录`、`主规格（sourcePath）`、`Spec ID`、`工作台数据目录（--data-dir）`（非默认目录时醒目标注）；
+     - CLI 命令类复制（如取件命令）在非默认目录时自动在 `yss workbench` 后附带 `--data-dir <平台转义路径>`。
 
 ### 已采纳业务决定
 

@@ -938,7 +938,7 @@ export class Workbench {
 
     // The on-disk candidate is independent of the adopted snapshot. A digest
     // change alone carries no request to replace the current scope.
-    let adoptedScope: {scope:string,digest:string,unavailable:string[],changed:string[]}|undefined
+    let adoptedScope: {scope:string,digest:string,ids:string[],unavailable:string[],changed:string[]}|undefined
     if (ledgerCtx.ledger.scopes?.some(e=>ledgerCtx.renameChain.paths.has(e.specPath))) {
       try {
         const accepted=acceptedClauses({
@@ -946,8 +946,8 @@ export class Workbench {
           specLedgerContext: () => ledgerCtx,
         },record)
         if (accepted) {
-          const {scope,digest,unavailable,changed}=accepted
-          adoptedScope={scope,digest,unavailable,changed}
+          const {scope,digest,ids,unavailable,changed}=accepted
+          adoptedScope={scope,digest,ids,unavailable,changed}
         }
       } catch {
         blockers.push('本轮采用范围或必要材料无法核对。')

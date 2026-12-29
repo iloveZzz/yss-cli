@@ -1,6 +1,6 @@
 import { attemptFinished, type Work } from '@/services/acceptance-board'
 import { activeManualWork, reviewedBySelf } from '@yss/protocol/acceptance-board'
-import { expectedResult, isMethodColumn, requirementBody } from '@yss/protocol/acceptance-criteria'
+import { expectedResult, isMethodColumn, requirementBody, resultChecks, verificationNeeds } from '@yss/protocol/acceptance-criteria'
 import { observationIndex, type SpecEvidence } from '@yss/protocol/spec-reader'
 import { canContinue, controlLabel, editionControl, hasPendingRequest, pausableRun as pausable, verificationCandidates } from '@/features/acceptance-board'
 import type { Inspection, ProgressRun, ProgressTrial, ProgressView } from '@yss/protocol/board-progress'
@@ -28,7 +28,7 @@ export const pendingMethod = (run:ProgressRun) => run.phase==='blocked' && run.b
 export const findingLabel = (run:ProgressRun) => experienceRole(run)
   ? run.experienceRecorded ? '补充反馈' : '记录体验' : '记录实测'
 
-export const attentionLabels = ['待决定','待复验','未通过','待体验','方式待核对']
+export const attentionLabels = ['待决定','待复验','未通过','待体验','已记反馈','方式待核对','范围待核对']
 
 export function progressLabel(run: ProgressRun) {
   if (exiting(run)) return '确认退出中'
@@ -37,6 +37,7 @@ export function progressLabel(run: ProgressRun) {
   if (run.precheckHold) return '待复验'
   if (needsDecision(run)) return '待决定'
   if (pendingMethod(run)) return '方式待核对'
+  if (run.phase==='blocked' && run.gap==='environment' && run.blocker==='evidence') return '范围待核对'
   if (experienceRole(run)) return run.experienceRecorded ? '已记反馈' : '待体验'
   if (run.phase === 'blocked') {
     if (run.testUpdate==='unknown' && run.gap) return run.gap==='service' ? '缺服务证据' : '缺少证据'
@@ -174,8 +175,12 @@ export function verificationContext(c: Clause) {
     const value = cells?.[index]
     return value ? clauseText(value) : undefined
   }
-  return { steps: field(/操作|场景步骤|前置条件|验证步骤/), boundary: field(/边界|验收依据|实测要求|所属阶段|补充对照|^依据$/),
-    method: field(isMethodColumn) }
+  const needs = verificationNeeds(c)
+  const points = expectedResult(c) ? resultChecks(c).map(clauseText) : []
+  return { steps: field(/操作|场景步骤|前置条件|验证步骤/),
+    boundary: [field(/边界|验收依据|实测要求|所属阶段|补充对照|^依据$/), field(/^验证范围$/), needs.environment]
+      .filter(v => v && v !== '-' && v !== '—').join(' · '),
+    invalid: needs.invalid, points, method: field(isMethodColumn) }
 }
 
 export function trialSummary(trial:ProgressTrial) {
@@ -285,8 +290,11 @@ export function precheckNote(run:ProgressRun, work?:Work, heldOnly=false) {
   const version = work.scope.version
   const match = work.log.findLast(l => l.finding?.run===run.id && l.finding.version===version && l.finding.clause===run.clause &&
     (!heldOnly || (l.finding.category==='counterexample' && l.at>=run.updated)))
-  if (match?.finding) return { label:match.finding.category==='counterexample' ? '预验收反例' : '补充实测',
-    text:match.finding.observation, at:match.at, recorded:true, category:match.finding.category }
+  if (match?.finding) {
+    const label = match.finding.category==='counterexample' ? '预验收反例' : match.at<run.updated ? '历史观察' :
+      experienceRole(run) ? '体验反馈' : '补充实测'
+    return { label, text:match.finding.observation, at:match.at, recorded:true, category:match.finding.category }
+  }
   if (heldOnly) return
   // Preserve a previous manual task update as context only. Never infer a verdict from prose.
   if (work.scope.clauses.length!==1 || work.scope.clauses[0]!==run.clause) return

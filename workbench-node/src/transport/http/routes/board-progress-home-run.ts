@@ -6,7 +6,7 @@ import { testClauseIds, unobserved, type SpecReader } from '../../../protocol/sp
 import { goal, localInspection, quote, receiptOf, turn } from './board-progress-bots.js'
 import { hash, type Execution, type Session, type State } from './board-progress-model.js'
 import { homeVersion, measurements, type Observation } from './board-progress-home-tests.js'
-import { expectedResult, experienceInstruction } from '../../../protocol/acceptance-criteria.js'
+import { acceptanceChecks, experienceInstruction, expectedResult, verificationNeeds } from '../../../protocol/acceptance-criteria.js'
 import { holdForReview, methodFor, requiredChecks } from './board-progress-verification.js'
 import { parseBoardJson, preparedRow } from '../../../protocol/board-review.js'
 import { load, now } from './acceptance-board-source.js'
@@ -26,20 +26,23 @@ const verdict = z.object({
 type Review = z.infer<typeof verdict>
 export type Proof = {format?:'criterion'; job:string; answer:string; observations:Observation[]; receipt:string}
 
-// One AC is a business result. Only explicit lists or line breaks divide that result
+// One AC is a business result. Only explicit lists, enumerations or line breaks divide that result
 // into checks. Retain the former indices exclusively for replaying existing receipts.
 export function expectations(view: SpecReader, clause: string, legacy = false) {
+  const ac = view.acs.find(c => c.id === clause)
+  if (!ac) conflict('验收条件原文不可用，请核对来源和版本。')
+  const current = acceptanceChecks(ac)
+  if (!legacy) return current
   const checks = requiredChecks(view, clause)
-  if (checks.length) return checks
-  const ac = view.acs.find(c => c.id === clause)!
   // Older receipts for a row with a supplemental section indexed the full
   // fragment. Its newly visible method column must not change those indices.
-  const text = legacy && ac.summary.includes('\n') ? ac.summary : expectedResult(ac) ?? ac.summary
-  const boundary = legacy
-    ? /<br\s*\/?>|[。；;\n]|，(?=否则|确认后|有效时|失败时|取消时|成功时|无效时)/i
-    : /<br\s*\/?>|\n/i
+  const text = ac.summary.includes('\n') ? ac.summary : expectedResult(ac) ?? ac.summary
+  const boundary = /<br\s*\/?>|[。；;\n]|，(?=否则|确认后|有效时|失败时|取消时|成功时|无效时)/i
   const items = text.split(boundary).map(t => t.trim()).filter(Boolean)
-  return items.length ? [...new Set(items)] : legacy ? [ac.title] : []
+  const original = checks.length ? checks : items.length ? [...new Set(items)] : [ac.title]
+  // Preserve saved counterexample indices. A single historic assertion for
+  // several numbered points is still traceable, but cannot pass for all of them.
+  return original.length < current.length ? [...new Set([...original, ...current])] : original
 }
 
 // A saved failure refers to a specific check index. Keep that numbering until
@@ -125,14 +128,9 @@ function unverifiedNote(reply:string, clause:string) {
 // A model can relate a real case to a requirement, never issue its own
 // measurement. Reject free text, stale or missing cases, skipped branches,
 // repeated citations, simulation-only checks and failed test processes.
-function needsService(view:SpecReader,clause:string) {
-  const ac=view.acs.find(c=>c.id===clause)
-  const boundary=ac?.headers?.some((header,index)=>/覆盖边界|验证边界|验证范围|验证方式|实测要求/.test(header) &&
-    /实库|服务验证|真实[^。；\n]*(?:验证|联调|写入|接入|投递|实测)/.test(ac.cells?.[index] ?? ''))
-  return !!boundary || /真实服务|真实联调|需联调|跨端|持久化|数据库|服务端|回调|跨仓|撤权|越权|并发/.test([ac?.summary,...(ac?.cells??[])].join(' '))
+function needsService(view:SpecReader, clause:string) {
+  return verificationNeeds(view.acs.find(c => c.id === clause)!).service
 }
-// A receipt id identifies a particular execution. A case key and assertion
-// identify the source. The name helps find a test, never grants coverage.
 function matchChecks(view:SpecReader, clause:string, review:Review, observed:Map<string,Observation>,
   assigned=new Map<string,string>(), expected=expectations(view,clause)) {
   const ac=view.acs.find(c=>c.id===clause)!
@@ -161,11 +159,14 @@ function matchChecks(view:SpecReader, clause:string, review:Review, observed:Map
 export function supported(view:SpecReader, clause:string, review:Review, observed:Map<string,Observation>,
   matched=matchChecks(view,clause,review,observed), expected=expectations(view,clause)) {
   if (!matched.length || review.result==='unverified') return false
-  if (review.result==='fail') return matched.some(({test})=>!test.passed)
   const ac=view.acs.find(c=>c.id===clause)!
   // A live database service alone cannot establish what a client rendered.
-  if (/跨端|端到端|跨仓|前后端联调/.test([ac.summary,...(ac.cells??[])].join(' ')) &&
-      !matched.some(({test})=>test.runner==='playwright' && test.service)) return false
+  const need = verificationNeeds(ac)
+  if (need.invalid || need.environment) return false
+  if (need.browser && !matched.some(({test})=>test.runner==='playwright' && test.service)) return false
+  if (need.declared==='跨端联调' && matched.some(({test})=>test.runner!=='playwright' || !test.service)) return false
+  if (review.result==='fail') return matched.some(({test})=>!test.passed)
+  if (!acceptanceChecks(ac).length) return false
   return matched.length===review.checks.length && matched.every(({test})=>test.passed && test.code===0) &&
     expected.length>0 && expected.every((_,i)=>matched.some(({item})=>item.index===i+1)) &&
     ![...observed.values()].some(c=>!c.passed &&
@@ -234,7 +235,9 @@ function invite(e:Execution,digest:string,sample:Observation,ids:string[]) {
         peer.counterexamples?.length || peer.followUp || peer.pendingCheck || peer.needsDecision ||
         !peer.projects.every(p=>e.allowed.has(p)) || (needsService(view,peer.clause) && !sample.service)) continue
     const method=methodFor(view,peer.clause)
-    if (method.kind==='human' || method.kind==='unresolved') continue
+    const need=verificationNeeds(view.acs.find(ac=>ac.id===peer.clause)!)
+    if (method.kind==='human' || method.kind==='unresolved' || need.invalid || need.environment ||
+        (need.browser && sample.runner!=='playwright')) continue
     const {clause,acceptanceHeaders,acceptance,requirements}=goal(e,peer.clause)
     const expected=expectations(view,clause).map((text,i)=>({index:i+1,text}))
     const row={clause,acceptanceHeaders,acceptance,requirements,expected}
@@ -306,7 +309,7 @@ export async function advanceHome(e:Execution):Promise<'passed'|'failed'|'blocke
     await e.check()
     const version = await homeVersion(e)
     const view=e.reader()
-    if (holdForReview(run,view,version.digest)) return 'blocked'
+    if (holdForReview(run,view,version.digest,undefined,true)) return 'blocked'
     const {expected,format}=runExpectations(view,run)
     if (seen.has(version.digest)) {
       run.reason = '工程没有新改动，停止重复修复。'

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { WorkbenchError } from '../../../protocol.js'
-import { acceptanceMethod, experienceInstruction } from '../../../protocol/acceptance-criteria.js'
+import { acceptanceChecks, acceptanceMethod, checkLabel, declaredChecks, experienceInstruction, verificationNeeds } from '../../../protocol/acceptance-criteria.js'
 import { unobserved, type SpecReader } from '../../../protocol/spec-reader.js'
 import { delegationTree as git, verificationSources as sources } from '../../../contexts/execution-sandbox/index.js'
 import { scanStructuredSecrets } from '../../../contexts/bot-cognition/index.js'
@@ -44,13 +44,26 @@ export function methodFor(view: SpecReader, clause: string) {
 }
 
 // Neither a successful test nor an assistant verdict substitutes for an agreed human observation.
-export function holdForReview(run: State, view: SpecReader, combination: string, receipt?: string) {
+export function holdForReview(run: State, view: SpecReader, combination: string, receipt?: string, home = false) {
   const method = methodFor(view, run.clause)
+  const ac = view.acs.find(c => c.id === run.clause)!
+  const need = verificationNeeds(ac)
+  // Native Home observations are local. A named environment needs an original
+  // registered measurement, or the designated person's own observation.
+  if (need.invalid || (need.environment && home && method.kind !== 'human')) {
+    run.checkedInput = combination
+    run.blocker = 'evidence'
+    run.gap = 'environment'
+    run.reason = need.invalid ? '验证范围或环境要求待核对，请查看原条款。' :
+      '本机自动采证无法证明指定环境，请按原约定在目标环境补验并核对原件。'
+    run.evidence.push({stage:'核对验证范围', at:now(), result:'unverified', combination, detail:run.reason})
+    return true
+  }
   if (method.kind === 'measured' || (method.kind === 'both' && !receipt)) return false
   const role = 'role' in method ? method.role : undefined
   run.checkedInput = combination
   run.reason = role
-    ? (receipt ? '实测已齐。' : '') + experienceInstruction(role)
+    ? (receipt ? '实测已齐。' : '') + experienceInstruction(role) + (need.environment ? '约定环境为「' + need.environment + '」。' : '')
     : '验收方式待核对，请确认本条需要的实测或体验。'
   run.blocker = 'evidence'
   run.evidence.push({ stage: receipt ? '实测后体验' : role ? '人工体验' : '核对验收方式',
@@ -58,25 +71,11 @@ export function holdForReview(run: State, view: SpecReader, combination: string,
   return true
 }
 
-const checkLabel = (value: string) => value.normalize('NFC').trim().replace(/\s+/g, ' ')
-
-// Only an explicit list in the AC definition declares machine-matchable
-// scenarios. A title, prose, previous evidence or adjacent FR is not a list.
+// The protocol shares list semantics with the reader, Home and registered verifiers.
 export function requiredChecks(view: SpecReader, clause: string) {
   const ac = view.acs.find((c) => c.id === clause)
   if (!ac) conflict('验收条件原文不可用，请核对来源和版本。')
-  const required = new Set<string>()
-  for (const [index, label] of (ac.headers ?? []).entries()) {
-    const header = label.replace(/[\s*_\x60]/g, '')
-    if (!/^(?:(?:必验|必测|必要|必需)(?:场景|检查项|项)|(?:验收)?(?:场景|检查项)清单|场景编号|required(?:checks|scenarios))$/i.test(header)) continue
-    const cell = ac.cells?.[index]?.trim()
-    if (!cell || /^(?:(?:AC|FR)-|AV-AC\d)/i.test(cell) && header === '场景编号') continue
-    for (const value of cell.split(/<br\s*\/?>|[、;；,，\n]/i)) {
-      const name = checkLabel(value.replace(/[\x60*]/g, '').replace(/^\s*(?:[-+]|\d+[.)])\s+/, ''))
-      if (name && name !== '-' && name !== '—') required.add(name)
-    }
-  }
-  return [...required]
+  return declaredChecks(ac)
 }
 
 export const unresolvedCheck = '原联合核验的退出或凭证待核对，已保留现场，未重新执行或写回。'
@@ -154,7 +153,20 @@ export function trusted(
   const failed = rows.filter((m) => m.result === 'fail')
   if (c.status !== 'passed' && !failed.length) conflict('联合验证进程失败，当前条款结论无法核实。')
   const measured = new Set(rows.map((row) => checkLabel(row.check)))
-  const missing = requiredChecks(view, run.clause).filter((name) => !measured.has(name))
+  const ac = view.acs.find(row => row.id === run.clause)
+  if (!ac) conflict('验收条件原文不可用。')
+  const need = verificationNeeds(ac)
+  if (need.invalid || rows.some(m =>
+    (need.environment && m.environment !== need.environment) ||
+    (need.declared && m.scope !== need.declared) ||
+    (!need.declared && m.scope && (need.browser ? m.scope !== '跨端联调' : need.service && m.scope === '本地交互'))))
+    conflict('实测记录与原条款的验证范围或指定环境不符，请核对原件。')
+  const expected = acceptanceChecks(ac)
+  if (!expected.length) conflict('缺少可核对的预期结果，请核实原条款。')
+  // Existing single-result reporters may give the scenario their own name.
+  // A numbered or multi-line expected result requires separate original observations.
+  const missing = (expected.length > 1 || declaredChecks(ac).length ? expected : [])
+    .filter(name => !measured.has(checkLabel(name)))
   let gap = ''
   if (missing.length) {
     const names = missing.join('、')
@@ -164,7 +176,8 @@ export function trusted(
   }
   const detail = [
     ...(gap ? [gap] : []),
-    ...rows.map((m) => [m.result === 'pass' ? '通过' : '失败', m.check, m.observation].join(' · ')),
+    ...rows.map((m) => [m.result === 'pass' ? '通过' : '失败', m.check, m.observation,
+      m.scope, m.environment].filter(Boolean).join(' · ')),
   ].join('\n')
   if (!scanStructuredSecrets('验收摘要', detail).clean) conflict('实测摘要含敏感信息，请先脱敏。')
   const affected = new Set<string>()

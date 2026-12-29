@@ -5,9 +5,10 @@ import { isActive } from './delivery'
 
 // A filter is a display and action scope. It cannot change a requirement's verdict.
 function verdict(rows: Row[], blocked: boolean) {
-  if (rows.some(r => r.run?.phase === 'failed' || r.run?.precheckHold)) return '未通过'
+  if (rows.some(r => r.outcome === '未通过' || r.run?.precheckHold)) return '未通过'
   if (rows.some(r => r.run && isActive(r.run) || manualWork(r)?.stage === '进行中')) return '验收中'
-  if (rows.some(r => r.run && experienceRole(r.run))) return '待体验'
+  const human = rows.filter(r => r.run && experienceRole(r.run))
+  if (human.length) return human.every(r => r.run?.experienceRecorded) ? '已记反馈' : '待体验'
   if (!blocked && rows.length && rows.every(r => r.outcome === '已通过')) return '已通过'
   return '待验收'
 }
@@ -20,7 +21,7 @@ type Group = {
   state: ReturnType<typeof verdict> | ''
 }
 
-export const requirementStates = ['待验收', '验收中', '未通过', '待体验', '已通过'] as const
+export const requirementStates = ['待验收', '验收中', '未通过', '待体验', '已记反馈', '已通过'] as const
 
 export function requirementFilters(groups: Group[], selected: string) {
   return requirementStates.flatMap(state => {

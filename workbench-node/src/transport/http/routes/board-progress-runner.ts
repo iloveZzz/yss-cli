@@ -1,3 +1,4 @@
+import { verificationNeeds } from '../../../protocol/acceptance-criteria.js'
 import type { SpecReader } from '../../../protocol/spec-reader.js'
 import { conflict } from '../../../contexts/team-forge/index.js'
 import { develop, independentReview, receiptOf } from './board-progress-bots.js'
@@ -178,8 +179,10 @@ export async function advance(e: Execution): Promise<'passed' | 'failed' | 'bloc
     await e.check()
     const step = run.step
     if (step === 'current' && !run.pendingCheck) {
-      const method = methodFor(e.reader(), run.clause)
-      if (method.kind === 'human' || method.kind === 'unresolved') {
+      const view = e.reader()
+      const method = methodFor(view, run.clause)
+      if (method.kind === 'human' || method.kind === 'unresolved' ||
+          verificationNeeds(view.acs.find(c => c.id === run.clause)!).invalid) {
         const current = await inputs(e)
         await e.check()
         if (holdForReview(run, e.reader(), current.digest)) return 'blocked'

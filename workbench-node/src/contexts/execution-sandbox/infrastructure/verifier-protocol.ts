@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { verificationScopes } from '../../../protocol/acceptance-criteria.js'
 
 export const MAX_TIMEOUT_MS = 30 * 60 * 1000
 export const MIN_TIMEOUT_MS = 1_000
@@ -29,6 +30,8 @@ const acceptanceMeasurement = z.object({
   failureFile: z.object({
     projectId: z.string().trim().min(1).max(128), path: z.string().trim().min(1).max(1024),
   }).strict().optional(),
+  scope: z.enum(verificationScopes).optional(),
+  environment: z.string().trim().min(1).max(160).optional(),
   check: z.string().trim().min(1).max(2048),
   observation: z.string().trim().min(1).max(4000),
   result: z.enum(['pass', 'fail']),
@@ -45,7 +48,8 @@ export function verifierMeasurements(log: string, batched = false) {
     const key = JSON.stringify([row.specDigest, row.item, row.check])
     // Duplicate output from a retried or parallel test must not erase a failure.
     const previous = measured.get(key)
-    if (previous && previous.upstreamDigest !== row.upstreamDigest) return []
+    if (previous && (previous.upstreamDigest !== row.upstreamDigest ||
+        previous.environment !== row.environment || previous.scope !== row.scope)) return []
     if (previous?.result !== 'fail') measured.set(key,row)
     else if (row.result === 'fail' &&
         (previous.failureFile?.projectId !== row.failureFile?.projectId || previous.failureFile?.path !== row.failureFile?.path))

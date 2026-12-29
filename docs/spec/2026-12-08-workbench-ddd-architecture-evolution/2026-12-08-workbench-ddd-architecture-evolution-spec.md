@@ -46,17 +46,26 @@
 
 ## 需求与验收
 
+> 同一操作可核对多条条件，按结果分别记录。旧记录请按[原验收编号对照](#原验收编号对照)查阅。
+
 ### FR-01 全域静态边界门禁与分阶段根目录冻结
 
-1. 升级纯 Node.js 静态架构门禁（`check-arch.mjs`，零 Rust 工具链依赖），校验范围覆盖 `workbench-node/src/` 全仓（含根目录与全部 `contexts/*`、`kernel/*`、`protocol/*`、`transport/*`、`entrypoints/*`），并继续保护既有 `protocol/**` 与 `client.ts` 的零服务端依赖叶层边界（`LEAF_BOUNDARY`）。
-2. **根目录冻结红线（Phase 0 即刻启用）**：维护显式遗留白名单，严禁在 `workbench-node/src/` 根目录新增任何业务源文件；随 Phase 1–2 迁移推进，白名单只减不增。
-3. **DDD 依赖方向硬约束（按 FR-11 分阶段全开）**：① `protocol/**` 与 `client.ts` 零服务端依赖；② 各 `contexts/<bc>/domain/` 零 `node:fs`/`child_process`/`http`/`express`/`store`/外部运行时依赖；③ 跨上下文导入仅允许指向目标上下文根 `index.ts`；④ 全局零静态循环依赖（Phase 0 消除 `spec-reads.ts ↔ workbench.ts` 循环环）；⑤ 除 `entrypoints/cli` 的 `serve`/`adopt`/离线维护按需动态导入外，桌面与常规 CLI 入口禁止静态引入服务端实现。
+维护者能在纯 Node.js 环境检查全部适用源码，独立定位根目录、客户端、上下文、领域、存储及循环依赖违规。规则按 FR-11 分阶段启用，根目录允许清单只减不增。
+
+[查看完整规则与例外](#细则--全域静态边界门禁与分阶段根目录冻结)。
 
 #### 验收条件
 
 | 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 | 场景 / 边界 |
 | --- | --- | --- | --- | --- | --- |
-| AC-01 静态分层边界 | FR-01、FR-11 | 完整 `workbench-node/` 代码库（纯 Node.js 环境，无 Rust 工具链）<br>1. 正常基线运行 `check:arch`；<br>2. 分别构造 6 类反例：在 `src/` 根目录新增未登记 `.ts` 文件、在 `client.ts` 导入服务端模块、跨上下文绕过 `index.ts` 导入内部文件、在 `domain/` 导入 `node:fs`、在路由/用例层调用 `extensionRows`、引入静态循环依赖，逐项运行 `check:arch` | 1. 正常基线验证全仓所有文件 0 违例通过；<br>2. 全部 6 类反例均被 `check:arch` 按对应规则 ID 拦截并返回非零退出码；<br>3. 全程不依赖 Cargo/rustc | 实测 | 全域 12 条门禁 + 根目录冻结 + `client.ts` 保护 |
+| AC-01 静态分层边界 | FR-01 | 对完整工作台 Node 源码在纯 Node.js 环境执行 `check:arch`，核对实际扫描集合。 | 基线覆盖全仓适用源码，零违规，退出码为零。 | 实测 | 正常基线 |
+| AC-ARC-01 根目录冻结 | FR-01、FR-11 | 从 Phase 0 起，在 `src/` 根目录新增未列入允许清单的业务 TypeScript 文件，单独执行架构检查。 | 按 R3 拒绝，标明新增文件并返回非零退出码。 | 实测 | Phase 0 |
+| AC-ARC-02 客户端依赖边界 | FR-01 | 仅在 `client.ts` 引入工作台存储实现并检查。 | 按 R1 报出叶模块依赖违规，退出码非零。 | 实测 | 客户端 |
+| AC-ARC-03 上下文公开入口 | FR-01、FR-11 | 完整启用分层规则后，从另一上下文直接导入内部文件而非公开的 `index.ts`。 | 按 R4 标出跨上下文违规，退出码非零。 | 实测 | Phase 2 |
+| AC-ARC-04 领域层隔离 | FR-01、FR-11 | 在一个上下文的 `domain/` 中单独引入 `node:fs` 并检查。 | 按 R6 标出领域层 I/O 依赖，退出码非零。 | 实测 | Phase 2 |
+| AC-ARC-05 存储访问边界 | FR-01、FR-11 | 分别在路由和用例层直接调用 `extensionRows`，每次只保留一种反例。 | 按生效的存储访问规则指出违规位置，两次退出码都非零。 | 实测 | Phase 2 |
+| AC-ARC-06 循环依赖 | FR-01、FR-11 | 在原本独立的两个模块间引入静态循环依赖并检查。 | 按 R5 报出循环关系，退出码非零。 | 实测 | Phase 0 |
+| AC-ARC-07 工具链独立 | FR-01 | 使 Cargo 与 rustc 不在可用工具路径内，依次检查干净基线和六类反例。 | 所有检查均可完成，正常和拒绝结论均不依赖 Rust 工具链。 | 实测 | 纯 Node.js |
 
 ### FR-02 8 个纯状态机收口与高敏写入双向 Fail-Closed 门控实装
 
@@ -177,7 +186,7 @@ Phase 0 → Phase 1 → Phase 2 按序推进且每阶段可独立验收交付，
 - **Phase 2 新增必开**：全仓 **R4(`CONTEXT_BARREL_ONLY`)**、**R6(`DOMAIN_PURITY`)**、**R7(`SINGLE_WRITER_STORE`)** 与 **R8(`NO_RAW_STORE_IN_TRANSPORT`)**。
 Phase 0 须先与当前 2026-12-08 工作树基线对齐；任何阶段不得破坏独立 Electron 桌面、Rust CLI 随包与 DSH 插件既有打包链路。
 
-**共享验收**　[AC-01](#fr-01-全域静态边界门禁与分阶段根目录冻结)。
+**共享验收**　[AC-ARC-01、AC-ARC-03、AC-ARC-04、AC-ARC-05、AC-ARC-06](#fr-01-全域静态边界门禁与分阶段根目录冻结)。
 
 #### 验收条件
 
@@ -186,6 +195,22 @@ Phase 0 须先与当前 2026-12-08 工作树基线对齐；任何阶段不得破
 | AC-12 分阶段启用 | FR-11 | Phase 0、Phase 1、Phase 2 各阶段交付节点<br>按 Phase 0 → Phase 1 → Phase 2 逐阶段核验对应门禁激活清单，核查四端打包链路，并执行范围外反例检查（SQLite `sqlite_schema`/`user_version`、仓库根目录、Rust `src/workbench/` 与 `desktop/` 目录） | 1. 各阶段递增门禁与退出条件均可独立通过，四端打包链路零破坏；<br>2. `sqlite_schema` 与 `user_version` 严格维持 3/4；仓库根未新增 `pnpm-workspace.yaml`；未在本轮误删 `src/workbench/` 与 `desktop/` 或混入 Phase 3 范围外实现 | 实测 | 分阶段门禁递进 + 范围外反例核验 |
 
 ## 业务范围与约束
+
+### 原验收编号对照
+
+旧版决定与实测只说明当时的范围。查阅原场景时，需一并查看保留原号的条件和从中拆出的结果。相同编号不自动沿用旧结论。
+
+- 原 AC-01 静态分层边界，另见 AC-ARC-01 至 AC-ARC-07。
+
+### 业务规则细则
+
+#### 细则 · 全域静态边界门禁与分阶段根目录冻结
+
+对应 [FR-01](#fr-01-全域静态边界门禁与分阶段根目录冻结)。
+
+1. 升级纯 Node.js 静态架构门禁（`check-arch.mjs`，零 Rust 工具链依赖），校验范围覆盖 `workbench-node/src/` 全仓（含根目录与全部 `contexts/*`、`kernel/*`、`protocol/*`、`transport/*`、`entrypoints/*`），并继续保护既有 `protocol/**` 与 `client.ts` 的零服务端依赖叶层边界（`LEAF_BOUNDARY`）。
+2. **根目录冻结红线（Phase 0 即刻启用）**：维护显式遗留白名单，严禁在 `workbench-node/src/` 根目录新增任何业务源文件；随 Phase 1–2 迁移推进，白名单只减不增。
+3. **DDD 依赖方向硬约束（按 FR-11 分阶段全开）**：① `protocol/**` 与 `client.ts` 零服务端依赖；② 各 `contexts/<bc>/domain/` 零 `node:fs`/`child_process`/`http`/`express`/`store`/外部运行时依赖；③ 跨上下文导入仅允许指向目标上下文根 `index.ts`；④ 全局零静态循环依赖（Phase 0 消除 `spec-reads.ts ↔ workbench.ts` 循环环）；⑤ 除 `entrypoints/cli` 的 `serve`/`adopt`/离线维护按需动态导入外，桌面与常规 CLI 入口禁止静态引入服务端实现。
 
 ### 采用版本与来源
 

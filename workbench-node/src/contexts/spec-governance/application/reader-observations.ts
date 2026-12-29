@@ -113,11 +113,6 @@ export function readObservations(view: SpecReader, text: string, path: string): 
         continue
       }
       const field = (key: string) => cells[headers.indexOf(key)]?.trim() || undefined
-      if (path !== view.sourcePath && !owned) {
-        clue()
-        if (!/(?:^|[-/])spec\.md$/i.test(path)) missingOwner ||= i + 1
-        continue
-      }
       const stage = stages.get(field('阶段') ?? (headers[observationIndex] === '实测结果' ? '验证' : ''))
       const observation = cells[observationIndex]!
       if (!stage || !observation || unobserved(observation)) { clue(); continue }
@@ -125,6 +120,13 @@ export function readObservations(view: SpecReader, text: string, path: string): 
       const omitted = excludedClauses(line)
       const clauses = labels.split(/[、，,\s]+/).map(s => s.replaceAll('\x60', '')).filter(id => id && !omitted.has(id))
       if (clauses.some(c => !clauseId.test(c)) || (!clauses.length && !field('场景'))) { clue(); continue }
+      // Ordinary review tables also use “实际观察”. Only report missing ownership
+      // when the row would otherwise qualify as direct evidence.
+      if (path !== view.sourcePath && !owned) {
+        clue()
+        if (!/(?:^|[-/])spec\.md$/i.test(path)) missingOwner ||= i + 1
+        continue
+      }
       clue(clauses)
       const source = path + ' · 第 ' + (i + 1) + ' 行'
       view.evidence.push({

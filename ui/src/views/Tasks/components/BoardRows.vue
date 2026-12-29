@@ -3,6 +3,7 @@
 let previousView: { identity: string; restore: string } | undefined
 </script>
 <script setup lang="ts">
+import { projectWiki } from '@/router/project-navigation'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { computed, ref, reactive, watch, nextTick } from 'vue'
 import {
@@ -100,7 +101,9 @@ async function switchTab(view: 'team' | 'scope', id?:string) {
 const exceptions = computed(() => canStart.value ? runs.value.filter(needsDecision) : [])
 const specTitle = (id?: string) => props.board.specs.find(s => s.id===id)?.title || '原规格'
 const otherPreparations = computed(() => canStart.value ? props.delivery?.otherPreparations ?? [] : [])
-const specOptions = computed(() => props.board.specs.map(s => {
+const availableSpecs = computed(() => props.local && tab.value === 'scope' && props.project
+  ? props.board.specs.filter(s => s.project === props.project) : props.board.specs)
+const specOptions = computed(() => availableSpecs.value.map(s => {
   const count = s.id===spec.value ? retained.value.length : otherPreparations.value.find(p=>p.spec===s.id)?.retained
   return { value:s.id, label:s.title, description:count ? '已保留 '+count+' 条 · 未派发' : undefined }
 }))
@@ -518,14 +521,14 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     <button v-if="inboxSize>0 && inboxSize<=4 && !inboxFiltered"
       class="toggle-search" aria-label="搜索与筛选" title="搜索与筛选" :aria-expanded="inboxSearch" @click="toggleSearch"><Search /></button>
   </div>
-  <header v-if="board.specs.length && (tab==='scope' || editionView)" class="edition">
+  <header v-if="availableSpecs.length && (tab==='scope' || editionView)" class="edition">
     <div class="edition-source">
       <div class="acb-line edition-title">
         <div class="spec-heading">
           <FileText aria-hidden="true" />
-          <SingleSelect v-if="board.specs.length>1 || !spec" v-model="spec" aria-label="规格" placeholder="选择规格"
+          <SingleSelect v-if="availableSpecs.length>1 || !spec" v-model="spec" aria-label="规格" placeholder="选择规格"
             :title="spec ? specTitle(spec) : '选择规格'" :options="specOptions" content-class="task-spec-options" />
-          <h2 v-else>{{ reader?.title || board.specs[0].title }}</h2>
+          <h2 v-else>{{ reader?.title || availableSpecs[0].title }}</h2>
         </div>
       </div>
       <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="requirementCount" :view="local ? delivery : undefined" />
@@ -558,16 +561,18 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       @source="(id,clause,fact)=>emit('source',id,clause,fact)"
       @progress="emit('progress',$event)" @show-requirements="showRequirements" />
     <template v-else-if="reader">
-    <button v-if="hasOverview && !selected.length" class="back-overview" @click="showOverview"><ListFilter />按原因查看</button>
-    <RequirementWorkspace ref="workspace" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy" :labels="labels"
+    <button v-if="hasOverview" class="back-overview" :disabled="!!selected.length" @click="showOverview"><ListFilter />按原因查看</button>
+    <RequirementWorkspace ref="workspace" :board="board" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy" :labels="labels"
       :can-write="canWrite" :local="local" v-model:query="filters.scope.q" v-model:status="filters.scope.status"
       v-model:current="filters.scope.filter" v-model:selected="selected" v-model:expanded="expanded"
-      @open="emit('open',$event)" @progress="forwardProgress" @clause="emit('clause',$event)"
+      @open="(id, target) => emit('open',id,target)" @progress="forwardProgress" @clause="emit('clause',$event)"
       @source="(id,clause,fact,section)=>emit('source',id,clause,fact,section)"
       @records="showWork=false; switchTab('team')" @compose="emit('compose',$event)" @single="(mode,id)=>emit('single',mode,id)" />
     </template>
     <div v-else class="acb-empty">
-      <ListChecks /><b>{{ spec ? '正在核实规格与版本' : board.specs.length ? '请选择一份规格' : '尚无可读规格' }}</b>
+      <ListChecks /><b>{{ spec ? '正在核实规格与版本' : availableSpecs.length ? '请选择一份规格' : '尚无可读规格' }}</b>
+      <Button v-if="local && !spec && !availableSpecs.length" variant="outline"
+        @click="router.push(project ? projectWiki(project) : '/wiki')">从知识库查找变更依据</Button>
       <Button variant="outline" @click="switchTab('team')">已有工作与交办</Button>
     </div>
   </template>

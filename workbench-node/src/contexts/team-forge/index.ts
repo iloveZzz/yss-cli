@@ -1,4 +1,4 @@
-export { isDeliveryHistory } from './domain/board-ownership.js'
+export { isDeliveryHistory, openPriorClauses } from './domain/board-ownership.js'
 export { inspectDelivery, startDelivery, finishDelivery, type DeliveryTarget, type DeliveryInspection } from './domain/board-delivery.js'
 export { applyBoard, removed as removedBoardClause, command as boardCommand, visible as visibleBoard, pending as pendingDecision, type BoardContext } from './domain/acceptance-board.js'
 export {

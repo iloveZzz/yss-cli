@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, Clock3, ListFilter, Pause, Search, Square, UserRound, UserRoundCheck, X } from '@lucide/vue'
+import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, Clock3, ListChecks, ListFilter, Pause, Search, Settings2, Square, UserRound, UserRoundCheck, X } from '@lucide/vue'
 import { matchesReaderText, observationIndex } from '@yss/protocol/spec-reader'
 import type { ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,10 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Input } from '@/components/ui/input'
 import SingleSelect from '@/components/SingleSelect.vue'
 import type { Reader } from '@/services/spec-reader'
-import { workStatus } from '@/services/acceptance-board'
+import RequirementFacts from './RequirementFacts.vue'
+import CopyReference from '@/components/CopyReference.vue'
+import { feedbackReference, reviewLinks } from '../schemas/requirement-facts'
+import { workStatus, type BoardSnapshot } from '@/services/acceptance-board'
 import { requirementFilters, requirementGroups } from '../schemas/requirements'
 import { needsDecision, outcomes, type outcomeRows, type ProgressIntent } from '../schemas/delivery'
 import ClauseActions from './ClauseActions.vue'
@@ -19,6 +22,7 @@ import { availableForVerification, canFillGap, canRecord, describe, editionActio
 
 type Row = ReturnType<typeof outcomeRows>[number]
 const props = defineProps<{
+  board: BoardSnapshot
   reader: Reader
   entries: Row[]
   labels: Map<string,string>
@@ -29,7 +33,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   progress: [intent: ProgressIntent]
-  open: [id: string]
+  open: [id: string, target?: string]
   clause: [id: string]
   source: [id:string, clause:string, fact?:string, section?:string]
   single: [mode: string, id: string]
@@ -49,6 +53,7 @@ const taskNumber = computed(() => /^#\d+$/.test(search.value) ? Number(search.va
 const historicalSearch = computed(() => taskNumber.value !== undefined &&
   props.entries.some(row => row.work.some(work => work.number === taskNumber.value && work.deliveryHistory)))
 const filtering = computed(() => !!(search.value || status.value))
+const defaults = computed(() => props.delivery?.defaultClauses && new Set(props.delivery.defaultClauses))
 const byRequirement = computed(() => status.value.startsWith('fr:'))
 const known = computed(() => !!props.delivery || !props.local)
 const canStart = computed(() => props.local && props.canWrite && !!props.delivery)
@@ -137,7 +142,7 @@ const selectable = computed(() => rows.value.filter(selectableForPlan))
 const choosing = ref(false)
 const selecting = computed(() => props.canWrite && (choosing.value || !!selected.value.length))
 const feedback = computed(() => {
-  if (!canStart.value || selecting.value || filtering.value) return undefined
+  if (!canStart.value || filtering.value) return undefined
   const pending = rows.value.filter(r=>r.run && experienceRole(r.run) && !r.run.experienceRecorded)
   const row = pending[0]
   return pending.length===1 && row.run && !expanded.value.includes(row.c.id) && canRecord(row.run,work(row)) ? row.run : undefined
@@ -159,11 +164,12 @@ function selfAction(items:Row[], single=false) {
   const matches = [...new Set(items.flatMap(r=>r.work).filter(w=>!w.deliveryHistory))]
   const task = matches.length===1 && matches[0].canResumeSelf && !matches[0].originLink && !matches[0].delivery?.length &&
     matches[0].scope?.clauses.length===clauses.length && clauses.every(id=>matches[0].scope?.clauses.includes(id)) ? matches[0] : undefined
-  return {label:task ? '由我继续 #'+task.number : '我来处理',intent:{action:'self' as const,clauses,
+  const label = task ? '由我继续 #'+task.number+(single ? ' · 仅此条' : '') : single ? '我来处理此项' : '我来处理'
+  return {label,intent:{action:'self' as const,clauses,
     requirement,resume:task?.id,single}}
 }
 const heldGroup = computed(() => {
-  if (selecting.value || props.delivery?.receiver!==null || rows.value.length===1) return undefined
+  if (props.delivery?.receiver!==null || rows.value.length===1) return undefined
   const items = rows.value.filter(held)
   return items.length && items.length<=200 ? selfAction(items) : undefined
 })
@@ -179,7 +185,7 @@ const scopeStats = computed(() => {
 })
 const allStates=ref(false)
 const focusStats=computed(()=>scopeStats.value.filter(part=>attentionLabels.includes(part.label)))
-const compactStats=computed(()=>!filtering.value && !selecting.value && !!focusStats.value.length && focusStats.value.length<scopeStats.value.length)
+const compactStats=computed(()=>!filtering.value && !!focusStats.value.length && focusStats.value.length<scopeStats.value.length)
 watch(activeRequirement,()=>{ allStates.value=false })
 function filterGroup(label:string) {
   if (active.value) current.value = active.value.fr.id
@@ -194,16 +200,29 @@ watch([status,query,()=>props.reader.version,()=>active.value?.fr.id],
   })
 const modeButton = ref<HTMLButtonElement>()
 watch([() => props.reader.specId,() => props.reader.version,canStart], () => { choosing.value=false })
-watch(() => selected.value.length, (count, previous) => {
-  if (previous && !count) choosing.value=false
-})
-function toggleChoosing() {
-  const opening = !selecting.value
-  choosing.value=opening
-  if (!opening) selected.value=[]
+// Only explicit selection changes keep an empty picker open. A completed
+// batch can still clear its selection in the parent and exit the mode.
+function pick(ids: string[]) {
+  choosing.value = !ids.length
+  selected.value = ids
+}
+function chooseScope() {
+  if (!selecting.value) choosing.value = true
+  else pick(toggle(selected.value, selectable.value.map(r => r.c.id), !allSelected.value))
+}
+function cancelSelection(event?: KeyboardEvent) {
+  if (!selecting.value || event?.defaultPrevented) return
+  const target = event?.target
+  if (target instanceof Element && !target.closest('.pick, .ac-row, .scope-action, .selection-bar')) return
+  event?.preventDefault()
+  event?.stopPropagation()
+  const row = target instanceof Element ? target.closest('.check-body')?.querySelector<HTMLButtonElement>('.ac-row') : null
+  choosing.value = false
+  selected.value = []
   void nextTick(() => {
-    if (opening) pane.value?.querySelector<HTMLElement>('[role=checkbox]')?.focus()
-    else modeButton.value?.focus()
+    const button = modeButton.value
+    const destination = row ?? (button?.getClientRects().length ? button : side.value?.querySelector('input'))
+    destination?.focus({ preventScroll: true })
   })
 }
 const states = computed(() => {
@@ -293,26 +312,7 @@ function command(action: 'history', run: ProgressRun) {
 </script>
 <template>
   <div class="requirements-workspace">
-    <div v-if="selecting" class="selection-bar" role="group" aria-label="批量操作">
-      <div class="tools" role="status">
-        <b>已选 {{ selected.length }} 条</b>
-        <Button v-if="outside.length" variant="ghost" @click="selected=selected.filter(id=>visible.has(id))">移除筛选外 {{ outside.length }} 条</Button>
-        <span v-else-if="selected.length>1000">每次最多 1000 条</span>
-        <span v-else-if="canStart && selected.length!==chosen.length">{{selected.length-chosen.length}} 条已有任务，不重复交办{{selected.length>200 ? '。个人计划最多选 200 条' : ''}}</span>
-        <span v-else-if="selected.length && selected.some(id=>!rows.some(r=>r.c.id===id))">本组 {{rows.filter(r=>selected.includes(r.c.id)).length}} 条，其余来自其他需求</span>
-      </div>
-      <div class="tools">
-        <ProgressAction v-if="batch" :action="batch" :busy="busy" @progress="emit('progress',$event)" />
-        <Button v-else-if="!local" :disabled="busy || !selected.length || !!outside.length" @click="emit('compose','交办任务')">普通交办</Button>
-        <Button v-if="canVerify && chosen.length===selected.length && chosen.length<=200" variant="outline" :disabled="busy"
-          @click="emit('progress',selfAction(chosen).intent)">{{selfAction(chosen).label}}</Button>
-        <Button v-if="selected.length && !outside.length && selected.length<=200" variant="ghost" :disabled="busy"
-          @click="emit('compose','建个人计划')">建个人计划</Button>
-        <ClauseActions v-if="!local && selected.length && !outside.length" label="批量" secondary @choose="emit('compose',$event)" />
-        <Button variant="ghost" @click="toggleChoosing">取消选择</Button>
-      </div>
-    </div>
-    <div class="requirements-layout" :class="{ 'show-list': mobileList }">
+    <div class="requirements-layout" :class="{ 'show-list': mobileList }" @keydown.esc="cancelSelection">
       <aside ref="side" class="requirements" aria-label="需求列表">
         <div class="searchbox">
           <Search />
@@ -364,7 +364,7 @@ function command(action: 'history', run: ProgressRun) {
         </div>
         <div class="requirement-title">
           <h2 tabindex="-1">{{ active.fr.title }}</h2>
-          <ProgressAction v-if="actions?.primary && !selecting" :action="actions.primary" :busy="busy" @progress="emit('progress',$event)" />
+          <ProgressAction v-if="actions?.primary" :action="actions.primary" :busy="busy || selecting" @progress="emit('progress',$event)" />
           <ProgressAction v-if="actions?.pause" :action="actions.pause" :busy="busy" @progress="emit('progress',$event)" />
         </div>
         <p v-if="goal || section" class="goal">{{ longGoal && !fullGoal ? goal.slice(0,200)+'…' : goal }}
@@ -373,6 +373,9 @@ function command(action: 'history', run: ProgressRun) {
           </button>
           <button v-if="section" class="subtle" @click="emit('source',reader.specId,active.fr.id,undefined,section)">查看完整规则与例外<ChevronRight /></button>
         </p>
+        <RequirementFacts v-if="active.valid" :key="reader.specId + active.fr.id" :reader="reader" :board="board"
+          :fr="active.fr.id" :rows="active.rows" :blocked="active.blocked"
+          @open="emit('open',$event)" @source="(id,clause,fact)=>emit('source',id,clause,fact)" />
         <p v-if="active.blocked" class="warn">本需求有编号或关联待核对，请查看规格原文。</p>
         <div v-if="active.valid && known && (scopeStats.length>1 || status)" class="section-title">
           <div class="scope-status" role="status">
@@ -388,41 +391,43 @@ function command(action: 'history', run: ProgressRun) {
         </div>
         <div v-if="summary" class="next-step">
           <span role="status">{{summary}}</span>
-          <button v-if="feedback" class="subtle" :disabled="busy" @click="emit('progress',{action:'finding',runs:[feedback.id]})">记录体验</button>
+          <button v-if="feedback" class="subtle" :disabled="busy || selecting" @click="emit('progress',{action:'finding',runs:[feedback.id]})">记录体验</button>
         </div>
         <div v-if="heldGroup" class="next-step">
           <Clock3 aria-hidden="true" />
           <span>暂无可运行测试的频道成员，已保留待验范围。</span>
-          <button v-if="actions?.primary?.intent.action!=='channel'" class="subtle" :disabled="busy" @click="emit('progress',{action:'channel'})">配置频道</button>
-          <button class="subtle" :disabled="busy" @click="emit('progress',heldGroup.intent)">
+          <button v-if="actions?.primary?.intent.action!=='channel'" class="subtle channel-action" :disabled="busy" @click="emit('progress',{action:'channel'})"><Settings2 aria-hidden="true" />配置频道</button>
+          <button class="subtle" :disabled="busy || selecting" @click="emit('progress',heldGroup.intent)">
             {{heldGroup.label}} · {{heldGroup.intent.clauses.length===1 ? heldGroup.intent.clauses[0] : '待配置 '+heldGroup.intent.clauses.length+' 条'}}
           </button>
         </div>
         <div v-else-if="canStart && delivery?.receiver===null && rows.some(available) && !rows.some(held)" class="next-step">
           <CircleAlert aria-hidden="true" />
           <span>暂无可运行测试的频道成员。可由本人先处理。</span>
-          <button class="subtle" :disabled="busy" @click="emit('progress',{action:'channel'})">配置频道</button>
+          <button class="subtle channel-action" :disabled="busy" @click="emit('progress',{action:'channel'})"><Settings2 aria-hidden="true" />配置频道</button>
         </div>
         <div class="section-title checks-title">
           <h3>验收条件 <small>{{ rows.length===active.rows.length ? rows.length : '筛选出 '+rows.length+' 条' }}</small></h3>
-          <button v-if="canWrite && selectable.length && !selecting" ref="modeButton" class="subtle" @click="toggleChoosing">选择范围</button>
-          <button v-if="selecting && selectable.length" class="subtle" @click="selected=toggle(selected,selectable.map(r=>r.c.id),!allSelected)">
-            {{ allSelected ? '取消本组' : '全选本组' }}
+          <button v-if="canWrite && selectable.length" ref="modeButton" class="subtle scope-action" :class="{choosing:selecting}" @click="chooseScope">
+            <ListChecks aria-hidden="true" />{{ !selecting ? '选择范围' : allSelected ? '取消本组' : '全选本组' }}
           </button>
         </div>
         <p v-if="!rows.length" class="quiet">此需求暂无有效验收条件，暂不能判定通过。</p>
         <div v-for="row in rows" :key="row.c.id" class="check-line">
-          <label v-if="selecting && (selectableForPlan(row) || selected.includes(row.c.id))" class="pick">
-            <Checkbox :aria-label="'选择 ' + row.c.id" :model-value="selected.includes(row.c.id)"
-              @update:model-value="selected=toggle(selected,[row.c.id],$event===true)" />
-          </label>
-          <Collapsible class="check-body" :open="expanded.includes(row.c.id)" @update:open="expanded=toggle(expanded,[row.c.id],$event)">
+          <Collapsible class="check-body" :class="{picked:selecting && selected.includes(row.c.id)}"
+            :open="expanded.includes(row.c.id)" @update:open="expanded=toggle(expanded,[row.c.id],$event)">
+            <label v-if="selecting && (selectableForPlan(row) || selected.includes(row.c.id))" class="pick">
+              <Checkbox class="batch-checkbox" :aria-label="'选择 ' + row.c.id" :model-value="selected.includes(row.c.id)"
+                @update:model-value="pick(toggle(selected,[row.c.id],$event===true))" />
+            </label>
             <CollapsibleTrigger as-child>
-              <button class="ac-row" :data-clause="row.c.id" :data-state="phase(row)">
+              <button class="ac-row" :data-clause="row.c.id" :data-phase="phase(row)">
                 <component :is="icon(row)" aria-hidden="true" :class="{green:passed(row),warn:icon(row)===CircleAlert}" />
                 <small>{{ row.c.id }}</small>
                 <span class="criterion">
-                  <b>{{ row.c.title }}<small v-if="(row.c.frRefs?.length ?? 0)>1"> · 共享</small></b>
+                  <b>{{ row.c.title }}<small v-if="(row.c.frRefs?.length ?? 0)>1"> · 共享</small>
+                    <small v-if="row.valid && defaults && !defaults.has(row.c.id)"> · 采用范围待核对</small>
+                    <small v-if="inventory.get(row.c.id)?.priorOpen"> · 原版任务未结束</small></b>
                   <span v-if="!expanded.includes(row.c.id) && describe(row.c) && describe(row.c)!==row.c.title">{{ describe(row.c) }}</span>
                 </span>
                 <span class="result" :class="{green:passed(row),warn:icon(row)===CircleAlert}">{{ phase(row) }}</span>
@@ -433,17 +438,32 @@ function command(action: 'history', run: ProgressRun) {
               <template v-if="verificationContext(row.c).steps && verificationContext(row.c).steps!==describe(row.c)">
                 <small>前提与操作</small><p>{{verificationContext(row.c).steps}}</p>
               </template>
-              <template v-if="describe(row.c)"><small>预期结果</small><p>{{ describe(row.c) }}</p></template>
+              <template v-if="verificationContext(row.c).points.length>1">
+                <small>预期结果 · 需逐项核实</small>
+                <p v-for="(point,index) in verificationContext(row.c).points" :key="index">{{ point }}</p>
+              </template>
+              <template v-else-if="describe(row.c)"><small>预期结果</small><p>{{ describe(row.c) }}</p></template>
               <template v-if="verificationContext(row.c).method">
                 <small>验收方式</small><p>{{verificationContext(row.c).method}}</p>
               </template>
               <template v-if="verificationContext(row.c).boundary">
                 <small>验证范围</small><p>{{verificationContext(row.c).boundary}}</p>
               </template>
+              <p v-if="verificationContext(row.c).invalid" class="warn">验证范围或环境要求不明确，请核对约定。</p>
               <div v-for="note in notes(row)" :key="note.label" class="finding">
                 <b>{{note.label}} · 任务 #{{work(row)?.number}}</b>
                 <p>{{note.text}}</p>
               </div>
+              <div v-if="feedbackReference(row,reader)" class="tools">
+                <CopyReference label="复制签收依据" :subject="row.c.id" :text="feedbackReference(row,reader)!" />
+                <button class="subtle" @click="emit('open',row.run!.task)">查看原任务</button>
+                <small>已记反馈。需签收时，由有权人员核对原件并在团队任务中决定。</small>
+              </div>
+              <div v-if="!local && row.valid" class="tools">
+                <Button v-for="link in reviewLinks(row,board,reader)" :key="link.id+link.target" variant="outline"
+                  @click="emit('open',link.id,link.target)">{{ link.label }}</Button>
+              </div>
+              <p v-if="inventory.get(row.c.id)?.priorOpen" class="quiet">本条在原版已有未结束任务，可展开需求摘要回查。明确需要时可在本版单独补验。</p>
               <p v-if="obstacle(row)" class="warn">{{ obstacle(row) }}</p>
               <p v-if="phase(row)===reviewedLabel" class="quiet">已保留本人核对结果。需要正式验收时可单独补验，不会重复安排本人工作。</p>
               <p v-if="manualWork(row)?.stage==='等待中'" class="excerpt">{{manualWork(row)?.next}}</p>
@@ -472,7 +492,7 @@ function command(action: 'history', run: ProgressRun) {
                     @click="emit('progress',verificationAction([row.c.id],delivery,'验收此项',activeRequirement,true).intent)">
                     {{delivery.receiver===null ? '保留此项' : held(row) ? '继续验收此项' : phase(row)===reviewedLabel ? '补验此项' : '验收此项'}}
                   </Button>
-                  <Button variant="outline" :disabled="busy" @click="emit('progress',selfAction([row],true).intent)">{{selfAction([row]).label}}{{selecting ? ' · 仅此条' : ''}}</Button>
+                  <Button variant="outline" :disabled="busy" @click="emit('progress',selfAction([row],true).intent)">{{selfAction([row],true).label}}</Button>
                 </template>
                 <Button v-else-if="manualWork(row)" variant="outline" @click="emit('open',manualWork(row)!.id)">{{manualWork(row)?.responsibility==='本人处理' ? '查看本人任务' : '查看原任务'}}</Button>
                 <Button variant="ghost" @click="emit('clause',row.c.id)">原文与关联工作</Button>
@@ -492,6 +512,27 @@ function command(action: 'history', run: ProgressRun) {
           </Collapsible>
         </div>
       </section>
+      <div v-if="selecting" class="selection-bar" role="group" aria-label="批量操作">
+        <div class="tools selection-info">
+          <div class="tools" role="status">
+            <b>已选 {{ selected.length }} 条</b>
+            <Button v-if="outside.length" variant="ghost" @click="pick(selected.filter(id=>visible.has(id)))">移除筛选外 {{ outside.length }} 条</Button>
+            <span v-else-if="selected.length>1000">每次最多 1000 条</span>
+            <span v-else-if="canStart && selected.length!==chosen.length">{{selected.length-chosen.length}} 条已有任务，不重复交办{{selected.length>200 ? '。个人计划最多选 200 条' : ''}}</span>
+            <span v-else-if="selected.length && selected.some(id=>!rows.some(r=>r.c.id===id))">本组 {{rows.filter(r=>selected.includes(r.c.id)).length}} 条，其余来自其他需求</span>
+          </div>
+          <Button variant="ghost" @click="cancelSelection()"><X aria-hidden="true" />取消选择</Button>
+        </div>
+        <div class="tools selection-actions">
+          <ProgressAction v-if="batch" :action="batch" :busy="busy" @progress="emit('progress',$event)" />
+          <Button v-else-if="!local" :disabled="busy || !selected.length || !!outside.length" @click="emit('compose','交办任务')">普通交办</Button>
+          <Button v-if="canVerify && chosen.length===selected.length && chosen.length<=200" variant="outline" :disabled="busy"
+            @click="emit('progress',selfAction(chosen).intent)">{{selfAction(chosen).label}}</Button>
+          <Button v-if="selected.length && !outside.length && selected.length<=200" variant="ghost" :disabled="busy"
+            @click="emit('compose','建个人计划')">建个人计划</Button>
+          <ClauseActions v-if="!local && selected.length && !outside.length" label="批量" secondary @choose="emit('compose',$event)" />
+        </div>
+      </div>
     </div>
   </div>
 </template>

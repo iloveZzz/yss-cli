@@ -111,8 +111,8 @@ function currentTask(row:Row) {
   const task = work(row)
   const entry = note(row)
   const count = findings.value.get(row.c.id)?.length ?? 0
-  const label = entry?.category==='counterexample' ? '预验收反例' :
-    entry?.recorded ? '补充实测' : count ? (count>1 ? count+' 份工程实测' : '工程实测') : entry?.label
+  const label = entry?.recorded ? entry.label :
+    count ? (count>1 ? count+' 份工程实测' : '工程实测') : entry?.label
   return [label,task && '任务 #'+task.number].filter(Boolean).join(' · ')
 }
 // Follow an explicit save only. Background updates must not change the operator's selection.
