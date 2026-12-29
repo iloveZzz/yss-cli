@@ -41,6 +41,8 @@ CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件]
 
 ## 近期版本
 
+`4.4.5` 内嵌 Template 提交 `2102deb9`。Spec 模板在每项需求下列出验收条件，支持多项需求共享验收场景。离线扫描兼容新旧格式，改进静态原型识别，重复引用的同一路径只计一次容量。本版仅提供 macOS ARM64 安装包，Windows x64 请继续使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。
+
 `4.4.4` 内嵌 Template 提交 `d40d5836`。`code-review` 补充合并基点、未跟踪文件和贡献指南的核对步骤。`tdd` 补充按实际依赖版本核对测试替身行为的要求。本版仅提供 macOS ARM64 安装包，Windows x64 请继续使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。
 
 `4.4.3` 内嵌 Template 提交 `2bc88d5c`，更新 `setup-yss-harness` 双平台安装与同步指引。Java 脚手架默认候选配方采用 Spring Boot `4.2.1` 和 Java `17`。新建 Vue 工程使用 Vue `3.5.48` 和 pnpm `10.34.10`。既有应用沿用自身依赖。
