@@ -17,6 +17,8 @@
 .experience button { min-height: 32px; }
 .review-note { color: var(--acb-muted); padding-block: 4px 6px; }
 .muted, .review-actions [role=status] { color: var(--acb-muted); font-size: 12px; }
+.review-gaps { margin-block: 10px; border-inline-start: 2px solid currentColor; padding-inline-start: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.review-gaps p { margin: 4px 0; color: var(--acb-muted); }
 .review-source { margin: 5px 0 16px; border: 1px solid var(--acb-line); border-radius: 8px; }
 .review-source > summary {
   display: grid;

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseBoardJson } from '../../../protocol/board-review.js'
 import { digest, identifier, sha256 } from '../../../protocol.js'
 import { acceptanceChecks, acceptanceMethod, checkLabel, expectedResult, removed, verificationNeeds, verificationScopes } from '../../../protocol/acceptance-criteria.js'
 import { observationResult } from '../../../protocol/acceptance-board.js'
@@ -39,7 +40,7 @@ const manifest = z.object({
 
 export function projectProof(body: string, view: SpecReader, prior?: ReadonlySet<string>) {
   try {
-    const result = manifest.safeParse(JSON.parse(body))
+    const result = manifest.safeParse(parseBoardJson(body))
     if (result.success && result.data.specId === view.specId &&
         (result.data.version === view.version || prior?.has(result.data.version)) &&
         scanManagedContent('工程实测清单', body).clean) return result.data
@@ -109,8 +110,9 @@ export function proofFiles(root: string, safePath: (path: string) => boolean) {
         new Set(readings.map(r => JSON.stringify([r.path, r.pointer]))).size !== readings.length)
       return { issue: '结构化读回缺失、重复或与原件不符。' }
     const pairs = outputs.filter(f => /\.yss-contract\.json$/i.test(f.path) ||
-      (docs.get(f.path) as { format?: unknown } | undefined)?.format === 'yss-contract/1')
+      /^yss-contract\//i.test(String((docs.get(f.path) as { format?: unknown } | undefined)?.format)))
     if (active && !pairs.length) return { issue: '运行记录缺少同次联调的契约原件。' }
+    let paired: ReturnType<Pairing['verify']> | undefined
     let runtime: Runtime | undefined
     let contract: string | undefined
     if (pairs.length) {
@@ -118,7 +120,8 @@ export function proofFiles(root: string, safePath: (path: string) => boolean) {
           !readings.length || readings.some(r => r.path === pairs[0].path))
         return { issue: '联调原件须能对应双端工程与独立的业务读回。' }
       const pair = pairing.verify(docs.get(pairs[0].path), pairing.sources, inputs, outputs.filter(f => f !== pairs[0]),
-        active ? { docs, readings } : undefined)
+        active ? { docs, readings, environment: op.environment, target: op.target } : undefined, pairing.carry)
+      paired = pair
       if (!pair.digest) return { issue: pair.issue, changedPeer: pair.changed }
       contract = pair.digest
       runtime = pair.runtime
@@ -126,7 +129,7 @@ export function proofFiles(root: string, safePath: (path: string) => boolean) {
       const issue = pairing ? peerWorkspaceIssue(pairing.sources, inputs) : '参与实测的工作区暂不可核实。'
       if (issue) return { issue }
     }
-    return { scopedCases: scopedCases && cases > 0, verified: cases || readings.length ?
+    return { peer: paired?.peer, deployment: paired?.deployment, scopedCases: scopedCases && cases > 0, verified: cases || readings.length ?
       { cases, readings: readings.length, contract, runtime } : undefined }
   }
 }

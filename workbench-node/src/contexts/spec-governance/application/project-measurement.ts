@@ -58,7 +58,7 @@ export function readArtifact(path: string, bytes: Buffer): Artifact {
     doc = JSON.parse(json)
     const format = (doc as { format?: unknown })?.format
     // JSON.parse would silently keep the last version or run on duplicate keys.
-    if (/\.yss-(?:contract|build|runtime)\.json$/i.test(path) ||
+    if (/\.yss-(?:contract|build|runtime|deployment)\.json$/i.test(path) ||
         typeof format === 'string' && /^yss-/.test(format) || doc && typeof doc === 'object' && Object.hasOwn(doc, 'run'))
       yaml.load(json, { schema: yaml.JSON_SCHEMA })
   } catch { return { error: '实测 JSON 原件无法完整读取。' } }

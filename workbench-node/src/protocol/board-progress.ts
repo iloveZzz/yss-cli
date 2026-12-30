@@ -205,6 +205,13 @@ export type ProjectCheck = {
     cases: number; readings: number; contract?: string
     runtime?: { operation: string; compared: boolean; endpoints: number; outputs: number; implementations?: number }
   }
+  /** A deployment observation is distinct from a runtime or a checkout. */
+  deployment?: {
+    target: string
+    services: { entry: string; head: string; revision: number; artifact: string; instances: number; original?: string }[]
+  }
+  /** Corrections are isolated from first reviews, even within the same manifest. */
+  repairGroup?: string
   /** First review only. The server recomputes this together with the evidence. */
   selectableTogether?: true
   otherChanges?: string

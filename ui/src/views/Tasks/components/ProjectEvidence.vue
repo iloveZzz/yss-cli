@@ -21,18 +21,20 @@ function sourceName(text: string) {
   const split = text.lastIndexOf(' · .yss/spec-evidence/')
   return split < 0 ? { project: '', path: text } : { project: text.slice(0, split), path: text.slice(split + 3) }
 }
-type VersionCheck = Pick<ProjectCheck, 'verified' | 'issue'>
+type VersionCheck = Pick<ProjectCheck, 'verified' | 'issue' | 'deployment'>
 function versionNote(check: VersionCheck) {
   if (check.issue) return
   const runtime = check.verified?.runtime
   if (!runtime) return check.verified?.contract ? '仅核对仓库契约，运行版本未核实' : '运行版本和契约未核实'
   const count = runtime.endpoints === 2 ? '双端' : runtime.endpoints + ' 端'
   const bindings = runtime.implementations ? ' · ' + runtime.implementations + ' 个实现' : ''
-  return count + '运行版本已核对 · ' + runtime.operation + ' · ' + runtime.outputs + ' 项产物' + bindings
+  const state = check.deployment ? '部署已核对' : '运行已核对，部署未核实'
+  return count + state + ' · ' + runtime.operation + ' · ' + runtime.outputs + ' 项产物' + bindings
 }
 function commonVersion(checks: VersionCheck[]) {
   const first = checks[0]
   if (first && checks.every(c => !c.issue && c.verified?.contract === first.verified?.contract &&
+      JSON.stringify(c.deployment) === JSON.stringify(first.deployment) &&
       c.verified?.runtime?.compared === first.verified?.runtime?.compared && versionNote(c) === versionNote(first))) return first
 }
 function contractLabel(check: VersionCheck) {
@@ -50,10 +52,13 @@ const sources = computed(() => {
         const version = item.reusedFrom?.version ?? props.reader.version
         const missing = !ac || !props.reader.version || !fact || fact.version !== version || previous.some(p => p.original?.version !== version)
         return { ...item, ac, expected: ac && expectedResult(ac), fact, previous, revision: group.revision,
-          joint: item.selectableTogether ? group.combined ?? group.revision : undefined,
+          joint: item.selectableTogether ? group.combined ?? group.revision : item.repairGroup,
           issue: item.issue || (missing ? '请刷新后核对原记录。' : '') }
       })
-      return { ...op, checks, shared: op.scope === '跨端联调' ? commonVersion(checks) : undefined }
+      const shared = op.scope === '跨端联调' ? commonVersion(checks) : undefined
+      const deployments = shared ? [shared.deployment] : checks.map(c => c.deployment)
+      return { ...op, checks, shared, deployments: [...new Map(deployments.flatMap(d =>
+        d ? [[JSON.stringify(d), d] as const] : [])).values()] }
     })
     return { group, source: sourceName(group.source), operations, origin: operations[0]?.checks[0]?.reusedFrom }
   })
@@ -76,12 +81,24 @@ watch([() => props.groups.map(g => g.revision).join(','), () => ready.value.map(
   () => { selected.value = [] })
 const accepted = computed(() => all.value.filter(c => !c.issue && c.reviewedAt).length)
 const chosen = computed(() => ready.value.filter(c => selected.value.includes(c.clause)))
-const affected = computed(() => all.value.filter(c => c.issue || c.needsRetest).map(c => c.clause))
-const eligible = computed(() => ready.value.filter(c => c.joint))
+const gaps = computed(() => {
+  const reasons = new Map<string, string[]>()
+  for (const row of all.value) {
+    const reason = row.issue || (row.needsRetest ? '已列为单独补验。' : '')
+    if (reason) reasons.set(reason, [...reasons.get(reason) ?? [], row.clause])
+  }
+  return [...reasons]
+})
+const activeBatch = computed(() => {
+  if (chosen.value.length) return chosen.value[0].joint
+  const groups = new Set(ready.value.flatMap(c => c.joint ? [c.joint] : []))
+  return groups.size === 1 ? [...groups][0] : undefined
+})
+const eligible = computed(() => ready.value.filter(c => c.joint && c.joint === activeBatch.value))
 const suggested = computed(() => eligible.value.slice(0, maxReviewSelection))
 const full = computed(() => chosen.value.length === maxReviewSelection ||
   suggested.value.every(c => selected.value.includes(c.clause)))
-const separate = computed(() => chosen.value.length > 0 && !chosen.value[0].joint)
+const correcting = computed(() => !!eligible.value[0]?.repairGroup)
 const reused = computed(() => chosen.value.filter(c => c.reusedFrom).length)
 function toggleSuggested() {
   selected.value = full.value ? [] : [...new Set([...selected.value, ...suggested.value.map(c => c.clause)])].slice(0, maxReviewSelection)
@@ -109,7 +126,10 @@ function accept() {
   <div class="project-evidence">
     <p class="review-note">采信后跳过对应补验。列为待补验不会派发任务。原任务、体验意见和签收状态保持不变。</p>
     <p v-if="eligible.length > maxReviewSelection" class="muted">一次最多采信 {{ maxReviewSelection }} 条，确认后可继续核对其余条件。</p>
-    <p v-if="affected.length && affected.length < all.length" class="warning">需核对或补验 · {{ affected.join('、') }}</p>
+    <div v-if="gaps.length" class="review-gaps" aria-label="采信前核对">
+      <strong>先核对缺口</strong>
+      <p v-for="[reason, clauses] in gaps" :key="reason">{{ clauses.join('、') }} · {{ reason }}</p>
+    </div>
     <template v-for="{ group, source, operations, origin } in sources" :key="group.project + ':' + group.source">
     <details class="review-source">
       <summary>
@@ -148,6 +168,13 @@ function accept() {
             <EvidenceDigest v-for="revision in op.revisions" :key="revision.entry" :label="revision.entry" :value="revision.head" />
             <EvidenceDigest v-if="op.shared?.verified?.contract" :label="contractLabel(op.shared)" :value="op.shared.verified.contract" />
           </div>
+          <div v-for="deployment in op.deployments" :key="JSON.stringify(deployment)" class="file-list">
+            <b>部署观察 · {{ deployment.target }}</b>
+            <template v-for="service in deployment.services" :key="service.entry">
+              <EvidenceDigest :label="service.entry + ' · 发布 ' + service.revision + ' · ' + service.instances + ' 个实例'" :value="service.artifact" />
+              <EvidenceDigest v-if="service.original" :label="service.entry + ' · 原受测提交'" :value="service.original" />
+            </template>
+          </div>
           <div v-if="op.files?.length" class="file-list">
             <b>本次操作共用文件</b>
             <EvidenceDigest v-for="file in op.files" :key="file.path" file :label="file.path" :value="file.sha256" />
@@ -165,7 +192,7 @@ function accept() {
           <label class="acb-line check-title">
             <CircleAlert v-if="row.issue" class="warning" aria-hidden="true" />
             <CircleCheck v-else-if="row.reviewedAt" class="accepted" aria-hidden="true" />
-            <Checkbox v-else :disabled="busy || (!!chosen.length && (separate || !row.joint || chosen.length >= maxReviewSelection) && !selected.includes(row.clause))" :model-value="selected.includes(row.clause)"
+            <Checkbox v-else :disabled="busy || (!!chosen.length && (!row.joint || row.joint !== activeBatch || chosen.length >= maxReviewSelection) && !selected.includes(row.clause))" :model-value="selected.includes(row.clause)"
               :aria-label="'选取 '+row.clause"
               @update:model-value="value => selected = value === true ? [...selected,row.clause] : selected.filter(id => id !== row.clause)" />
             <span class="check-name"><strong>{{ row.ac?.title || row.clause }}</strong>
@@ -193,7 +220,8 @@ function accept() {
           {{ row.reviewedAt ? '沿用原件' : '请核对受测范围' }}
         </p>
         <p v-if="row.issue" class="review-issue">{{ row.issue }}</p>
-        <p v-if="row.priorReview?.changed" class="warning">
+        <p v-if="row.repairGroup" class="muted">共用依据已补齐，业务观察未变。可合并核对本次整改。</p>
+        <p v-else-if="row.priorReview?.changed" class="warning">
           {{ row.referenceChanged ? '相关引用已变，请复核适用规则。' : '上次核对后依据已变，请重新确认。' }}上次核对 · {{ localTime(row.priorReview.at) }}
         </p>
         <p v-else-if="row.reviewedAt && !row.issue" class="accepted">已采信 · {{ localTime(row.reviewedAt) }}</p>
@@ -274,11 +302,12 @@ function accept() {
     </section>
     </template>
     <div class="review-actions">
-      <span v-if="chosen.length" role="status">本版 {{ chosen.length - reused }} 条 · 沿用 {{ reused }} 条</span>
+      <span v-if="chosen.length && correcting" role="status">整改 {{ chosen.length }} 条</span>
+      <span v-else-if="chosen.length" role="status">本版 {{ chosen.length - reused }} 条 · 沿用 {{ reused }} 条</span>
       <span v-else role="status">已采信 {{ accepted }}/{{ all.length }} 条</span>
       <template v-if="ready.length">
-        <Button v-if="suggested.length > 1" variant="outline" :disabled="busy || separate"
-          @click="toggleSuggested">{{full ? '取消批选' : '选择可合并的 ' + suggested.length + ' 条'}}</Button>
+        <Button v-if="suggested.length > 1" variant="outline" :disabled="busy"
+          @click="toggleSuggested">{{ full ? '取消批选' : (correcting ? '选择同批整改 ' : '选择可合并的 ') + suggested.length + ' 条' }}</Button>
         <Button :disabled="busy || !chosen.length" @click="accept">采信所选 {{ chosen.length }} 条</Button>
       </template>
     </div>

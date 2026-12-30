@@ -1,11 +1,10 @@
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
 import { sha256 } from '../../../protocol.js'
 import type { projectProof } from './project-proof.js'
+import type { Checkout, MeasurementOrigin, Origin, Pin } from './review-origin.js'
 
-export type Pin = { entry: string; head: string; digest: string }
-export type Origin = { pin: Pin; key: string }
-export type MeasurementOrigin = Origin & { partition?: string; checked: string; testSet?: string; working?: string }
-export type Checkout = { key: string; repository?: string; root?: string; branch?: string | null; inventory?: { status: string[]; recent?: Set<string>; changes: Map<string, string[]> } }
+export type { Checkout, MeasurementOrigin, Origin, PeerOrigin, Pin } from './review-origin.js'
+
 type Proof = NonNullable<ReturnType<typeof projectProof>>
 type Check = Proof['operations'][number]['checks'][number]
 

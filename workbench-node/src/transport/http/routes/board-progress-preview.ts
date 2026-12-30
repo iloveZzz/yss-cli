@@ -25,12 +25,17 @@ export function previewEvidence(task: Work, clause: ReaderClause, input: Preview
   if (candidate && !candidate.row.needsRetest) {
     const { row, group } = candidate
     const prior = row.reusedFrom
+    if (!row.verified?.runtime && group.operations.some(op => op.scope === '跨端联调' && op.checks.includes(row)))
+      return verify('缺少运行原件，原版只能单独核对。')
+    const deployment = row.deployment?.services.find(s => s.original)
+    const note = deployment ? '服务提交已变，本接口的部署产物范围和契约相符。' :
+      row.deployment ? '已核对部署实例与契约。' : row.verified?.runtime ? '已核对运行原件，未核实部署。' : ''
     return {
       revision, state: prior ? 'reuse' : 'current',
-      reason: prior ? '上版原件与当前依据相符，结束后核对适用范围。' :
-        '本版已有实测，结束后核对原件。' + experience,
+      reason: (note || (prior ? '上版原件与当前依据相符。' : '本版已有实测。')) + '结束后核对适用范围。' + experience,
       source: { number: prior?.number ?? task.number, version: prior?.version ?? task.scope!.version,
-        record: row.record, file: group.source, at: row.at, original: row.commits?.original, current: row.commits?.current },
+        record: row.record, file: group.source, at: row.at, original: deployment?.original ?? row.commits?.original,
+        current: deployment?.head ?? row.commits?.current },
     }
   }
   if (input.changed || candidate?.row.needsRetest)

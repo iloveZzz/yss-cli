@@ -22,11 +22,12 @@ export type ReviewReceipt = {
   spec: string; version: string; task: string; clause: string; project: string
   basis: string; fact: string; operation: string; at: string; request: string; decision: MeasurementDecision
   comparison?: string
+  joint?: { scope: string; shared: string; item: string }
   reference?: Reference
   git?: MeasurementOrigin
   notes?: (ExperienceNote & { request: string })[]
 }
-type Candidate = { group: ProjectReview; row: ProjectCheck; basis: string; operation: string; last?: ReviewReceipt; comparison?: string; git?: MeasurementOrigin; reference?: Reference }
+type Candidate = { group: ProjectReview; row: ProjectCheck; basis: string; operation: string; last?: ReviewReceipt; joint?: ReviewReceipt['joint']; comparison?: string; git?: MeasurementOrigin; reference?: Reference }
 type ReviewState = { previews: Map<string, EvidencePreview>; groups: ProjectReview[]; rows: Map<string, Candidate>; issues: Map<string, string>; holds: Map<string, string> }
 
 function matches(t: Work, key: Pick<Key, 'spec' | 'version'>, preview = false) {
@@ -60,6 +61,10 @@ export async function reviewSpace(ctx: Context, key: Key, source: string,
         const bases = new Set<string>()
         for (const receipt of history) {
           if (id === source && receipt.reference?.key === checkout.key) bases.add(receipt.reference.pin.head)
+          if (receipt.git?.peer?.key === checkout.key) {
+            bases.add(receipt.git.peer.pin.head)
+            bases.add(receipt.git.peer.checked)
+          }
           if (id === receipt.project && receipt.git?.key === checkout.key) {
             bases.add(receipt.git.pin.head)
             bases.add(receipt.git.checked)
@@ -316,7 +321,13 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
         // pins, counterexamples and declared files. Never restamp the fact.
         const last = receipts.get(clause)
         const current = last?.fact === fact.id && last.project === project ? last.git : undefined
-        const material = files(proof.files, op, item, pairing)
+        const origin = from?.receipt.git?.peer
+        const carry = origin && {
+          origin, last: current?.peer,
+          siblings: [...declarations.values()].flatMap(r => r.task === from.task.id && r.project === project &&
+            r.git?.peer && r.git.pin.digest === author?.digest ? [r.git.peer] : []),
+        }
+        const material = files(proof.files, op, item, { ...pairing, carry })
         if (material.changedPeer && material.issue) affected.set(clause, material.issue)
         if (material.changed) affected.set(clause, '受测文件已变 · ' + material.changed)
         const method = acceptanceMethod(ac)
@@ -324,7 +335,8 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
           !!material.scopedCases && [...proof.files, ...op.files ?? [], ...item.files ?? []].some(f => f.path.startsWith('src/'))
         const git = author && checkout && checkMeasurement(author, checkout, partition, item, measured,
           workspaces.get(project), accepted, from?.receipt.git ?? current, current)
-        const measuredPins = git?.original ? [git.original] : pins
+        if (material.peer && git?.stamp) git.stamp = { ...git.stamp, peer: material.peer }
+        const measuredPins = git?.original ? [git.original] : origin && material.peer ? [author, origin.pin] : pins
         const basisOf = (work: Work) => hash([key.identity, key.spec, work.scope!.version, source, home?.id, measuredPins, project, root, file,
           work.id, work.revision, work.scope!.basis, proof.files, op.id, op.scope, op.environment, op.target, op.artifacts,
           item, trace?.chain, ...op.files ? [op.files] : []])
@@ -336,6 +348,8 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
         let issue: string | undefined
         if (from && !measured && !material.verified?.runtime)
           issue = material.issue ?? '上版材料缺少可比对的用例或实际运行记录，请复核本版。'
+        else if (!material.issue && last?.git?.peer && !material.peer)
+          issue = '上次已核对部署，当前记录缺少对应的部署依据。'
         else if (!pinned) issue = '参与实测的工程或版本无法核对。'
         else if (partial) issue = '参与工程的实测记录未读全，请先核对文件数量和可读性。'
         else if (incompleteRefs) issue = missingReference
@@ -352,7 +366,8 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
             revisions: pins.map(({ entry, head }) => ({ entry, head })), artifacts: op.artifacts, checks: [] }
           group.operations.push(operation)
         }
-        const basis = from ? hash([basisOf(task), from.receipt.basis, from.receipt.request, from.receipt.at]) : basisOf(task)
+        const basis = from ? hash([basisOf(task), from.receipt.basis, from.receipt.request, from.receipt.at,
+          ...material.peer ? [pins, material.peer.current] : []]) : basisOf(task)
         const comparison = from ? undefined : comparisonFor(clause)
         const reference = specPin && sourceCheckout && { pin: specPin, key: sourceCheckout.key,
           scope: hash(scoped.versions.get(clause) ?? allReferences) }
@@ -369,20 +384,31 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
             notes: reviewedAt ? last?.notes?.map(({ at, observation }) => ({ at, observation })) : undefined } : undefined,
           clause, record: item.recordId, digest: item.sha256, fact: fact.id, at: fact.at ?? '',
           previous: trace?.previous ?? [], points: item.points, issue,
+          deployment: issue ? undefined : material.deployment,
           files: item.files, artifacts: item.artifacts, verified: issue ? undefined : material.verified,
           needsRetest: (!issue && last?.basis === basis && last.decision === 'recheck') || undefined,
           priorReview: last?.task === task.id && last.project === project ?
             { at: last.at, decision: last.decision, changed } : undefined,
           reviewedAt,
         }
-        if (!issue && !row.reviewedAt && !row.needsRetest && !row.priorReview && !row.otherChanges &&
-            !row.experience && !row.previous.length && (measured && git?.stamp?.partition || row.verified?.runtime))
+        const simple = !issue && !row.otherChanges && !row.experience && !row.previous.length
+        const runtime = row.verified?.runtime
+        if (simple && !row.reviewedAt && !row.needsRetest && !last && (measured && git?.stamp?.partition || runtime))
           row.selectableTogether = true
+        // Retain just enough to distinguish a shared correction from two
+        // different changes to observations. A new timestamp or filename alone
+        // is not a correction. No backfill of receipts lacking this information.
+        const joint = simple && !from && runtime && !item.artifacts?.length && trace?.chain.length === 1 ? {
+          scope: hash([task.revision, home?.id, pins, op.environment, op.target, runtime.operation, row.verified?.contract]),
+          shared: hash([proof.files, op.files, op.artifacts]),
+          item: hash([fact.actor, fact.scenario, fact.action, fact.observation, fact.limits, item.files, item.points,
+            item.readings?.map(r => [r.path.split('/').at(-1), r.pointer, r.value])]),
+        } : undefined
         operation.checks.push(row)
         if (trace) latest.set(clause, row)
         if (issue) { issues.set(clause, issue); continue }
         if (rows.has(clause)) ambiguous.add(clause)
-        rows.set(clause, { row, basis, operation: op.id, group, last, comparison, git: git?.stamp, reference })
+        rows.set(clause, { row, basis, joint, operation: op.id, group, last, comparison, git: git?.stamp, reference })
       }
     }
     groups.push(...byTask.values())
@@ -402,6 +428,22 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
     rows.delete(id)
     issues.set(id, '多份清单指向同一验收条件，请先核对原件。')
   }
+  // Never mix a correction with a first review or an unrelated correction.
+  // Every row must independently have a current, complete result.
+  const repairs = new Map<string, ProjectCheck[]>()
+  for (const { row, joint, group, last, comparison, operation } of rows.values()) {
+    if (!joint || !last?.joint || last.decision !== 'use' || !row.priorReview?.changed || row.referenceChanged ||
+        last.comparison !== comparison || last.joint.scope !== joint.scope ||
+        last.joint.item !== joint.item || last.joint.shared === joint.shared) continue
+    const id = hash(['repair', group.task, group.project, group.source, operation, last.request, last.operation,
+      joint.scope, last.joint.shared, joint.shared])
+    const batch = repairs.get(id) ?? []
+    batch.push(row)
+    repairs.set(id, batch)
+  }
+  for (const [id, batch] of repairs)
+    if (batch.length > 1) for (const row of batch) row.repairGroup = id
+
   for (const group of result.groups) {
     const states = group.operations.flatMap(op => op.checks.map(row => {
       if (ambiguous.has(row.clause)) {
@@ -477,14 +519,17 @@ export function decideReview(ctx: Context, key: Key, board: Board, state: Review
   const combined = choice.decision === 'use' && new Set(selected.map(item => item?.group)).size > 1 &&
     selected.every(item => item?.row.selectableTogether && item.group.combined === choice.revision &&
       item.group.task === selected[0]?.group.task)
+  const repair = selected[0]?.row.repairGroup
+  const corrected = repair && selected.every(item => item?.row.repairGroup === repair && item.group === selected[0]?.group)
+  if (new Set(choice.clauses).size !== choice.clauses.length) conflict('所选验收条件有重复，请刷新后核对。')
   const additions = selected.map(item => {
-    if (!item || (choice.decision === 'use' && selected.length > 1 && !item.row.selectableTogether) ||
+    if (!item || (choice.decision === 'use' && selected.length > 1 && !corrected && !item.row.selectableTogether) ||
         (!combined && item.group.revision !== choice.revision) || !!item.row.reviewedAt !== (choice.decision === 'withdraw') ||
         (choice.decision === 'recheck' && item.row.needsRetest))
       conflict('原件、任务或采信状态已变化，请刷新后核对。')
     return { spec: key.spec, version: key.version, task: item.group.task, clause: item.row.clause,
       project: item.group.project, operation: item.operation, basis: item.basis, fact: item.row.fact,
-      git: item.git, reference: item.reference,
+      git: item.git, reference: item.reference, joint: choice.decision === 'use' ? item.joint : undefined,
       at, request, decision: choice.decision, comparison: choice.decision === 'use' ? item.comparison : undefined }
   })
   if (choice.decision === 'use') consume(choice.clauses)

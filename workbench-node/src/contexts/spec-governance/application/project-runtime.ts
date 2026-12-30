@@ -1,13 +1,15 @@
 import { z } from 'zod'
 import { digest, identifier, sha256 } from '../../../protocol.js'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
+import type { ProjectCheck } from '../../../protocol/board-progress.js'
 import { projectImports } from './project-imports.js'
 import { hasLibrary } from './project-xml.js'
+import { deploymentReview } from './project-deployment.js'
 import { openApiReview } from './project-openapi.js'
 
 const path = z.string().min(1).max(256)
 const stamp = z.object({ path, sha256: digest }).strict()
-const common = { entry: identifier, head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }
+const common = { entry: identifier, artifact: digest.optional(), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) }
 const className = path.regex(/^[\w$]+(?:\.[\w$]+)+$/)
 const build = z.object({
   ...common, format: z.literal('yss-build/1'), branch: path, contract: stamp,
@@ -22,21 +24,25 @@ const route = z.object({ method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'
 const observation = z.object({ run: identifier, request: route })
 const runtime = observation.extend({
   ...common, format: z.literal('yss-runtime/1'), build: digest, contract: digest, loaded: z.array(stamp).min(1).max(256),
+  deployment: digest.optional(), instance: identifier.optional(), observedAt: z.iso.datetime({ offset: true }).optional(),
   databaseId: z.string().regex(/^[\w-]{1,64}$/).optional(),
   handler: z.object({ path, method: identifier }).strict().optional(),
   bindings: z.array(z.object({ type: className, implementations: z.array(className).min(1).max(64) }).strict()).max(32).optional(),
 }).strict()
 type Stamp = z.infer<typeof stamp>
-export type Endpoint = Stamp & { entry: string; head: string; branch: string; root: string; bytes: Buffer; repository?: string; recent?: Set<string> }
-export type Originals = { docs: Map<string, unknown>; readings: { path: string; pointer: string }[] }
+export type Endpoint = Stamp & { entry: string; head: string; branch: string; current?: string; root: string; bytes: Buffer; repository?: string; recent?: Set<string> }
+export type Originals = { environment: string; target?: string; docs: Map<string, unknown>; readings: { path: string; pointer: string }[] }
 export type Runtime = { operation: string; compared: boolean; endpoints: number; outputs: number; implementations?: number }
-type Result = { issue?: string; changed?: string; digest?: string; runtime?: Runtime }
+type Result = {
+  issue?: string; changed?: string; digest?: string; runtime?: Runtime
+  release?: { original: string; current: string; deployment: NonNullable<ProjectCheck['deployment']>; inputs: string[] }
+}
 const distinct = (files: Stamp[]) => new Set(files.map(f => f.path.normalize('NFC').toLowerCase())).size === files.length
 
 // A partial set or an unsupported revision must not downgrade to older evidence.
 export function runtimeArtifact(path: string, doc: unknown) {
   const format = (doc as { format?: unknown })?.format
-  return /\.yss-(?:build|runtime)\.json$/i.test(path) || typeof format === 'string' && /^yss-(?:build|runtime)\//i.test(format)
+  return /\.yss-(?:build|runtime|deployment)\.json$/i.test(path) || typeof format === 'string' && /^yss-(?:build|runtime|deployment)\//i.test(format)
 }
 
 function workspace(root: string, safe: (path: string) => boolean) {
@@ -63,13 +69,22 @@ function workspace(root: string, safe: (path: string) => boolean) {
 export function runtimeReview(safe: (path: string) => boolean) {
   const workspaces = new Map<string, ReturnType<typeof workspace>>()
   const openApi = openApiReview()
-  return (endpoints: Endpoint[], inputs: Stamp[], evidence: Stamp[], { docs, readings }: Originals): Result => {
+  const deployed = deploymentReview(safe)
+  return (endpoints: Endpoint[], inputs: Stamp[], evidence: Stamp[], { docs, readings, environment, target }: Originals): Result => {
     const builds = new Map<string, { digest: string; record: z.infer<typeof build> }>()
     const runs = new Map<string, z.infer<typeof runtime>>()
     const invalid = { issue: '构建、运行记录或业务读回不完整，请核对同次联调的各端原件。' }
+    let snapshot: { value: unknown; sha256: string } | undefined
     for (const item of evidence) {
       const doc = docs.get(item.path)
       if (!runtimeArtifact(item.path, doc)) continue
+      if ((doc as { format?: unknown })?.format === 'yss-deployment/1') {
+        if (snapshot || /\.yss-(?:runtime|build)\.json$/i.test(item.path)) return invalid
+        snapshot = { value: doc, sha256: item.sha256 }
+        continue
+      }
+      if (/\.yss-deployment\.json$/i.test(item.path)) return invalid
+      if (/\.yss-contract\.json$/i.test(item.path)) return invalid
       const b = build.safeParse(doc)
       if (b.success && !/\.yss-runtime\.json$/i.test(item.path) && !builds.has(b.data.entry))
         builds.set(b.data.entry, { digest: item.sha256, record: b.data })
@@ -93,7 +108,7 @@ export function runtimeReview(safe: (path: string) => boolean) {
     }
     // Run metadata, request echoes and transport status arrays do not
     // establish a business result. An entity's own status is still useful.
-    const metadata = /^\/(?:status|statusCode|success|ok|passed|elapsed|httpStatus|duration|at|timestamp|receivedAt|port|payloads?|headers?)(?:\/|$)/i
+    const metadata = /^(?:\/(?:response|http|transport|meta|result|\d+))*\/(?:status|statusCode|success|ok|passed|elapsed|httpStatus|duration|at|timestamp|receivedAt|port|payloads?|headers?|request|run|instance|artifact|method|path|traceId|requestId|observedAt)(?:\/|$)/i
     if (readings.every(r => metadata.test(r.pointer)))
       return { issue: '仅核到请求信息或 HTTP 状态，请补充本条对应的业务结果。' }
     let outputs = 0, implementations = 0
@@ -147,7 +162,21 @@ export function runtimeReview(safe: (path: string) => boolean) {
     try {
       const result = openApi(endpoints, request, path => inputs.some(i => i.path === path)
         ? workspaces.get(endpoints[0].root)?.read(path)?.bytes : undefined)
-      return { digest: result.digest, runtime: { operation: result.operation, compared: result.compared,
+      let release: Result['release']
+      if (snapshot) {
+        if ([...runs.values()].some(r => r.deployment !== snapshot.sha256))
+          return { issue: '运行记录与原部署清单不对应，请核对实际命中的发布批次。' }
+        const verified = deployed(snapshot.value, { root: endpoints[0].root, environment, target, builds, runs, endpoints,
+          route: request.method + ' ' + request.path })
+        if ('issue' in verified) return verified
+        const peer = endpoints[1]
+        const inputs = builds.get(peer.entry)!.record.files.filter(f => f.output).map(f => f.path)
+        release = { ...verified, inputs }
+      } else if (endpoints.some(e => {
+        const run = runs.get(e.entry)!
+        return e.current !== undefined || builds.get(e.entry)?.record.artifact || run.deployment || run.artifact || run.instance || run.observedAt
+      })) return { issue: '缺少对应的部署原件，请核实实际部署产物和实例。' }
+      return { digest: result.digest, release, runtime: { operation: result.operation, compared: result.compared,
         endpoints: endpoints.length, outputs, implementations: implementations || undefined } }
     } catch { return { issue: '接口、契约内容或生成来源无法核对，请复核两端的原始契约和实测请求。' } }
   }

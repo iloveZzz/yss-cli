@@ -2,6 +2,8 @@ import { runtimeReview, type Endpoint, type Originals, type Runtime } from './pr
 import { z } from 'zod'
 import { digest, identifier, sha256 } from '../../../protocol.js'
 import { projectFile, readLocal } from '../../../kernel/app-paths.js'
+import type { Checkout, PeerOrigin, Pin } from './review-origin.js'
+import type { ProjectCheck } from '../../../protocol/board-progress.js'
 
 const revision = z.object({
   entry: identifier, head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
@@ -11,13 +13,33 @@ const contract = z.object({
   format: z.literal('yss-contract/1'), revisions: z.array(revision).min(2).max(13),
   evidence: z.array(z.object({ path: z.string().max(256), sha256: digest }).strict()).min(1).max(15),
 }).strict()
+
 type Stamp = { path: string; sha256: string }
 type Source = {
-  pin: { entry: string; head: string }
-  checkout?: { root?: string; repository?: string; branch?: string | null; inventory?: { status: string[]; recent?: Set<string> } }
+  pin: Pin
+  checkout?: Checkout
 }
-export type Pairing = { verify: ReturnType<typeof contractReview>; sources: Source[] }
-type Check = { issue?: string; changed?: string; digest?: string; runtime?: Runtime }
+type Carry = { origin: PeerOrigin; siblings: PeerOrigin[]; last?: PeerOrigin }
+export type Pairing = { verify: ReturnType<typeof contractReview>; sources: Source[]; carry?: Carry }
+type Check = { issue?: string; changed?: string; digest?: string; runtime?: Runtime; deployment?: ProjectCheck['deployment']; peer?: PeerOrigin }
+
+// Only positively attributed changes in the same service may be independent.
+// Changes to wiring, shared configuration, new paths or an unknown library are
+// never proved safe by the absence of a dependency from a report.
+const local = /(?:^|\/)src\/main\/(?:java\/(?:\w+\/)+\w+Service\.java|resources\/(?:mappers?|mybatis)\/(?:\w+\/)*\w+Mapper\.xml)$/
+function independent({ pin, checkout }: Source, { origin, siblings, last }: Carry) {
+  if (origin.pin.entry !== pin.entry || origin.key !== checkout?.key || origin.checked !== origin.pin.head ||
+      last && (last.key !== origin.key || last.checked !== pin.head)) return false
+  const changed = checkout.inventory?.changes.get(origin.pin.head)
+  if (!changed) return false
+  const owners = new Set(siblings.filter(p => p.key === origin.key && p.pin.digest === origin.pin.digest &&
+    p.release === origin.release && p.current === origin.release).flatMap(p => p.owned))
+  return changed.every(path => {
+    if (/^(?:README\.md|docs\/.+\.md)$/.test(path)) return true
+    const related = path.replace(/(^|\/)src\/test\/java\/(.+Service)Test\.java$/, '$1src/main/java/$2.java')
+    return local.test(related) && owners.has(related) && !origin.owned.includes(related)
+  })
+}
 
 // Older joint observations have no captured contract. They still need a
 // current working-tree inventory, including for peers without a manifest.
@@ -55,7 +77,7 @@ export function contractReview(safe: (path: string) => boolean) {
     } catch { /* Missing or unsafe contracts cannot satisfy the check. */ }
     return cache.get(key)
   }
-  return (record: unknown, sources: Source[], inputs: Stamp[], evidence: Stamp[], originals?: Originals): Check => {
+  return (record: unknown, sources: Source[], inputs: Stamp[], evidence: Stamp[], originals?: Originals, carry?: Carry): Check => {
     const parsed = contract.safeParse(record)
     const invalid = { issue: '请核对联调原件中的参与工程、版本、契约与业务读回。' }
     if (!parsed.success) return invalid
@@ -69,17 +91,29 @@ export function contractReview(safe: (path: string) => boolean) {
     for (const { pin, checkout } of sources) {
       const original = revisions.find(r => r.entry === pin.entry)
       if (!original || !checkout?.root || !checkout.inventory || !checkout.branch) return invalid
-      if (original.head !== pin.head || original.branch !== checkout.branch)
+      const moved = original.head !== pin.head
+      if (original.branch !== checkout.branch || moved && (!originals || !carry || sources.length !== 2 ||
+          pin !== sources[1].pin || carry.origin.pin.head !== original.head || !independent({ pin, checkout }, carry)))
         return { issue: pin.entry + ' 的联调版本或分支已变，请核对双端并补验。', changed: pin.entry }
       const value = current(checkout.root, original.path)
       if (!value) return { issue: pin.entry + ' 的联调契约暂不可核实。' }
-      endpoints.push({ ...original, root: checkout.root, repository: checkout.repository,
+      endpoints.push({ ...original, current: moved ? pin.head : undefined, root: checkout.root, repository: checkout.repository,
         recent: checkout.inventory.recent, bytes: value.bytes })
       if (value.digest !== original.sha256)
         return { issue: pin.entry + ' 的接口契约已变，请补验联调结果。', changed: pin.entry }
     }
     const issue = peerWorkspaceIssue(sources, inputs)
     if (issue) return { issue }
-    return originals ? runtime(endpoints, inputs, artifacts, originals) : { digest: expected }
+    if (!originals) return { digest: expected }
+    const { release, ...result } = runtime(endpoints, inputs, artifacts, originals)
+    if (carry && !release && result.digest) return { issue: '缺少原部署记录，无法沿用上次核对。' }
+    if (!release || sources.length !== 2) return { ...result, deployment: release?.deployment }
+    const { pin, checkout } = sources[1]
+    if (carry && (carry.origin.release !== release.original || carry.origin.key !== checkout?.key ||
+        carry.last && (carry.last.checked !== pin.head || carry.last.current !== release.current)))
+      return { issue: '参与实测的部署或上次核对的服务版本已变，请重新核实。' }
+    const peer = { key: checkout!.key, pin: carry?.origin.pin ?? pin, checked: pin.head,
+      release: release.original, current: release.current, owned: release.inputs.filter(path => local.test(path)) }
+    return { ...result, deployment: release.deployment, peer }
   }
 }
