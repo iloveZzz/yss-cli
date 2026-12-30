@@ -19,7 +19,7 @@ export function owned(ctx: BoardContext, task: Work) {
   )
 }
 
-export function obstacle(ctx: BoardContext, state: BoardState, task: Work) {
+export function assignmentObstacle(ctx: BoardContext, state: BoardState, task: Work) {
   if (task.blocked || task.needsAcceptance || task.signoffs || task.completion || task.responsibility === '独立审查')
     return '原任务另有验收或交付约定，请先核对。'
   if (task.dispatchRequest || task.dispatchTarget || task.question || task.decisions.some((d) => pending(d, ctx.now)))
@@ -28,6 +28,11 @@ export function obstacle(ctx: BoardContext, state: BoardState, task: Work) {
   if (task.parent || state.tasks.some((t) => t.parent === task.id && t.stage !== '已结束'))
     return '原任务有上下级分工，请先核对交付范围。'
   if (task.manualActor && task.manualActor !== ctx.actor) return '原人工执行者已变化。'
+}
+
+export function obstacle(ctx: BoardContext, state: BoardState, task: Work) {
+  const reason = assignmentObstacle(ctx, state, task)
+  if (reason) return reason
   const scope = task.scope
   if (!scope || ctx.reader(scope.spec)?.version !== scope.version || bind(ctx, scope, '')?.basis !== scope.basis)
     return '原任务条款或版本已变化。'

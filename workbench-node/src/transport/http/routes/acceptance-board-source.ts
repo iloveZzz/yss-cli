@@ -44,6 +44,7 @@ type Origin = {
   repo: string
 }
 type LocalBoard = BoardState & {
+  reviews?: import('./board-progress-review.js').ReviewReceipt[]
   preparations?: (import("../../../protocol/board-progress.js").Preparation & {spec: string; version: string})[]
   productDefaults?: import("./board-progress-preferences.js").ProductPreference[]
   progress?: import("./board-progress-model.js").Book[]

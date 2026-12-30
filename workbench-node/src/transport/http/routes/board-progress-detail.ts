@@ -1,21 +1,124 @@
-import type { Express } from 'express'
-import type { ProgressConfig, ProgressView } from '../../../protocol/board-progress.js'
-import { digest } from '../../../protocol.js'
+import type { Express, Request } from 'express'
+import type { ProgressConfig, ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
+import { digest, sha256 } from '../../../protocol.js'
 import { conflict, id, inaccessible } from '../../../contexts/team-forge/index.js'
 import { interactiveWorkspaceAccess } from '../project-access.js'
 import { readableProjects } from './spec-reader.js'
 import { authorize, load, localContext } from './acceptance-board-source.js'
 import { attemptFinished } from '../../../protocol/acceptance-board.js'
 import { reconcile } from './board-progress-recovery.js'
-import { archivedInspection, modelRenewal, priorGap, type HomeSnapshot } from './board-progress-renewal.js'
-import { attached, currentTarget, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book, type PreviewFacts } from './board-progress-model.js'
+import { archivedInspection, modelRenewal, priorGap, reviewActions, type HomeSnapshot } from './board-progress-renewal.js'
+import { active, attached, currentTarget, previewFacts, verificationScope, projectRun, type State, hash, progressMessage as message, scopeRows, type Services, type Session, type Book, type PreviewFacts } from './board-progress-model.js'
 import { homeVersion } from './board-progress-home-tests.js'
-import { bind } from './board-progress-config.js'
-import { visible } from './board-progress-preferences.js'
-import { inputs, previewChanges } from './board-progress-verification.js'
+import { bind, progressRequest } from './board-progress-config.js'
+import { setup, visible } from './board-progress-preferences.js'
+import { inputs, previewChanges, unresolved, unresolvedCheck } from './board-progress-verification.js'
 import { original as originalTrial, trialImage } from './board-progress-observations.js'
+import { runId, validPass } from './board-progress-runner.js'
+import { reviewSpace } from './board-progress-review.js'
+import { preparationView } from './board-progress-preparation.js'
 
-export function registerProgressDetails(app:Express,ctx:Services,path:string) {
+type Key = Pick<Session, 'spec' | 'version' | 'identity'>
+type Controls = {
+  grants: ReadonlyMap<string, string>
+  pending: ReadonlyMap<string, unknown>
+  running: ReadonlyMap<string, unknown>
+  reserved: (task: string) => boolean
+  submit: (req: Request, key: Key, allowed: Set<string>, command: ProgressRequest, source: string,
+    skipped: string[], retained: string[]) => Promise<string[]>
+}
+
+export function registerProgressDetails(app: Express, ctx: Services, path: string, controls: Controls) {
+  const { grants, pending, running, reserved, submit } = controls
+  const find = (board: { progress?: Book[] }, key: Key) =>
+    board.progress?.find(book => book.spec === key.spec && book.version === key.version)
+  const route = (write: boolean) =>
+    ctx.localRead(async (req): Promise<ProgressView> => {
+      const identity = authorize(ctx, req)
+      const command = write ? progressRequest(req.body) : undefined
+      const spec = command?.spec ?? id.parse(req.query.spec)
+      const version = command?.version ?? digest.parse(req.query.version)
+      const key = { identity, spec, version }
+      if (req.query.team || (command && command.identity !== sha256(identity + ':'))) inaccessible()
+      let allowed = await readableProjects(ctx, req)
+      const view = localContext(ctx, allowed).reader(spec)
+      if (!view?.projectId || view.version !== version) conflict('本机规格版本已变化，请刷新后核对。')
+      if (ctx.bots.catalog().catalog.channels.some((c) => !c.archived)) await ctx.botMatters.capabilities.prepare()
+      if (identity !== authorize(ctx, req)) inaccessible()
+      const skipped: string[] = []
+      const retained: string[] = []
+      const accepted = command ? await submit(req, key, allowed, command, view.projectId, skipped, retained) : undefined
+      if (command?.action === 'associate' || command?.action === 'review') allowed = await readableProjects(ctx, req)
+      const access = interactiveWorkspaceAccess(ctx, req)
+      if (!access) inaccessible()
+      const response: ProgressView = {
+        options: [],
+        authorized: false,
+        authorizedClauses: [],
+        accepted,
+        retained: retained.length ? retained : undefined,
+        skipped: skipped.length ? skipped : undefined,
+        runs: [],
+      }
+      const preview = previewFacts(ctx, view.projectId)
+      await setup({ ...key, ctx, allowed, source: view.projectId, access }, response, preview)
+      if (identity !== authorize(ctx, req)) inaccessible()
+      const space = await reviewSpace(ctx, key, view.projectId, allowed, preview)
+      if (identity !== authorize(ctx, req)) inaccessible()
+      const book = find(load(ctx, identity), key)
+      if (!book) return Object.assign(response, preparationView(ctx, key, allowed, space))
+
+      const {verified,digests,replacements,snapshots}=await verifyBindings({ctx,...key,allowed,source:view.projectId,access},book,pending,response,preview)
+      if (identity !== authorize(ctx, req)) inaccessible()
+      const board = load(ctx, identity)
+      const latest = find(board, key)
+      if (!latest || latest.binding !== book.binding) conflict('工程配置有变化，请刷新。')
+      // Shared only inside this synchronous projection. Every original
+      // receipt is checked separately and submit always resolves afresh.
+      const comparisons = new Map<string, ReturnType<typeof ctx.botMatters.capabilities.compareDeliveryModel>>()
+      response.runs = latest.runs
+        .filter((r) => r.projects.every((p) => allowed.has(p)) && (!r.config || visible(r.config, allowed)))
+        .map((r) => {
+          const session = verified.get(r.binding)
+          const current = digests.get(hash(r))
+          const run = projectStatus(ctx,r,session,replacements.get(r.binding),current,pending.has(r.id),running.has(r.id))
+          if (!pending.has(r.id) && unresolved(ctx, r, session?.binding)) {
+            if (r.phase !== 'paused' && r.phase !== 'stopped') run.phase = 'blocked'
+            run.reason = unresolvedCheck
+            run.blocker = 'receipt'
+            return run
+          }
+          const unchanged = !r.waitingFor || (r.step === 'current' && r.waitingFor === current)
+          if (session && unchanged && grants.get(r.id) === r.binding && attached(board, r))
+            response.authorizedClauses!.push(r.clause)
+          const task = attached(board, r) && board.tasks.find(t => t.id === r.task)
+          const idle = task && !reserved(task.id) && !pending.has(r.id) && !running.has(r.id)
+          const home = idle ? replacements.get(r.binding) ?? session : undefined
+          const input = current && home ? snapshots.get(home) : undefined
+          const review = reviewActions(r, run, task, home, input, comparisons,latest.runs,view)
+          if (run.blocker === 'access') return review
+          if (active(r) && !pending.has(r.id)) {
+            run.phase = 'blocked'
+            run.blocker = 'interrupted'
+            run.reason = '执行已中断，请核对原作业并恢复授权。已写回的工程不重复写入。'
+          } else if (r.phase === 'passed' && (!session || !current || !validPass(board, session, r, current, view))) {
+            run.phase = 'blocked'
+            run.blocker = run.blocker==='changed' || (session && current && r.validated !== current) ? 'changed' : 'receipt'
+            run.reason = '受测版本、任务或验收依据有变化，需要重新复验。'
+          }
+          return run
+        })
+      response.authorized = !!response.config && view.acs.length > 0 &&
+        view.acs.every(c => response.authorizedClauses!.includes(c.id) &&
+          hash(verified.get(grants.get(runId(key, c.id))!)?.config ?? null) === hash(response.config))
+      return Object.assign(response, preparationView(ctx, key, allowed, space))
+    })
+  registerObservations(app, ctx, path)
+  app.get(path, route(false))
+  app.post(path, route(true))
+}
+
+function registerObservations(app: Express, ctx: Services, path: string) {
   app.get(path + '/observation',ctx.localRead(async req=>{
     const identity=authorize(ctx,req)
     const spec=id.parse(req.query.spec), version=digest.parse(req.query.version)

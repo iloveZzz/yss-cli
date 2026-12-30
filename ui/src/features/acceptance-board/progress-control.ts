@@ -33,12 +33,13 @@ export function verificationCandidates(view: ProgressView, work: Map<string, Wor
   const prior = new Set(view.preparation?.clauses)
   const defaults = view.defaultClauses && new Set(view.defaultClauses)
   const held: string[] = [], fresh: string[] = []
-  for (const {clause, action, priorOpen} of view.inspection ?? []) {
+  for (const {clause, action, priorOpen, reviewAvailable, reviewIssue, reviewedAt} of view.inspection ?? []) {
+    if (reviewedAt || reviewAvailable) continue
     if ((scope && !scope.has(clause)) || tracked.has(clause) || (action !== 'create' && action !== 'resume')) continue
     const tasks = work.get(clause)
     if (tasks?.some(activeManualWork)) continue
     if (saved.has(clause)) held.push(clause)
-    else if (!priorOpen && (!defaults || defaults.has(clause)) && !prior.has(clause) && !tasks?.some(reviewedBySelf)) fresh.push(clause)
+    else if (!priorOpen && (!defaults || defaults.has(clause)) && !prior.has(clause) && (reviewIssue || !tasks?.some(reviewedBySelf))) fresh.push(clause)
   }
   // Without a receiver a scoped action can only append unsaved conditions.
   // Once a receiver is available, continue exactly the previously retained scope.

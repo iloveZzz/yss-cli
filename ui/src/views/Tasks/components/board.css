@@ -577,6 +577,9 @@ body:has(.workbench-topbar[data-desktop='true']) .acb-sheet {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+.acb-sheet[data-slot='sheet-content']:has(.work-detail.has-reviews) {
+  width: min(100vw, clamp(510px, 48vw, 640px));
+}
 .acb-sheet.compact-settings[data-slot='sheet-content'] {
   inset: calc(var(--acb-top, 0px) + 12px) 12px auto auto;
   width: min(470px,calc(100vw - 24px));

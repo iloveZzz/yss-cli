@@ -71,7 +71,7 @@ function proofs(run:ProgressRun) {
 }
 const runs = computed(() => props.view.runs.filter(run => props.panel.runs?.includes(run.id)))
 const rows = computed(() => props.reader ? outcomeRows(progress([...props.board.tasks,...(props.board.related ?? [])],props.reader),
-  props.view.runs).filter(row => inScope(row,props.panel.scope)) : [])
+  props.view.runs,props.view.inspection).filter(row => inScope(row,props.panel.scope)) : [])
 const sourceTitle = computed(() => props.reader?.title || props.board.specs.find(s => s.id===props.panel.origin?.spec)?.title || '原任务规格')
 const valid = computed(() => rows.value.filter(row => row.valid))
 const tracked = computed(() => props.panel.mode === 'scope' && !!(props.panel.origin || recordLabel(valid.value)))

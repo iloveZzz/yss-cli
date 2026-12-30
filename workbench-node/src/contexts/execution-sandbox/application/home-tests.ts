@@ -18,8 +18,10 @@ export type NativePlan = {
   localServer?:boolean
   expectsCapture?:boolean
   recommended?:boolean
-  /** Positions in this exact, server-discovered Java plan. Hints only. */
-  relatedClasses?:string[]
+  /** One-based positions from the current catalog. Never authorizes an execution. */
+  relatedFiles?:string[]
+  /** A single, unambiguous Vitest file for this clause within the shared list. */
+  ownPosition?:string
   labels?:string[]
   argv:string[]
   files:string[]
@@ -43,7 +45,11 @@ const references = (text:string) => testClauseIds(text) ?? []
 // Only direct, statically named tests can suggest a different clause. A
 // variable, alias or mixed suite stays searchable. Never keep source bodies.
 function hints(text:string, targets:Target[]) {
-  const names = [...text.matchAll(/\b(?:it|test)\s*\(\s*(['"\x60])([^\n'"\x60$\\]+)\1\s*,/g)]
+  // Do not infer a runnable test from examples in comments, member calls
+  // or multiline strings. Ambiguous text remains a discovery hint only.
+  const multiline = /\/\*|\\\r?\n|\\\x60/.test(text) || text.includes('`') &&
+    text.split('\n').some(line=>line.split('`').length%2===0)
+  const names = multiline ? [] : [...text.matchAll(/^[ \t]*(?:it|test)\s*\(\s*(['"\x60])([^\n'"\x60$\\]+)\1\s*,/gm)]
   const explicit = names.length && names.length === (text.match(/\b(?:it|test)\s*\(/g) ?? []).length &&
     !/\b(?:it|test)\s*(?:[.:]|as\b)|=\s*(?:it|test)\b|\b(?:describe|suite)\s*\(/.test(text) &&
     !/\bimport\s+(?!(?:it|test)\b)\w+\s+from\s*['"]node:test['"]/.test(text) &&
@@ -51,7 +57,7 @@ function hints(text:string, targets:Target[]) {
   const labels = new Set(explicit ? names.flatMap(m=>references(m[2])) : references(text))
   if (!explicit) for (const {id,title} of targets)
     if (title.length>=4 && text.includes(title)) labels.add(id.toUpperCase())
-  return {labels, explicit:!!explicit}
+  return {labels, explicit:!!explicit, direct:new Set(names.flatMap(m=>references(m[2])))}
 }
 
 // Select a finite list of test entrypoints, never arbitrary package scripts,
@@ -131,9 +137,16 @@ export async function nativeTestCatalog(root:string, files:string[], targets:Tar
       const hints = plan.files.map(f=>related.get(f))
       const labels = hints.length && hints.every(h=>h?.explicit) ? [...new Set(hints.flatMap(h=>[...h!.labels]))] : undefined
       const match = id && hints.some(h=>h?.labels.has(id.toUpperCase()))
-      const relatedClasses = match && (plan.runner==='maven' || plan.runner==='postgresql')
+      // A shard is a transport limit, not the scope of every automatic
+      // retest. Never narrow on a comment or a prose match alone. Keep all
+      // potential matches for the live cohort and the full manual selector.
+      const script = plan.runner==='vitest' && plan.files.length > 1 && !plan.localServer &&
+        [...selected].every(c=>!c || !hints.some(h=>h?.labels.has(c)) || hints.some(h=>h?.direct.has(c)))
+      const relatedFiles = match && (plan.runner==='maven' || plan.runner==='postgresql' || script)
         ? hints.flatMap((hint,i)=>hint && [...hint.labels].some(c=>selected.has(c)) ? [String(i+1)] : []) : undefined
-      return {...plan, labels, relatedClasses, expectsCapture:plan.files.some(f=>captures.has(f)) || undefined,
+      const own = script && labels && id && relatedFiles?.filter(n=>hints[Number(n)-1]?.direct.has(id.toUpperCase()))
+      const ownPosition = own && own.length===1 ? own[0] : undefined
+      return {...plan, labels, relatedFiles, ownPosition, expectsCapture:plan.files.some(f=>captures.has(f)) || undefined,
         recommended:match ? true : id && labels ? false : undefined}
     })
   }}
@@ -177,15 +190,21 @@ export async function assertionContext(root:string, sample:TestObservation, file
   return {code,full,helpers:helpers.length?helpers:undefined}
 }
 
-// Only the positions of classes in this exact server-generated plan may
-// narrow it. No additional Maven argument or model-provided path is used.
-export function selectTestClasses(plan:NativePlan, positions:string[]): NativePlan | undefined {
+// Use positions in this exact server-generated plan. Vitest file selection
+// is internal to automatic preparation. No caller-supplied path is used.
+export function selectTestFiles(plan:NativePlan, positions:string[], automatic = false): NativePlan | undefined {
   if (!positions.length) return plan
-  if ((plan.runner!=='maven' && plan.runner!=='postgresql') || positions.length>plan.files.length ||
+  const script = automatic && plan.runner==='vitest' && !plan.expectsCapture && !plan.localServer
+  if ((!script && plan.runner!=='maven' && plan.runner!=='postgresql') || positions.length>plan.files.length ||
       positions.some(n=>!/^([1-9]|[1-5]\d|60)$/.test(n))) return
   const picks = new Set(positions.map(Number))
   const files = plan.files.filter((_,i)=>picks.has(i+1))
   if (files.length!==positions.length) return
+  if (script) {
+    const prefix = plan.argv.length - plan.files.length
+    if (prefix <= 0 || plan.files.some((file, i)=>file !== plan.argv[prefix + i])) return
+    return { ...plan, argv:[...plan.argv.slice(0,prefix), ...files], files }
+  }
   const moduleIndex = plan.argv.indexOf('-pl')
   const [batch] = mavenBatches(moduleIndex<0 ? '' : plan.argv[moduleIndex+1], files)
   if (!batch || batch.files.length!==files.length) return

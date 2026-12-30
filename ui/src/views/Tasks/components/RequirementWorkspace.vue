@@ -11,6 +11,7 @@ import SingleSelect from '@/components/SingleSelect.vue'
 import type { Reader } from '@/services/spec-reader'
 import RequirementFacts from './RequirementFacts.vue'
 import CopyReference from '@/components/CopyReference.vue'
+import { currentPreview, previewLabels } from '../schemas/evidence-preview'
 import { feedbackReference, reviewLinks } from '../schemas/requirement-facts'
 import { workStatus, type BoardSnapshot } from '@/services/acceptance-board'
 import { requirementFilters, requirementGroups } from '../schemas/requirements'
@@ -59,11 +60,30 @@ const known = computed(() => !!props.delivery || !props.local)
 const canStart = computed(() => props.local && props.canWrite && !!props.delivery)
 const hasDecision = (r: Row) => canStart.value && r.run && needsDecision(r.run)
 const inventory = computed(() => new Map(props.delivery?.inspection?.map(item => [item.clause, item])))
+const previews = computed(() => {
+  const hints = new Map<string, { label: string; reason: string }>()
+  if (props.local) for (const item of inventory.value.values()) {
+    if (!item.preview) continue
+    const preview = currentPreview(props.board.tasks.find(t => t.id === item.task), item)
+    if (preview) hints.set(item.clause, { label: previewLabels[preview.state], reason: preview.reason })
+  }
+  return hints
+})
 const observations = computed(() => observationIndex(props.reader))
+const factLabels = computed(() => {
+  const labels = new Map<string, string>()
+  for (const group of props.delivery?.reviews ?? []) for (const op of group.operations) for (const row of op.checks) {
+    if (row.reviewedAt && !row.issue) labels.set(row.fact, '已采信')
+    for (const prior of row.previous) labels.set(prior.fact, '查看反例')
+  }
+  return labels
+})
 const obstacle = (r: Row) => {
   if (r.run || !r.valid || !canStart.value) return
   const item = inventory.value.get(r.c.id)
   if (!item) return '本版工作尚未核实'
+  if (item.reviewedAt || item.experience) return
+  if (item.reviewIssue) return item.reviewIssue
   if (item.action === 'blocked') return item.reason || '请先核对原任务'
   if (item.action === 'done') return '原任务已有验收依据，需核对当前版本'
 }
@@ -92,6 +112,7 @@ function matchesState(r:Row, name:string) {
 }
 function icon(r:Row) {
   if (passed(r)) return CircleCheck
+  if (r.experience) return r.experience.recorded ? UserRoundCheck : UserRound
   if (r.run && experienceRole(r.run)) return r.run.experienceRecorded ? UserRoundCheck : UserRound
   if (r.run && (r.run.blocker==='evidence' || r.run.testUpdate==='unknown' && r.run.gap) &&
       !r.run.needsDecision && !r.run.precheckHold) return Clock3
@@ -134,6 +155,21 @@ watch(saved, items => {
 }, {immediate:true})
 const active = computed(() => matched.value.find(group => group.fr.id === current.value) ?? matched.value[0])
 const rows = computed(() => active.value?.hits ?? [])
+const evidenceTasks = computed(() => {
+  if (!canStart.value || !active.value?.valid) return []
+  const ids = new Set(rows.value.map(r => r.c.id))
+  const targets = new Map<string, { task: string; number: number; ready: number; reviewed: number; experience: number }>()
+  for (const group of props.delivery?.reviews ?? []) {
+    const checks = group.operations.flatMap(op => op.checks).filter(row => ids.has(row.clause))
+    if (!checks.length) continue
+    const item = targets.get(group.task) ?? { task: group.task, number: group.number, ready: 0, reviewed: 0, experience: 0 }
+    item.ready += checks.filter(row => !row.issue && !row.reviewedAt && !row.needsRetest).length
+    item.reviewed += checks.filter(row => row.reviewedAt).length
+    item.experience += checks.filter(row => row.reviewedAt && row.experience && !row.experience.notes?.length).length
+    targets.set(group.task, item)
+  }
+  return [...targets.values()]
+})
 const summary = computed(()=>active.value?.valid && props.local ? precheckSummary(active.value.rows) : undefined)
 const planned = computed(()=>active.value?.rows.filter(row=>row.plans.some(t=>t.stage!=='已结束')).length)
 const work = (row:Row) => row.work.find(w=>!w.deliveryHistory && w.id===row.run?.task)
@@ -358,7 +394,7 @@ function command(action: 'history', run: ProgressRun) {
           <Button variant="ghost" class="mobile-back" @click="openList()"><ListFilter />需求列表</Button>
           <span v-if="active.valid">{{ active.fr.id }}</span>
           <b v-if="active.valid && known" :class="{green:active.state==='已通过',warn:active.state==='未通过'}">{{ active.state }}</b>
-          <span v-if="active.valid && known && active.rows.length">已通过 {{ active.passed }}/{{ active.rows.length }} 条</span>
+          <span v-if="active.valid && known && active.rows.length">条件 {{ active.passed }}/{{ active.rows.length }} 条通过</span>
           <span v-if="planned">我的计划覆盖 {{planned}} 条 · 仅自己可见</span>
           <Button v-if="filtering" class="mobile-back" variant="ghost" @click="clearFilters(false)"><X />清除筛选</Button>
         </div>
@@ -373,6 +409,13 @@ function command(action: 'history', run: ProgressRun) {
           </button>
           <button v-if="section" class="subtle" @click="emit('source',reader.specId,active.fr.id,undefined,section)">查看完整规则与例外<ChevronRight /></button>
         </p>
+        <div v-if="evidenceTasks.length" class="tools">
+          <Button v-for="item in evidenceTasks" :key="item.task" variant="outline" :disabled="busy"
+            @click="emit('open', item.task, 'review')">
+            #{{ item.number }} · {{ item.ready ? '核对工程实测 '+item.ready+' 条' : item.experience ? '记录体验' : '查看工程实测' }}<ChevronRight />
+          </Button>
+          <small v-if="evidenceTasks.some(item=>item.reviewed)">采信仅计入实测，签收状态不变。</small>
+        </div>
         <RequirementFacts v-if="active.valid" :key="reader.specId + active.fr.id" :reader="reader" :board="board"
           :fr="active.fr.id" :rows="active.rows" :blocked="active.blocked"
           @open="emit('open',$event)" @source="(id,clause,fact)=>emit('source',id,clause,fact)" />
@@ -427,6 +470,7 @@ function command(action: 'history', run: ProgressRun) {
                 <span class="criterion">
                   <b>{{ row.c.title }}<small v-if="(row.c.frRefs?.length ?? 0)>1"> · 共享</small>
                     <small v-if="row.valid && defaults && !defaults.has(row.c.id)"> · 采用范围待核对</small>
+                    <small v-if="previews.has(row.c.id)"> · {{ previews.get(row.c.id)?.label }}</small>
                     <small v-if="inventory.get(row.c.id)?.priorOpen"> · 原版任务未结束</small></b>
                   <span v-if="!expanded.includes(row.c.id) && describe(row.c) && describe(row.c)!==row.c.title">{{ describe(row.c) }}</span>
                 </span>
@@ -463,14 +507,16 @@ function command(action: 'history', run: ProgressRun) {
                 <Button v-for="link in reviewLinks(row,board,reader)" :key="link.id+link.target" variant="outline"
                   @click="emit('open',link.id,link.target)">{{ link.label }}</Button>
               </div>
+              <p v-if="previews.has(row.c.id)" class="quiet">验收预览 · {{ previews.get(row.c.id)?.reason }}</p>
               <p v-if="inventory.get(row.c.id)?.priorOpen" class="quiet">本条在原版已有未结束任务，可展开需求摘要回查。明确需要时可在本版单独补验。</p>
+              <p v-if="row.experience" class="quiet">{{ row.reason }}</p>
               <p v-if="obstacle(row)" class="warn">{{ obstacle(row) }}</p>
               <p v-if="phase(row)===reviewedLabel" class="quiet">已保留本人核对结果。需要正式验收时可单独补验，不会重复安排本人工作。</p>
               <p v-if="manualWork(row)?.stage==='等待中'" class="excerpt">{{manualWork(row)?.next}}</p>
               <div v-if="row.valid && observations.has(row.c.id)" class="tools references">
-                <span>参考实测 {{ observations.get(row.c.id)?.size }} 条</span>
+                <span>原始实测 {{ observations.get(row.c.id)?.size }} 条</span>
                 <button v-for="fact in observations.get(row.c.id)?.values()" :key="fact.id" class="subtle"
-                  @click="emit('source',reader.specId,row.c.id,fact.id)">查看实测 · {{fact.scenario}}<ChevronRight /></button>
+                  @click="emit('source',reader.specId,row.c.id,fact.id)">{{ factLabels.get(fact.id) ?? '查看实测' }} · {{fact.scenario}}<ChevronRight /></button>
               </div>
               <p v-if="row.run && observationSummary(row.run)" class="quiet">{{observationSummary(row.run)}}</p>
               <p v-if="row.run?.priorReason && !row.run.renewal && !row.run.priorPass">上次原因 · {{row.run.priorReason}}</p>

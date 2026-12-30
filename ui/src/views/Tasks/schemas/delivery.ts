@@ -1,4 +1,4 @@
-import type { ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
+import type { Inspection, ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
 import type { Work } from '@/services/acceptance-board'
 import {activeRun as isActive, canContinue, currentRuns as latestRuns, exitingRun as exiting} from '@/features/acceptance-board'
 export {isActive,latestRuns,exiting}
@@ -60,26 +60,31 @@ export function inScope(row: ClauseRow, scope: ProgressScope) {
   return true
 }
 
-export function resultRow(row: ClauseRow, run?: ProgressRun) {
+export function resultRow(row: ClauseRow, run?: ProgressRun, fact?: Inspection) {
   const { c } = row
   const work = row.work.filter(w => !w.deliveryHistory)
   const observed = run?.evidence.findLast(item => !!item.receipt && !item.trial && item.result!=='unverified' &&
     item.stage !== '自动写回' && item.stage !== '独立验收')
   // A finished assignment, a candidate receipt or a single observation is never full coverage.
-  const outcome = !row.valid ? row.status : run?.phase === 'passed' ? '已通过'
+  const experience = row.valid && !run ? fact?.experience : undefined
+  const reviewed = row.valid && !run && !experience && fact?.action === 'done' && !!fact.reviewedAt
+  const experienceLabel = experience?.recorded ? '已记反馈' : '待体验'
+  const outcome = !row.valid ? row.status : experience ? experienceLabel : run?.phase === 'passed' || reviewed ? '已通过'
     : run?.phase === 'failed' || observed?.result === 'failed' ? '未通过'
       : run?.phase === 'blocked' || (!run && work.some(w => w.blocked)) ? '受阻' : '未验证'
   const manual = work.find(w => w.stage !== '已结束' && (w.responsibility === '本人处理' || w.executor === 'human'))
   const history = work.find(w => w.stage !== '已结束') || work[0]
   const step = run ? phaseName(run) : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
-    : manual ? '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
+    : experience ? experienceLabel
+    : reviewed ? '工程实测已采信' : manual ? '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
       : history.stage === '待开始' ? '待开始' : history.stage
-  const reason = run ? run.reason : (!row.valid ? c.summary : history?.blocked || history?.next) || ''
-  return { ...row, run, outcome, step, reason }
+  const reason = experience ? fact?.reason ?? step : reviewed ? '已核对本版工程实测，签收状态不变。' : run ? run.reason : (!row.valid ? c.summary : history?.blocked || history?.next) || ''
+  return { ...row, run, outcome, step, reason, reviewed, experience }
 }
-export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = []) {
+export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = [], inspection?: ProgressView['inspection']) {
   const byClause = latestRuns(runs)
-  return rows.map(row => resultRow(row, byClause.get(row.c.id)))
+  const reviews = new Map(inspection?.map(i => [i.clause, i]))
+  return rows.map(row => resultRow(row, byClause.get(row.c.id), reviews.get(row.c.id)))
 }
 export function linkedWork(run: ProgressRun, tasks: Work[]) {
   return tasks.find(w => w.id === run.task && !w.hidden && !w.unsynced)

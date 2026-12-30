@@ -205,7 +205,7 @@ const { view: delivery, reading: readingProgress, pending: advancing, notice: co
 const pageDelivery = computed(() => origin.value ? undefined : delivery.value)
 const deliveryBusy = computed(() => advancing.value || writing.value || !!uncertain.value || dispatching.value)
 const deliveryRows = computed(() => deliverySource.value && contextBoard.value
-  ? outcomeRows(progress([...contextBoard.value.tasks,...additional.value], deliverySource.value), pageDelivery.value?.runs) : [])
+  ? outcomeRows(progress([...contextBoard.value.tasks,...additional.value], deliverySource.value), pageDelivery.value?.runs, pageDelivery.value?.inspection) : [])
 const readingScope = computed(() => props.reading?.requirement ? requirementScope(props.reading.clause) : selectedScope(readingIds.value))
 const readingRows = computed(() => deliveryRows.value.filter(row => inScope(row,readingScope.value) && row.valid))
 const readingPassed = computed(() => readingRows.value.filter(row => row.outcome === '已通过').length)
@@ -259,6 +259,17 @@ async function executeDelivery(operation:ProgressOperation, fromRow=false) {
     return
   }
   const accepted = new Set(delivery.value.accepted)
+  if (operation.action === 'review') {
+    if (operation.review?.decision === 'feedback') {
+      feedback.value = '已记录体验反馈，未重新执行，签收状态不变。'
+      return
+    }
+    const use = operation.review?.decision === 'use'
+    const label = use ? '已采信 ' : operation.review?.decision === 'recheck' ? '已列为待补验 ' : '已撤回采信 '
+    feedback.value = label+accepted.size+' 条实测。未派发任务，签收状态不变。'
+    if (use) selected.value = remainingSelection(selected.value, [...accepted])
+    return
+  }
   if (['auto','start','prepare'].includes(operation.action) && !props.reading) {
     selected.value = remainingSelection(selected.value,[...accepted,...(delivery.value.retained ?? [])],fromRow)
   }
@@ -766,7 +777,18 @@ watch(
     // must not leave its modal over the newly selected manuscript.
     if (!work && mode.value === 'task' && taskId.value && !stack.value.length &&
         (!task.value || (previous?.[1] === taskId.value && !writing.value && !advancing.value))) close(true)
-    if (typeof work === 'string' && props.active && data.value) open(work, typeof route.query.request === 'string' ? route.query.request : '')
+    if (typeof work === 'string' && props.active && data.value) {
+      const request = typeof route.query.request === 'string' ? route.query.request : ''
+      // A direct link to the owner's review should resolve the task's manuscript
+      // within the selected project. Never jump across projects or out of history.
+      if (request === 'review' && !team.value && props.view === 'scope' && !version.value) {
+        const owner = data.value.tasks.find(t => t.id === work)
+        const id = owner?.scope?.spec
+        if (id && owner && !owner.hidden && canManage(owner, data.value) &&
+            data.value.specs.some(s => s.id === id && (!projectId.value || s.project === projectId.value))) spec.value = id
+      }
+      open(work, request)
+    }
   },
   { immediate: true },
 )
@@ -1016,6 +1038,8 @@ const selfMatches = computed(() => {
   return [...new Set(progress([...data.value.tasks,...additional.value],doc).filter(r=>selfIds.value.includes(r.c.id)).flatMap(r=>r.work).filter(t=>!t.deliveryHistory))]
 })
 const remaining = computed(() => selfIds.value.filter(id =>
+  !pageDelivery.value?.inspection?.some(item=>item.clause===id && (item.reviewedAt || item.reviewAvailable || item.experience ||
+    (item.action==='blocked' && item.reviewIssue))) &&
   !selfMatches.value.some(t=>t.stage!=='已结束' && t.scope?.clauses.includes(id))))
 const selfVisible = computed(() => selfIds.value.filter(id => !outsideIds.value.includes(id)))
 function adjustSelf(ids: string[]) {
@@ -1268,7 +1292,7 @@ async function saveChannel(settings:ChannelSettings) {
           </label>
           <small v-else-if="selfPrimary">主需求 · {{ selfPrimary }}（共同关联）</small>
           <label v-if="data.projects.length>1">执行工程<SingleSelect v-model="selfProject" :options="names(data.projects)" /></label>
-          <small v-if="!team && remaining.length < selfIds.length">已有任务承接的条款请在原任务中继续。</small>
+          <small v-if="!team && remaining.length < selfIds.length">已由原任务承接或有工程实测的条款，请回到原任务核对。</small>
           <small v-else-if="selfMatches.length">独立复验保留原任务，不沿用成果或签收。</small>
           <div class="acb-line">
             <Button variant="ghost" @click="back">取消</Button><span class="grow" />
@@ -1299,6 +1323,13 @@ async function saveChannel(settings:ChannelSettings) {
           :can-advance="canWrite && deliveryEnabled && !!delivery && task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version"
           :missing-receiver="pageDelivery?.receiver === null"
           :selected="selected"
+          :preview-page="deliveryEnabled && task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version
+            ? { inspection: pageDelivery?.inspection, reading: readingProgress, unavailable: !!deliveryError } : undefined"
+          @refresh-preview="readDelivery()"
+          :review-loading="!!task.scope && !team && !version && spec === task.scope.spec && !readError && !deliveryError &&
+            (!deliverySource || task.scope.version === deliverySource.version && readingProgress && !pageDelivery)"
+          :reviews="task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version ? pageDelivery?.reviews : undefined"
+          @review="review => executeDelivery({action:'review', review})"
           :runs="task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version ? pageDelivery?.runs : undefined"
           @progress="progressIntent"
           @run="action"

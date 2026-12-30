@@ -9,6 +9,7 @@ interface ChannelProject {
   root: string
   readOnly: boolean
   pin: string
+  repository?: string
 }
 
 function changed(): never {
@@ -35,13 +36,13 @@ export async function channelHomeBindings(workbench: Workbench, main: string, pi
   if (!home || home.stale || !home.projectIds.includes(main) ||
       pinnedHomeId && (!home.scenarioMapDigest || home.root !== root)) changed()
   const projects: ChannelProject[] = []
-  const add = (entryId: string, projectId: string, path: string, role: string, readOnly: boolean, identity: unknown) => {
+  const add = (entryId: string, projectId: string, path: string, role: string, readOnly: boolean, identity: unknown, remote?: string) => {
     const registered = store.find('projects', projectId)
     if (!registered?.active || (registered.disposition ?? 'registered') !== 'registered' || registered.rootPath !== path) return
     if (projects.some(p => p.entryId === entryId || p.projectId === projectId || p.root === path)) changed()
     try { assertHomeWriteAllowed(store, projectId, path) } catch { readOnly = true }
     const pin = sha256(JSON.stringify([home.removalRevision, entryId, projectId, path, identity, readOnly]))
-    projects.push({ entryId, projectId, root: path, role, readOnly, pin })
+    projects.push({ entryId, projectId, root: path, role, readOnly, pin, repository: remote && sha256(remote) })
   }
   for (const binding of home.bindings) {
     const row = home.rows.find(row => row.id === binding.entryId)
@@ -50,7 +51,7 @@ export async function channelHomeBindings(workbench: Workbench, main: string, pi
     // listHomes compares the origin and subpath for imported Git maps. Local
     // maps require the captured checkout identity, never a plain directory.
     if (!binding.localIdentity && (home.scenarioMapDigest || !rowRemote(row))) continue
-    add(row.id, binding.projectId, binding.rootPath, row.responsibility, !!row.readOnly, binding.localIdentity ?? row.git)
+    add(row.id, binding.projectId, binding.rootPath, row.responsibility, !!row.readOnly, binding.localIdentity ?? row.git, rowRemote(row))
   }
   // An imported map may list just its implementation repositories. Keep the
   // already-bound topic root without inventing any additional project paths.

@@ -2,7 +2,7 @@ import { posix } from 'node:path'
 import { z } from 'zod'
 import { digest, identifier, WorkbenchError } from '../../../protocol.js'
 import { parseSecurityConstraintObject } from '../../../protocol/wire.js'
-import type { ProgressConfig, ProgressHome, ProgressOption, ProgressRequest } from '../../../protocol/board-progress.js'
+import { maxReviewSelection, type ProgressConfig, type ProgressHome, type ProgressOption, type ProgressRequest } from '../../../protocol/board-progress.js'
 import { conflict, id, inaccessible } from '../../../contexts/team-forge/index.js'
 import { delegationTree as git } from '../../../contexts/execution-sandbox/index.js'
 import { channelEntries, channels, load } from './acceptance-board-source.js'
@@ -49,6 +49,20 @@ const configSchema = z
   })
   .catchall(z.never())
 export function progressRequest(body: unknown): ProgressRequest {
+  if (body && typeof body === 'object' && 'action' in body && body.action === 'review')
+    return parseSecurityConstraintObject({
+      identity: digest, spec: id, version: digest, action: z.literal('review'),
+      review: z.discriminatedUnion('decision', [
+        z.object({
+          revision: digest, decision: z.enum(['use', 'withdraw', 'recheck']),
+          clauses: z.array(id).min(1).max(maxReviewSelection).refine(ids => new Set(ids).size === ids.length),
+        }).catchall(z.never()),
+        z.object({
+          revision: digest, decision: z.literal('feedback'), clauses: z.array(id).length(1),
+          observation: z.string().trim().min(1).max(1000),
+        }).catchall(z.never()),
+      ]),
+    }, body, '核对工程实测')
   const value = parseSecurityConstraintObject(
     {
       identity: digest,

@@ -55,7 +55,7 @@ export function progressLabel(run: ProgressRun) {
 export const manualWork = (row: Row) => !row.run && row.valid ? row.work.find(activeManualWork) : undefined
 
 export function availableForVerification(row:Row, fact?:Inspection) {
-  return row.valid && !row.run && (fact?.action === 'create' || fact?.action === 'resume') &&
+  return row.valid && !row.run && !row.reviewed && !fact?.reviewAvailable && (fact?.action === 'create' || fact?.action === 'resume') &&
     !manualWork(row)
 }
 
@@ -73,6 +73,10 @@ export function precheckLabels(rows:Row[], view?:ProgressView) {
     const manual = manualWork(row)
     if (manual) labels.set(id,manual.stage==='等待中' && manual.responsibility==='本人处理' ? '本人等待中' : '人工跟进')
     else if (!view) labels.set(id,row.outcome)
+    else if (row.experience) labels.set(id,row.experience.recorded ? '已记反馈' : '待体验')
+    else if (row.reviewed) labels.set(id,'实测已采信')
+    else if (inventory.get(id)?.reviewAvailable) labels.set(id,'待采信')
+    else if (inventory.get(id)?.reviewIssue) labels.set(id,inventory.get(id)?.action==='blocked' ? '待核实' : '待补验')
     else if (!availableForVerification(row,inventory.get(id))) labels.set(id,'需核对')
     else if (saved.has(id)) labels.set(id,view.receiver===null ? '待配置' : '已保留')
     else if (prepared.has(id)) labels.set(id,'历史准备')
@@ -358,7 +362,7 @@ export function supplements(reader: Reader, rows:Row[]) {
   return result
 }
 
-export function editionState(runs:ProgressRun[], total:number) {
+export function editionState(runs:ProgressRun[], total:number, reviewed=0) {
   const workers = runs.filter(exiting)
   if (workers.some(r=>r.exitUnknown)) return '已停止派发，退出待核实'
   if (workers.length) {
@@ -376,6 +380,8 @@ export function editionState(runs:ProgressRun[], total:number) {
     if (runs.some(r=>r.jobs.some(j=>j.job && !attemptFinished(j.status)) || r.blocker==='receipt')) return '已暂停，退出待核实'
     return '已暂停，后台无作业'
   }
+  if (reviewed && reviewed + runs.length === total && runs.every(r=>r.phase==='passed'))
+    return '本版实测已通过 · 工程采信 '+reviewed+' 条'
   if (runs.length===total && total && runs.every(r=>r.phase==='passed')) return '有效验收条件均已通过'
   if (runs.length && runs.every(r=>r.phase==='stopped')) return '已撤销'
   if (runs.some(r=>r.phase==='failed')) return '已发现未通过项'

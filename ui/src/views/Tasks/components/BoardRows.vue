@@ -264,7 +264,7 @@ function filterWork(list: Work[], filter: typeof filters.team, project: string) 
 }
 const matchingPlans = computed(() => filterWork(personalPlans.value, filters.plans, ''))
 const filtered = computed(() => plans.value ? matchingPlans.value : filterWork(teamTasks.value, filters.team, props.project))
-const acs = computed(() => outcomeRows(props.reader ? progress([...props.board.tasks,...(props.board.related ?? [])], props.reader,props.board.actor) : [], runs.value))
+const acs = computed(() => outcomeRows(props.reader ? progress([...props.board.tasks,...(props.board.related ?? [])], props.reader,props.board.actor) : [], runs.value, props.delivery?.inspection))
 const requirementCount = computed(() => props.reader ? currentRequirements(props.reader).length : 0)
 const validRows = computed(() => acs.value.filter(row => row.valid))
 const labels = computed(() => precheckLabels(validRows.value,props.delivery))
@@ -288,7 +288,7 @@ function takeOver(ids:string[]) {
 }
 const edition = computed(() => props.delivery ? editionActions(validRows.value, props.delivery) : undefined)
 const hasOverview = computed(() => !!(props.local && props.delivery && props.reader && validRows.value.length &&
-  (edition.value?.runs.length || supplements(props.reader,validRows.value).size)))
+  (edition.value?.runs.length || (!props.delivery.reviews?.length && supplements(props.reader,validRows.value).size))))
 const overview = computed(() => hasOverview.value && !browsing.value && !selected.value.length)
 const focused = computed(() => tab.value==='scope' && !overview.value)
 const visibleRetained = computed(() => {
@@ -306,7 +306,15 @@ const primary = computed(() => {
 const decisionCount = computed(()=>runGroups(exceptions.value).length)
 const statusMessage = computed(()=> {
   if (!runs.value.length && retained.value.length) return ''
-  return editionState(edition.value?.runs ?? [],validRows.value.length)
+  const reviewed = validRows.value.filter(r => r.reviewed).length
+  const pending = props.delivery?.inspection?.filter(i => i.reviewAvailable).length
+  if (!runs.value.length && pending) return '工程实测待复核 '+pending+' 条'
+  const experience = validRows.value.filter(r => r.experience)
+  if (!runs.value.length && experience.length) {
+    const open = experience.filter(r => !r.experience?.recorded).length
+    return open ? '实测已采信 · 待体验 '+open+' 条' : '已记体验反馈 · 尚未签收'
+  }
+  return editionState(edition.value?.runs ?? [],validRows.value.length,reviewed)
 })
 const todos = computed(() => inbox(props.board))
 const inboxNumber = computed(() => {
@@ -851,7 +859,9 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 .spec-heading > svg { position:absolute; inset-inline-start:7px; top:50%; transform:translateY(-50%); color:var(--acb-accent); width:17px; height:17px; pointer-events:none; z-index:1; }
 .spec-heading h2 { padding:5px 0 5px 32px; font-size:18px; line-height:22px; font-weight:600; }
 .spec-heading :deep(.single-select-trigger[data-slot=select-trigger]) {
-  width:fit-content;
+  /* Keep the anchor stable while the previous menu is closing. */
+  width:28rem;
+  justify-content:flex-start;
   max-width:100%;
   height:32px;
   gap:9px;

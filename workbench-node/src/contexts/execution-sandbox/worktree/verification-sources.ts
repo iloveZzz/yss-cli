@@ -151,6 +151,45 @@ export async function currentTree(root: string, head: string) {
   return { snapshot:digest.digest('hex'), files: [...new Set([...files,...rows(untracked)])], tests }
 }
 
+// One bounded, read-only inventory per checkout, shared by every AC in this
+// request. A missing entry is unknown, never a clean diff. Only a named branch
+// at the repository root can attest to a forward change of regular files.
+export async function reviewChanges(root: string, head: string, branch: string | null, bases: Set<string>, history = false) {
+  if (!branch || !objectId.test(head)) return
+  const atHead = async () => (await read(root, ['rev-parse', '--show-prefix', 'HEAD', '--symbolic-full-name', 'HEAD']))
+    .toString() === '\n' + head + '\nrefs/heads/' + branch + '\n'
+  try {
+    if (!await atHead()) return
+    const status = rows(await read(root, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none']))
+    if (status.length > maxEntries || status.some(row => row.includes('\ufffd'))) return
+    const changes = new Map<string, string[]>()
+    for (const base of [...bases].slice(0, 8)) {
+      if (head === base || !objectId.test(base) || head.length !== base.length) continue
+      try {
+        await read(root, ['merge-base', '--is-ancestor', base, head])
+        const diff = rows(await read(root, ['diff-tree', '-r', '--no-commit-id', '--raw', '--no-renames', '-z',
+          '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', base, head, '--']))
+        if (diff.length > 2 * maxEntries || diff.length % 2) continue
+        const paths: string[] = []
+        for (let i = 0; i < diff.length; i += 2) {
+          const [before, after, , , action] = diff[i].slice(1).split(' ')
+          const path = diff[i + 1]
+          if (!mode.test(after) || !(action === 'M' && mode.test(before) || action === 'A' && before === '000000') ||
+              /[\x00-\x1f\ufffd]/.test(path)) break
+          paths.push(path)
+        }
+        if (paths.length * 2 === diff.length) changes.set(base, paths)
+      } catch { /* Divergence, missing objects or a limit invalidate this base. */ }
+    }
+    // A generated worktree snapshot can predate the published API commit.
+    // Read a bounded local lineage, never pass a reported revision to Git.
+    const recent = history ? await read(root, ['rev-list', '--max-count=128', head])
+      .then(data => new Set(data.toString().trim().split('\n').filter(id => objectId.test(id))))
+      .catch(() => undefined) : undefined
+    if (await atHead()) return { status, changes, recent }
+  } catch { /* Retain the existing exact-checkout comparison only. */ }
+}
+
 export type LocalChange = { path: string; base: Image; index: Image; working: Image }
 
 // Treat the index and the working file as separate snapshots. A partially

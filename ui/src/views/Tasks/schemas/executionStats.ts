@@ -6,7 +6,7 @@ export const launchReason:Record<TestStart['reason'],string> = {
 }
 export const trialSource:Record<NonNullable<ProgressTrial['via']>,string> = {
   started:'本次启动', batch:'复用本批实测', project:'复用独立工程实测',
-  waiting:'等待并共用在途实测', shared:'共用其他条款实测', suite:'完整实测已覆盖所选测试类', unavailable:'环境未就绪，未启动',
+  waiting:'等待并共用在途实测', shared:'共用其他条款实测', suite:'已有实测覆盖所选文件', unavailable:'环境未就绪，未启动',
 }
 type Problem = {
   code:string; stage:string; combination:string; environment:string; count:number

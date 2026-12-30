@@ -1,4 +1,4 @@
-import { stripFencesAndComments } from './spec-markdown-lines.js'
+import { stripFencesAndComments } from '../../../protocol/spec-markdown-lines.js'
 import { sha256 } from '../../../protocol.js'
 import { AC_ID_BODY, EXTERNAL_HEADER_RE, FR_ID_BODY } from '../../../protocol/spec-reader.js'
 

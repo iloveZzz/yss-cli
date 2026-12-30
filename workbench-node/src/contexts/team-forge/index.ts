@@ -1,5 +1,7 @@
-export { isDeliveryHistory, openPriorClauses } from './domain/board-ownership.js'
+export { measurementComparisons } from './domain/board-impact.js'
+export { isDeliveryHistory, openPriorClauses, owned as ownedBoardTask, obstacle as boardObstacle, assignmentObstacle } from './domain/board-ownership.js'
 export { inspectDelivery, startDelivery, finishDelivery, type DeliveryTarget, type DeliveryInspection } from './domain/board-delivery.js'
+export { currentScope } from './domain/board-scope.js'
 export { applyBoard, removed as removedBoardClause, command as boardCommand, visible as visibleBoard, pending as pendingDecision, type BoardContext } from './domain/acceptance-board.js'
 export {
   assertTriageBindingTransition,

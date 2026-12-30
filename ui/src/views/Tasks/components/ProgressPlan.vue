@@ -41,12 +41,13 @@ const inventory = computed(() => new Map(props.view.inspection?.map(item => [ite
 const observations = computed(() => observationIndex(props.reader))
 const rows = computed(() => {
   if (!props.reader) return []
-  return outcomeRows(progress([...props.board.tasks,...(props.board.related ?? [])],props.reader),props.view.runs)
+  return outcomeRows(progress([...props.board.tasks,...(props.board.related ?? [])],props.reader),props.view.runs,props.view.inspection)
     .filter(row => inScope(row,props.panel.scope)).map(row => {
       const id = row.c.id
       const fact = inventory.value.get(id)
       const reason = !row.valid ? row.step : row.run ? row.step :
           !fact ? '尚未核实' : fact.action === 'blocked' ? fact.reason || '需核实原任务' :
+            fact.reviewedAt ? '已采信工程实测，无需重复执行' : fact.reviewAvailable ? '请在原任务核对工程实测' :
             fact.action === 'done' ? '原任务已有验收依据，请核实当前记录' : ''
       const work = row.work.find(w => w.id === fact?.task)
       return { ...row, id, fact, reason, work, references:observations.value.get(id)?.size ?? fact?.observations }

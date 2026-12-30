@@ -77,8 +77,8 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
       <span v-if="jobs.length">{{status}}<template v-if="rules"> · 其中规则核对 {{rules}}</template></span>
       <span v-else>暂无关联作业</span>
       <span v-if="unverified">未验证答复 {{unverified}}</span>
-      <span v-if="trials.count">{{trials.count}} 份实测回执 · {{trials.cases}} 用例次</span>
-      <span v-if="trials.reused">复用实测 {{trials.reused}} 次</span>
+      <span v-if="trials.count">{{trials.count}} 份实测回执 · 用例执行 {{trials.cases}} 次</span>
+      <span v-if="trials.reused">复用记录 {{trials.reused}} 条</span>
     </footer>
     <Collapsible v-if="trials.count || trials.starts.length || trials.checked || trials.unknown || trials.mismatches.length || trials.intercepted" class="repeated">
       <CollapsibleTrigger class="event-link">
@@ -90,7 +90,7 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
         <ChevronDown aria-hidden="true"/>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <small>同版本、范围、测试计划和环境下，首次启动以后的每次启动均计入重复，含必要复验。复用、等待和未启动均不计。</small>
+        <small>同版本、范围、测试计划和环境下，首次启动以后的每次启动均计入重复，含必要复验。复用和等待不计入启动。同一条款在相同受测版本下多次查看同一回执，不增加复用记录。</small>
         <p v-if="trials.legacy">{{trials.legacy}} 份历史回执未纳入启动统计<span v-if="trials.legacyRepeats">，其中 {{trials.legacyRepeats}} 份为相同输入的额外记录</span>。</p>
         <p v-if="trials.unknown">{{trials.unknown}} 个作业缺少完整派发依据，已排除，无需补录。</p>
         <button v-for="({prior,start},i) in trials.repeats" :key="i" class="event-link"

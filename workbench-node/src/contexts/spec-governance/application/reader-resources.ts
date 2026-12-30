@@ -10,20 +10,35 @@ const markdown = new MarkdownIt({ html: true })
 
 // Only a direct Markdown link in a clause or an explicit declaration scopes a
 // registered target. A URL in a code sample, caption or a separate FR does not.
-export function linkedPaths(source: string, text: string) {
-  const result = new Set<string>()
+export type DocumentLink = { path: string; fragment?: string; label?: string; line?: number }
+export function documentLinks(source: string, text: string) {
+  const result: DocumentLink[] = []
+  let row: number | undefined
   for (const block of markdown.parse(text, {})) {
-    for (const token of block.children ?? []) {
+    if (block.type === 'tr_open') row = block.map?.[0]
+    if (block.type === 'tr_close') row = undefined
+    const children = block.children ?? []
+    for (const [i, token] of children.entries()) {
       const href = token.type === 'link_open' && token.attrGet('href')
       if (typeof href !== 'string' || !href) continue
       try {
-        const path = decodeURIComponent(href.split('#')[0]!)
-        if (path && !path.endsWith('/') && !path.startsWith('/') && !/[:\\]/.test(path))
-          result.add(posix.join(posix.dirname(source), path))
+        const [file, ...parts] = href.split('#')
+        const path = decodeURIComponent(file)
+        if (!path || path.endsWith('/') || path.startsWith('/') || /[:\\]/.test(path)) continue
+        const link: DocumentLink = { path: posix.join(posix.dirname(source), path) }
+        result.push(link)
+        if (parts.length) link.fragment = parts.join('#')
+        if (children[i + 1]?.type === 'text' && children[i + 2]?.type === 'link_close') link.label = children[i + 1].content
+        const start = row ?? block.map?.[0]
+        if (start !== undefined) link.line = start + 1
       } catch { /* A broken link cannot scope another resource. */ }
     }
   }
   return result
+}
+
+export function linkedPaths(source: string, text: string) {
+  return new Set(documentLinks(source, text).map(link => link.path))
 }
 
 export function readerResources(view: SpecReader, root: string, meta: ReturnType<typeof specMetadata>) {

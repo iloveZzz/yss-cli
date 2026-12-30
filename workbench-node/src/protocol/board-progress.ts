@@ -93,6 +93,8 @@ export type TestStart = {
   runner:string
   project:string
   reason:'counterexample'|'followUp'|'browser'|'request'|'prepare'
+  /** Positions in a discovered plan. Used for lookup only, never passed to a runner. */
+  selection?: { group: string; positions: string[] }
   receipt?:string
 }
 export type ProgressTrial = {
@@ -180,7 +182,78 @@ export type Preparation = {
   clauses: string[]
   updated: string
 }
+/** An owner-reviewed local observation. Never an execution grant or a sign-off. */
+type ProofFile = { path: string; sha256: string }
+export type ExperienceNote = { at: string; observation: string }
+export type ProjectCheck = {
+  references?: { source: string; title: string }[]
+  referenceChanged?: boolean
+  commits?: { original: string; current: string }
+  /** The original fact retains its own task and edition. A fresh decision is required. */
+  reusedFrom?: { number: number; version: string; at: string }
+  experience?: { role: string; notes?: ExperienceNote[] }
+  clause: string
+  record: string
+  digest: string
+  fact: string
+  at: string
+  previous: { fact: string; at: string }[]
+  points?: { expected: string; observed: string }[]
+  files?: ProofFile[]
+  artifacts?: ProofFile[]
+  verified?: {
+    cases: number; readings: number; contract?: string
+    runtime?: { operation: string; compared: boolean; endpoints: number; outputs: number; implementations?: number }
+  }
+  /** First review only. The server recomputes this together with the evidence. */
+  selectableTogether?: true
+  otherChanges?: string
+  needsRetest?: boolean
+  priorReview?: { at: string; decision: MeasurementDecision; changed: boolean }
+  issue?: string
+  reviewedAt?: string
+}
+export type ProjectReview = {
+  revision: string
+  combined?: string
+  task: string
+  number: number
+  source: string
+  project: string
+  files: ProofFile[]
+  operations: {
+    id: string
+    scope: string
+    environment: string
+    revisions: { entry: string; head: string }[]
+    files?: ProofFile[]
+    artifacts: ProofFile[]
+    checks: ProjectCheck[]
+  }[]
+}
+export const maxReviewSelection = 500
+export type MeasurementDecision = 'use' | 'withdraw' | 'recheck'
+export type ReviewChoice = { revision: string; clauses: string[] } & (
+  { decision: MeasurementDecision } | { decision: 'feedback'; observation: string }
+)
+/** A read-only observation on a specific revision of an in-progress self task.
+ * No review token, delivery authority, verdict or completion is implied. */
+export type EvidencePreview = {
+  revision: number
+  state: 'affected' | 'reuse' | 'current' | 'verify'
+  reason: string
+  source?: {
+    number: number; version: string; record: string; at: string; file: string
+    original?: string; current?: string
+  }
+}
 export type Inspection = {
+  preview?: EvidencePreview
+  /** Only present while the original and the scoped receipt still match. */
+  reviewedAt?: string
+  experience?: { role: string; measuredAt: string; recorded: boolean }
+  reviewAvailable?: boolean
+  reviewIssue?: string
   /** A visible, still-open assignment on a comparable earlier edition. */
   priorOpen?: boolean
   channel?: string
@@ -206,6 +279,7 @@ export type ProgressView = {
   otherPreparations?: { spec: string; version: string; count: number; retained?: number }[]
   preparation?: Preparation
   inspection?: Inspection[]
+  reviews?: ProjectReview[]
   recommended?: ProgressConfig
   authorizedClauses?: string[]
   accepted?: string[]
@@ -230,7 +304,8 @@ export type ProgressRequest = {
   currentTargets?: Record<string,string>
   testGroup?: string
   channel?: string
-  action: 'auto' | 'associate' | 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
+  review?: ReviewChoice
+  action: 'review' | 'auto' | 'associate' | 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
   scope?: ProgressScope
   config?: ProgressConfig
   runs?: string[]

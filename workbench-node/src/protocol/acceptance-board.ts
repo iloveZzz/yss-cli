@@ -216,6 +216,13 @@ export function activeManualWork(task: Work) {
   return !task.deliveryHistory && task.stage !== '已结束' &&
     (task.responsibility === '本人处理' || task.executor === 'human')
 }
+// The server also checks permissions, manual actor and the live assignment.
+export function previewableSelf(task: Work) {
+  return task.stage === '进行中' && task.responsibility === '本人处理' && task.executor === 'human' &&
+    !task.hidden && !task.personal && !task.shared && !task.unsynced && !task.remoteOrigin && !task.originLink &&
+    !task.blocked && !task.needsAcceptance && !task.signoffs && !task.parent && !task.completion &&
+    !task.deliveryHistory && !task.delivery?.length && !task.attempts.length && !!task.scope?.clauses.length
+}
 export function reviewedBySelf(task: Work) {
   return !task.deliveryHistory && task.responsibility === '本人处理' &&
     task.stage === '已结束' && task.result === '成功'

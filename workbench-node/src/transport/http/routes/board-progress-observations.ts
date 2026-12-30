@@ -2,7 +2,7 @@ import type { observeNativeTest } from '../../../contexts/execution-sandbox/inde
 import { hash, type Execution, type Services, type Session, type State } from './board-progress-model.js'
 import { load } from './acceptance-board-source.js'
 import { sha256 } from '../../../protocol.js'
-import type { TrialReadback } from '../../../protocol/board-progress.js'
+import type { TestStart, TrialReadback } from '../../../protocol/board-progress.js'
 import { testClauseIds } from '../../../protocol/spec-reader.js'
 
 export type Trial = Awaited<ReturnType<typeof observeNativeTest>> & {readback?:TrialReadback}
@@ -39,23 +39,55 @@ export function original(ctx:Services, identity:string, run:State, receipt:strin
   return row.result as Trial
 }
 
-function previous(e:Execution,key:string,scope:'project'|'home') {
+// Record the latest launch for each requested position. Never join multiple
+// receipts to manufacture a successful trial. A tie or an interrupted launch
+// also supersedes an older result. Scope and catalog are rechecked by caller.
+export function previousSelections(e:Execution, group:string, requested=['all'], scope:'project'|'home'='project') {
   const book=load(e.ctx,e.identity).progress?.find(b=>b.spec===e.spec && b.version===e.version)
-  let latest:{run:State;at:string;receipt:string}|undefined
+  type Start=Pick<TestStart,'key'|'at'|'receipt'|'selection'>
+  type Launch={run:State; start:Start; tied?:boolean}
+  const latest=new Map<string,Launch>()
   for (const run of book?.runs ?? []) {
     if ((run.homeScope ?? run.binding)!==(e.run.homeScope ?? e.run.binding) ||
         !run.projects.every(p=>e.allowed.has(p))) continue
-    const entry=run.evidence.findLast(ev=>ev.trial?.key===key && ev.trial.scope===scope && !ev.trial.reused)
-    if (entry?.receipt && (!latest || entry.at>latest.at)) latest={run,at:entry.at,receipt:entry.receipt}
+    // Receipts predating launch counters still have a scope and a runner key.
+    const starts:Start[]=run.testStarts ?? []
+    const old=!starts.length && run.evidence.findLast(ev=>ev.trial?.key===group && ev.trial.scope===scope && !ev.trial.reused)
+    for (const start of old ? [{key:group,at:old.at,receipt:old.receipt} as Start] : starts) {
+      if (start.key!==group && start.selection?.group!==group) continue
+      const launch={run,start}
+      for (const n of requested) {
+        if (start.key!==group && !start.selection?.positions.includes(n)) continue
+        const prior=latest.get(n)
+        if (!prior || prior.start.at<start.at) latest.set(n,launch)
+        else if (prior.start.at===start.at) latest.set(n,{...launch,tied:true})
+      }
+    }
   }
-  if (!latest) return
-  const result=original(e.ctx,e.identity,latest.run,latest.receipt)
-  if (result && !result.issue && result.code!==null) return result
+  const checked=new Map<Start,Trial|null>()
+  return (positions=requested)=>{
+    const sources=new Set(positions.map(n=>latest.get(n)))
+    if (sources.size!==1) return null
+    const [source]=sources
+    if (!source) return
+    const {run,start,tied}=source
+    if (tied || !start.receipt) return null
+    if (!checked.has(start)) {
+      const saved=run.evidence.find(ev=>ev.receipt===start.receipt && ev.trial?.key===start.key)
+      const result=saved?.trial?.scope===scope && !saved.trial.reused && original(e.ctx,e.identity,run,start.receipt)
+      checked.set(start,result && !result.issue && result.code!==null ? result : null)
+    }
+    const result=checked.get(start)
+    return result ? {key:start.key,positions:start.selection?.positions ?? [],result} : null
+  }
 }
 
-export const previousObservation=(e:Execution,key:string)=>previous(e,key,'project')
+export function previousObservation(e:Execution,key:string,scope:'project'|'home'='project') {
+  const latest=previousSelections(e,key,undefined,scope)()
+  return latest && latest.result
+}
 export function previouslyPartial(e:Execution,key:string) {
-  const trial=previous(e,key,'home')
+  const trial=previousObservation(e,key,'home')
   return !!trial && trial.code===0 && !trial.skipped && !!trial.cases.length &&
     trial.cases.every(c=>c.passed && c.partial && !c.service)
 }

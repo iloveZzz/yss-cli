@@ -1,3 +1,5 @@
+export { contractReview } from './application/project-contract.js'
+export { projectProof, proofIndex, proofFiles, observationIssue } from './application/project-proof.js'
 export { SpecSyncService } from './application/spec-sync.js'
 export { repositoryApproval } from './application/repository-approval.js'
 export { registrationChange, changeRegistrations } from './application/spec-registration.js'
@@ -101,9 +103,14 @@ export {
   type ReferenceExpansionResult,
 } from './domain/spec-clauses-parser.js'
 export { acceptedClauses, acceptedSource, fragments, businessCondition, normalizedBusinessText } from './application/spec-scope.js'
-export { stripFencesAndComments } from './domain/spec-markdown-lines.js'
+export { stripFencesAndComments } from '../../protocol/spec-markdown-lines.js'
 export { deliveryVersions, type DeliveryDelta } from './application/delivery-versions.js'
+export {
+  checkMeasurement, dependencyPartition, measurementWorkspace, referencePin, retainInputs, type Checkout as ReviewCheckout,
+  type MeasurementOrigin, type Origin as ReviewOrigin, type Pin as ReviewPin,
+} from './application/review-continuity.js'
+export { ReviewReferences } from './application/review-references.js'
 export { readClauses } from './application/reader-clauses.js'
-export { localReader, defaultClauses, readPrimaryEvidence, deliveryFiles, readDecisionSource } from './application/spec-reader.js'
+export { localReader, defaultClauses, readPrimaryEvidence, deliveryFiles, deliveryDirectory, hasProjectProof, projectRecord, readDecisionSource } from './application/spec-reader.js'
 export { documentTitle } from './domain/spec-governance-helpers.js'
 export { readerMetadata, specMetadata, retireLocalRecords } from './application/spec-reader.js'

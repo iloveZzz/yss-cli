@@ -1,4 +1,4 @@
-import { impactBasis } from './board-impact.js'
+import { consistentTitles, impactBasis } from './board-impact.js'
 import { active, canReadDelivery, pending, type BoardContext } from './board-context.js'
 import { recordedFinding, type PrecheckFinding, type Scope, type Work } from '../../../protocol/acceptance-board.js'
 import { removed } from '../../../protocol/acceptance-criteria.js'
@@ -114,7 +114,11 @@ export function impact(ctx: BoardContext, scope?: Scope) {
     const current = resolve(view, scope.clauses, scope.primary, inherited)
     const original = available ? resolve(prior, scope.clauses, scope.primary, inherited) : scope
     if (original.basis !== scope.basis) return { blocked: '原版无法核实，暂停相关动作' }
-    if (original.impactBasis ? original.impactBasis === current.impactBasis : available && current.basis === scope.basis)
+    // A partially parsed paired table must not fall back to the old comparison,
+    // which deliberately omits other rows and cannot prove sibling stability.
+    const legacy = available && ![prior, view].some(v => v?.text && /^## 需求与验收\s*$/m.test(v.text))
+    if (original.impactBasis ? original.impactBasis === current.impactBasis &&
+        (!available || consistentTitles(prior, view!)) : legacy && current.basis === scope.basis)
       return available ? { comparison: '条款、映射和共同条件一致，沿用原版' } :
         { comparison: '条款、映射和共同条件一致，仅供对照', blocked: '原版无法回查，暂停相关动作' }
     return { blocked: conditionsChanged }

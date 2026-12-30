@@ -13,7 +13,8 @@ import { getRoot, readerMetadata, specMetadata, type Workbench } from '../infras
 import { fragments, scopeVersion } from './spec-scope.js'
 import type { LedgerScopeEvent } from '../domain/spec-ledger-types.js'
 import { readObservations } from './reader-observations.js'
-import { linkedPaths, readerResources } from './reader-resources.js'
+import { documentLinks, readerResources } from './reader-resources.js'
+import type { ReviewReferences } from './review-references.js'
 import { expandClauseReferences } from '../domain/spec-clauses-parser.js'
 import { questionView } from './local-questions.js'
 import { readClauses } from './reader-clauses.js'
@@ -34,20 +35,32 @@ const decoder = new TextDecoder('utf-8', { fatal: true })
 function text(v: unknown) { return typeof v === 'string' && v.trim() ? v : undefined }
 function factId(...parts: unknown[]) { return sha256(JSON.stringify(parts)) }
 
+// Keep the actual local origin out of serialised readers. A source label
+// or an embedded "original" supplied by an author is never a file identity.
+export type ProjectRecord = {
+  project: string; file: string; record: string; digest: string; references: number; single: boolean
+}
+const origins = new WeakMap<SpecEvidence, ProjectRecord>()
+export const projectRecord = (fact: SpecEvidence) => origins.get(fact)
+
 // Only a referenced document or an explicit delivery source can establish provenance. Never
 // search neighbouring repositories, follow URLs, or use AC mentions in an index as observations.
-function statements(view: SpecReader, body: string, source: string, reverse: boolean, links: EvidenceReferences, owner: string) {
+function statements(view: SpecReader, body: string, source: string, reverse: boolean, links: EvidenceReferences, owner: string, file?: string, prior?: ReadonlySet<string>) {
+  let complete = true
   const blocks = source.endsWith('.json') ? [body] : readObservations(view, body, source)
   for (const block of blocks) {
     let raw: unknown
     try { raw = JSON.parse(block) }
     catch {
+      complete = false
       if (!reverse) view.notices.push(source + ' · 记录格式无法核实。')
       continue
     }
     for (const input of Array.isArray(raw) ? raw : [raw]) {
       const parsed = statement.safeParse(input)
       if (!parsed.success) {
+        if (reverse && input?.specId === view.specId && (input?.version === view.version || prior?.has(input?.version)) &&
+            Array.isArray(input.stages) && input.stages.includes('verification')) complete = false
         if (!reverse) view.notices.push(source + ' · 记录格式无法核实。')
         continue
       }
@@ -78,14 +91,27 @@ function statements(view: SpecReader, body: string, source: string, reverse: boo
       }
       const id = reverse && recordId ? factId(owner, source, parsed.data) : factId(source, parsed.data)
       const item = { ...fact, id, original: original ?? JSON.stringify({ ...parsed.data, references: undefined }, null, 2) }
+      if (reverse && file && specId && recordId && record.version)
+        origins.set(item, { project: owner, file, record: recordId, digest: sha256(JSON.stringify(input)),
+          references: references?.length ?? 0, single: parsed.data.clauses.length === 1 })
       links.add(item, owner, recordId, references)
       view.evidence.push(item)
     }
   }
+  return complete
 }
 
 export const deliveryDirectory = '.yss/spec-evidence'
-function* deliveryDocuments(project: ModelRow) {
+// Inventory a checkout only when it can supply a manifest. No file bodies
+// are opened by this probe. The reader still validates the full set below.
+export function hasProjectProof(root: string) {
+  try {
+    return readdirSync(projectFile(root, deliveryDirectory), { withFileTypes: true })
+      .some(file => file.isFile() && file.name.endsWith('.proof.json'))
+  } catch { return false }
+}
+
+function* deliveryDocuments(project: ModelRow, incomplete?: () => void) {
   // An opt-in export directory in an authorized project, not a crawl of personal material.
   const dir = deliveryDirectory
   let files: string[]
@@ -94,19 +120,28 @@ function* deliveryDocuments(project: ModelRow) {
     root = getRoot(project)
     files = readdirSync(projectFile(root, dir), { withFileTypes: true }).filter(f => f.isFile() && f.name.endsWith('.json')).map(f => f.name)
   } catch { return }
+  if (files.length > 500) incomplete?.()
   for (const name of files.sort().slice(0, 500)) {
     try {
       const path = dir + '/' + name
       const body = decoder.decode(readLocal(projectFile(root, path), 512 * 1024))
-      yield { source: project.name + ' · ' + path, body }
-    } catch { /* An unrelated or inaccessible export must not disclose its existence. */ }
+      yield { source: project.name + ' · ' + path, body, file: name }
+    } catch { incomplete?.() }
   }
 }
 
-export function deliveryFiles(view: SpecReader, project: ModelRow, links: EvidenceReferences) {
-  for (const { source, body } of deliveryDocuments(project)) {
-    statements(view, body, source, true, links, String(project.id))
+export function deliveryFiles(view: SpecReader, project: ModelRow, links: EvidenceReferences,
+  proof?: (file: string, body: string) => void, prior?: ReadonlySet<string>) {
+  // Readers may still show the readable subset. A partial inventory cannot
+  // rule out a later failure and cannot substantiate adoption.
+  let complete = true
+  for (const { source, body, file } of deliveryDocuments(project, () => { complete = false })) {
+    // Earlier exports can legitimately be named *.proof.json. Parse those
+    // as normal records too. A manifest itself has no observation or stages.
+    if (file.endsWith('.proof.json')) proof?.(file.slice(0, -'.proof.json'.length) + '.json', body)
+    if (!statements(view, body, source, true, links, String(project.id), proof ? file : undefined, prior)) complete = false
   }
+  return complete
 }
 
 function attributable(record: z.infer<typeof statement>) {
@@ -141,7 +176,7 @@ export function readPrimaryEvidence(view: SpecReader, links = new EvidenceRefere
 export type CitationObserver = (path: string, digest?: string, prototype?: boolean) => void
 
 export function citations(view: SpecReader, workbench: Workbench, root: string, links: EvidenceReferences,
-  interactionOnly: boolean, observe?: CitationObserver) {
+  interactionOnly: boolean, observe?: CitationObserver, review?: ReviewReferences) {
   const body = view.text!
   const paths = new Set<string>()
   let meta: ReturnType<typeof specMetadata>
@@ -157,7 +192,8 @@ export function citations(view: SpecReader, workbench: Workbench, root: string, 
     if (view.mentions) view.mentionCoverage = 'partial'
     view.notices.push('规格元数据无法完整读取，正文仍可阅读。')
   }
-  for (const path of linkedPaths(view.sourcePath!, body)) {
+  const documents = documentLinks(view.sourcePath!, body)
+  for (const { path } of documents) {
     if (!path.startsWith('.')) paths.add(path)
   }
   readPrimaryEvidence(view, links)
@@ -171,6 +207,8 @@ export function citations(view: SpecReader, workbench: Workbench, root: string, 
       if (/\.(md|markdown|evidence\.json)$/i.test(path)) {
         const original = workbench.document(view.specId, path, { interactionOnly })
         observe?.(path, original.digest)
+        if (review && !/(?:^|[-/])spec\.md$/i.test(path) && /\.(?:md|markdown)$/i.test(path))
+          review.capture(view, path, original.text, documents, meta?.resources ?? [])
         // An explicitly referenced Wiki baseline is context, never a new
         // observation, sign-off or activation of the historical specification.
         const baselines = meta?.resources?.filter(item => item.kind === 'supplement' && item.usage === 'reference' &&
@@ -202,6 +240,7 @@ export function citations(view: SpecReader, workbench: Workbench, root: string, 
       }
     } catch {
       if (view.mentions && /\.(md|markdown)$/i.test(path)) view.mentionCoverage = 'partial'
+      review?.unavailable.add(path)
       observe?.(path, 'unreadable')
       if (!view.notices.includes('无法读取引用 · ' + path)) view.notices.push('无法读取引用 · ' + path)
     }
@@ -377,7 +416,7 @@ export function readDecisionSource(workbench: Workbench, specId: string, factId:
   return { text: decoder.decode(bytes), version: sha256(bytes) }
 }
 
-export function localReader(workbench: Workbench, specId: string, allowed: Set<string>, withEvidence = true, links = new EvidenceReferences(), interactionOnly = false) {
+export function localReader(workbench: Workbench, specId: string, allowed: Set<string>, withEvidence = true, links = new EvidenceReferences(), interactionOnly = false, review?: ReviewReferences) {
   const spec = workbench.spec(specId)
   const projectId = String(spec.projectId)
   const project = workbench.project(projectId)
@@ -399,7 +438,7 @@ export function localReader(workbench: Workbench, specId: string, allowed: Set<s
   if (view.text) {
     view.evidence.push({ id: 'text:' + view.version, stages: ['spec'], kind: '规格正文',
       source: view.sourcePath!, observation: view.title, version: view.version, clauses: [] })
-    questions = citations(view, workbench, getRoot(project), links, interactionOnly)
+    questions = citations(view, workbench, getRoot(project), links, interactionOnly, undefined, review)
     links.resolve()
   }
   try { decisions(view, workbench, spec, getRoot(project), questions) }

@@ -4,6 +4,7 @@ import { conflict, inspectDelivery, openPriorClauses, removedBoardClause } from 
 import type { Inspection, ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
 import { activeManualWork, type BoardCommand, type Work } from '../../../protocol/acceptance-board.js'
 import { observationIndex } from '../../../protocol/spec-reader.js'
+import { reviewState, type ReviewSpace } from './board-progress-review.js'
 import { load, localContext, now, save } from './acceptance-board-source.js'
 import { scopeRows, type Board, type Services, type Session } from './board-progress-model.js'
 
@@ -14,31 +15,48 @@ const current = (board: Board, key: Key) =>
 
 // Inspection never binds a channel, asks for write access or dispatches work.
 // An observation is an inventory item, not a verdict. Passes still need attestation.
-function inventory(ctx: Services, key: Key, allowed: Set<string>, board: Board) {
+function inventory(ctx: Services, key: Key, allowed: Set<string>, board: Board, space?: ReviewSpace, preview = false) {
   const local = localContext(ctx, allowed)
   const { spec, version } = key
   const view = local.reader(spec)
   if (!view?.projectId || view.version !== version) conflict('规格版本已变化，请重新核对。')
   const counts = observationIndex(view)
+  const reviews = reviewState(ctx, key, allowed, board, space, preview)
   function inspect(clause: string): Inspection {
     const run = board.progress?.find(p => p.spec === spec && p.version === version)?.runs.find(r => r.clause === clause)
     if (run && !run.projects.every(p => allowed.has(p)))
       return { clause, action: 'blocked', reason: '原执行范围不可访问，请先核实权限。', observations: 0 }
+    const hold = reviews.holds.get(clause)
+    if (hold) return { clause, action: 'blocked', reason: hold, reviewIssue: hold, observations: counts.get(clause)?.size ?? 0 }
+    const candidate = reviews.rows.get(clause)
+    if (candidate?.row.reviewedAt && candidate.row.experience) {
+      const { role, notes } = candidate.row.experience
+      const recorded = !!notes?.length
+      return { clause, action: 'blocked', task: candidate.group.task, observations: 1,
+        experience: { role, measuredAt: candidate.row.reviewedAt, recorded },
+        reason: recorded ? '实测已采信，体验反馈已记录，尚未签收。' : '实测已采信，待' + role + '体验。' }
+    }
+    if (candidate?.row.reviewedAt)
+      return { clause, action: 'done', task: candidate.group.task, reviewedAt: candidate.row.reviewedAt,
+        observations: 1, reason: '已采信工程实测，保留原任务和签收状态。' }
     const result = inspectDelivery(local, board, { spec, version, clause })
     const task = result.task && board.tasks.find(t => t.id === result.task)
     const channel = task && task.projects.every(p => allowed.has(p)) ? task.channel : undefined
-    return { clause, ...result, channel, observations: counts.get(clause)?.size ?? 0 }
+    const hint = result.action === 'resume' && task ? reviews.previews.get(clause) : undefined
+    return { clause, ...result, channel, preview: hint, observations: counts.get(clause)?.size ?? 0,
+      reviewAvailable: candidate && !candidate.row.needsRetest || undefined,
+      reviewIssue: candidate?.row.needsRetest ? '已指定单独补验，尚未派发。' : candidate ? undefined : reviews.issues.get(clause) }
   }
-  return { inspect, view, local }
+  return { inspect, view, local, reviews }
 }
 
-type Summary = Pick<ProgressView, 'defaultClauses' | 'inspection' | 'preparation' | 'otherPreparations'>
+type Summary = Pick<ProgressView, 'defaultClauses' | 'inspection' | 'preparation' | 'otherPreparations' | 'reviews'>
 
-export function preparationView(ctx: Services, key: Key, allowed: Set<string>): Summary {
+export function preparationView(ctx: Services, key: Key, allowed: Set<string>, space?: ReviewSpace): Summary {
   const board = load(ctx, key.identity)
-  const { inspect, view, local } = inventory(ctx, key, allowed, board)
+  const { inspect, view, local, reviews } = inventory(ctx, key, allowed, board, space, true)
   const ids = new Set(view.acs.filter(c => !removedBoardClause(c)).map(c => c.id))
-  const result: Summary = { inspection: Array.from(ids, inspect), defaultClauses: defaultClauses(view, ctx.workbench) }
+  const result: Summary = { reviews: reviews.groups.length ? reviews.groups : undefined, inspection: Array.from(ids, inspect), defaultClauses: defaultClauses(view, ctx.workbench) }
   const ongoing = openPriorClauses(local, board, key.spec, key.version)
   for (const item of result.inspection ?? [])
     if (item.action === 'create' && ongoing.has(item.clause)) item.priorOpen = true
@@ -81,14 +99,22 @@ function verifyRevision(entry: Entry | undefined, request: ProgressRequest) {
   if (request.revision !== entry?.revision) conflict('准备清单已变化，请重新打开并核对条款。')
 }
 
-export function changePreparation(ctx: Services, key: Key, allowed: Set<string>, request: ProgressRequest): string[] {
+export function changePreparation(ctx: Services, key: Key, allowed: Set<string>, request: ProgressRequest, space?: ReviewSpace): string[] {
   const board = load(ctx, key.identity)
   const entry = current(board, key)
-  const { inspect, view } = inventory(ctx, key, allowed, board)
+  const { inspect, view, reviews } = inventory(ctx, key, allowed, board, space)
   const ids = scopeRows(view, request.scope!).map(c => c.id)
-  // Reopening the exact saved range is a read, even after a lost response.
-  if (request.action === 'prepare' && request.verificationOnly && ids.every(id =>
-    entry?.awaitingReceiver?.some(item => item.clause === id && item.requirement === request.scope?.requirement))) return ids
+  // A requirement may have prepared only its remaining gap. Reopening that
+  // same gap is a read. Never append newly stale checks on a lost response.
+  if (request.action === 'prepare' && request.verificationOnly && entry?.awaitingReceiver) {
+    const saved = new Set(entry.awaitingReceiver.filter(item =>
+      item.requirement === request.scope?.requirement).map(item => item.clause))
+    const remaining = ids.filter(id => {
+      const plan = inspect(id)
+      return plan.action !== 'blocked' && !plan.reviewedAt && !plan.reviewAvailable && !plan.experience
+    })
+    if (remaining.length && remaining.every(id => saved.has(id))) return remaining
+  }
   verifyRevision(entry, request)
   if (request.action === 'withdraw') {
     if (!entry || ids.some(id => !entry.clauses.includes(id))) conflict('撤回范围已变化，请核对清单。')
@@ -103,10 +129,15 @@ export function changePreparation(ctx: Services, key: Key, allowed: Set<string>,
   const accepted = ids.filter(id => {
     if (existing.has(id) || tracked.has(id)) return false
     const plan = inspect(id)
+    if (plan.reviewAvailable) return false
     return plan.action === 'create' || (plan.action === 'resume' &&
       !(request.verificationOnly && plan.task && manual.has(plan.task)))
   })
-  if (!accepted.length) conflict('没有可追加的条款，请核对已有委托、任务归属和执行状态。')
+  if (!accepted.length) {
+    const blocked = ids.find(id => reviews.holds.has(id))
+    if (blocked) conflict(blocked + ' · ' + reviews.holds.get(blocked))
+    conflict('没有可追加的条款，请核对已有委托、任务归属和执行状态。')
+  }
   replace(board, key, entry, [...existing, ...accepted], request.verificationOnly ? accepted : [], request.scope?.requirement)
   save(ctx, board)
   return accepted

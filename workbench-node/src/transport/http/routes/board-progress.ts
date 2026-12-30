@@ -1,26 +1,27 @@
 import type { Express, Request } from 'express'
-import { digest, sha256, WorkbenchError } from '../../../protocol.js'
-import { conflict, finishDelivery, id, inaccessible, inspectDelivery, startDelivery } from '../../../contexts/team-forge/index.js'
-import type { ProgressRequest, ProgressView } from '../../../protocol/board-progress.js'
+import { WorkbenchError } from '../../../protocol.js'
+import { conflict, finishDelivery, inaccessible, inspectDelivery, startDelivery } from '../../../contexts/team-forge/index.js'
+import type { ProgressRequest } from '../../../protocol/board-progress.js'
 import { activeManualWork, attemptFinished } from '../../../protocol/acceptance-board.js'
 import { interactiveWorkspaceAccess } from '../project-access.js'
 import { readableProjects } from './spec-reader.js'
 import { authorize, load, save, localContext, now } from './acceptance-board-source.js'
 import {
   active, attached, canInspectCurrent, verificationScope, hash, projectRun, validateRuns, recordControl,
-  finishFirstCheck, startFirstChecks, progressMessage as message, scopeRows, previewFacts,
+  finishFirstCheck, startFirstChecks, progressMessage as message, scopeRows,
   type Board, type Execution, type Services, type Session, type State,
 } from './board-progress-model.js'
-import { assignments, bind, progressRequest } from './board-progress-config.js'
-import { gapPreview, heldForRecheck, priorGap, reviewActions, renewal, testGroup, type HomeSnapshot } from './board-progress-renewal.js'
+import { assignments, bind } from './board-progress-config.js'
+import { gapPreview, heldForRecheck, priorGap, renewal, testGroup, type HomeSnapshot } from './board-progress-renewal.js'
 import { assertAutomatic, resolveAutomatic } from './board-progress-autonomy.js'
 import { busyChannels, waitForChannel } from './board-progress-bots.js'
-import { projectStatus, registerProgressDetails, verifyBindings } from './board-progress-detail.js'
+import { registerProgressDetails } from './board-progress-detail.js'
 import { advanceHome, homeVersion } from './board-progress-home-run.js'
 import { followUp } from './board-progress-observations.js'
-import { checkKey, savePreference, setup, visible } from './board-progress-preferences.js'
+import { checkKey, savePreference } from './board-progress-preferences.js'
 import { progressHome, applyProgressHome } from './board-progress-home.js'
-import { changePreparation, checkPreparation, finishPreparation, preparationView } from './board-progress-preparation.js'
+import { decideReview, reviewSpace, reviewState } from './board-progress-review.js'
+import { changePreparation, checkPreparation, finishPreparation } from './board-progress-preparation.js'
 import { advance, host, projects, proposal, runId, target, validPass, workerResources } from './board-progress-runner.js'
 import { reconcile, prepareResume, resetForCheck } from './board-progress-recovery.js'
 import { inputs, unresolved, unresolvedCheck, VerificationUnavailable, waitForVerification } from './board-progress-verification.js'
@@ -329,7 +330,16 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
   async function submit(req: Request, key: Key, allowed: Set<string>, command: ProgressRequest, source: string, skipped: string[], retained: string[]) {
     const { identity, spec, version } = key
     const { action, scope } = command
-    if (action === 'prepare' || action === 'withdraw') return changePreparation(ctx, key, allowed, command)
+    const space = ['review', 'start', 'auto', 'prepare'].includes(action) ? await reviewSpace(ctx, key, source, allowed) : undefined
+    if (action === 'review') {
+      const readable = await readableProjects(ctx, req)
+      if (identity !== authorize(ctx, req)) inaccessible()
+      const board = load(ctx, identity)
+      const state = reviewState(ctx, key, readable, board, space)
+      return decideReview(ctx, key, board, state, command.review!, ids => finishPreparation(board, key, command, ids))
+    }
+    if (identity !== authorize(ctx, req)) inaccessible()
+    if (action === 'prepare' || action === 'withdraw') return changePreparation(ctx, key, allowed, command, space)
     if (action === 'pause' || action === 'stop') return suspend(key, allowed, command)
 
     const access = interactiveWorkspaceAccess(ctx, req)
@@ -346,6 +356,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     // selected work revisions while we asynchronously verify the environment.
     const before = load(ctx, identity)
     const previous = find(before, key)
+    const reviewed = reviewState(ctx, key, allowed, before, space)
     const initial = localContext(ctx, allowed)
     const reader = initial.reader(spec)
     if (!reader || reader.version !== version || reader.projectId !== source) conflict('规格已变化，请重新核对。')
@@ -367,8 +378,23 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     const primary = (clause: string) => sources.get(clause) ?? scope?.requirement
     const freshVerification = action === 'auto' && command.verificationOnly && !command.channel
     const unassigned = new Set<string>()
+    let covered = 0
     const choices = new Map<string, Parameters<typeof resolveAutomatic>[1]>()
     for (const clause of requested) {
+      const hold = reviewed.holds.get(clause)
+      if (hold) {
+        skipped.push(clause + ' · ' + hold)
+        continue
+      }
+      const original = reviewed.rows.get(clause)
+      if (original && !original.row.needsRetest) {
+        covered++
+        const { reviewedAt, experience } = original.row
+        skipped.push(clause + ' · ' + (!reviewedAt ? '有可复核的工程实测，请先查看原件。' :
+          !experience ? '已采信工程实测，无需重复执行。' : experience.notes?.length ?
+            '实测已采信，已记体验反馈，尚未签收。' : '实测已采信，待' + experience.role + '体验。'))
+        continue
+      }
       const prior = previous?.runs.find((r) => r.clause === clause)
       // A fresh verification is not permission to rerun a prior attempt.
       if (prior && freshVerification) continue
@@ -444,7 +470,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     }
     if ((renewing || filling) && references.size !== selected.length) conflict(staleRenewal)
     if (!references.size && action !== 'configure') {
-      if (skipped.length) conflict(skipped[0])
+      if (skipped.length && covered !== requested.length) conflict(skipped[0])
       return []
     }
 
@@ -499,6 +525,18 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     }
     if ((renewing || filling) && (!renewalGroup || perClause.size !== selected.length)) conflict(staleRenewal)
     if (choices.size && !references.size && !retained.length) conflict(skipped[0])
+    // Files and receipts may have changed while selecting a verifier.
+    // Check the actual retained/dispatched set, not unrelated decisions.
+    const checkUncovered = (board: Board) => {
+      if (action !== 'auto' && action !== 'start') return
+      const latest = reviewState(ctx, key, allowed, board, space)
+      for (const id of [...references.keys(), ...retained]) {
+        const candidate = latest.rows.get(id)
+        if (latest.holds.has(id) || (candidate && !candidate.row.needsRetest) ||
+            reviewed.rows.get(id)?.last?.request !== candidate?.last?.request)
+          conflict('工程实测的采信状态已变化，请刷新后核对。')
+      }
+    }
     // The preview may have gone stale. Keep only new, unassigned work.
     const keepWaiting = (board: Board) => {
       const latest = localContext(ctx, allowed)
@@ -513,6 +551,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     if (retained.length && !references.size) {
       const board = load(ctx, identity)
       keepWaiting(board)
+      checkUncovered(board)
       finishPreparation(board, key, command, [], retained)
       save(ctx, board)
       return []
@@ -564,6 +603,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     const home = command.saveProduct || command.verificationKey ? await progressHome(ctx, identity, allowed, source) : undefined
     if (identity !== authorize(ctx, req)) inaccessible()
     const board = load(ctx, identity)
+    checkUncovered(board)
     const book = find(board, key) ?? { spec, version, binding, config, runs: [], temporary: true }
     if (command.verificationKey) checkKey(board, s, command.verificationKey, home)
     const local = localContext(ctx, allowed)
@@ -684,7 +724,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     }
     const accepted = queue.map((r) => r.clause)
     // Only include active grants from this request. Stopping an AC removes
-    // its class hints as well. No additional launch or review is scheduled.
+    // its file hints as well. No additional launch or review is scheduled.
     if (queue.length>1) common.batch.together = binding=>queue
       .filter(r=>r.binding===binding && grants.get(r.id)===binding && !r.counterexamples?.length && !r.followUp)
       .map(r=>r.clause)
@@ -713,86 +753,5 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     return accepted
   }
 
-  const route = (write: boolean) =>
-    ctx.localRead(async (req): Promise<ProgressView> => {
-      const identity = authorize(ctx, req)
-      const command = write ? progressRequest(req.body) : undefined
-      const spec = command?.spec ?? id.parse(req.query.spec)
-      const version = command?.version ?? digest.parse(req.query.version)
-      const key = { identity, spec, version }
-      if (req.query.team || (command && command.identity !== sha256(identity + ':'))) inaccessible()
-      let allowed = await readableProjects(ctx, req)
-      const view = localContext(ctx, allowed).reader(spec)
-      if (!view?.projectId || view.version !== version) conflict('本机规格版本已变化，请刷新后核对。')
-      if (ctx.bots.catalog().catalog.channels.some((c) => !c.archived)) await ctx.botMatters.capabilities.prepare()
-      if (identity !== authorize(ctx, req)) inaccessible()
-      const skipped: string[] = []
-      const retained: string[] = []
-      const accepted = command ? await submit(req, key, allowed, command, view.projectId, skipped, retained) : undefined
-      if (command?.action === 'associate') allowed = await readableProjects(ctx, req)
-      const access = interactiveWorkspaceAccess(ctx, req)
-      if (!access) inaccessible()
-      const response: ProgressView = {
-        options: [],
-        authorized: false,
-        authorizedClauses: [],
-        accepted,
-        retained: retained.length ? retained : undefined,
-        skipped: skipped.length ? skipped : undefined,
-        runs: [],
-      }
-      const preview = previewFacts(ctx, view.projectId)
-      await setup({ ...key, ctx, allowed, source: view.projectId, access }, response, preview)
-      if (identity !== authorize(ctx, req)) inaccessible()
-      const book = find(load(ctx, identity), key)
-      if (!book) return Object.assign(response, preparationView(ctx, key, allowed))
-
-      const {verified,digests,replacements,snapshots}=await verifyBindings({ctx,...key,allowed,source:view.projectId,access},book,pending,response,preview)
-      if (identity !== authorize(ctx, req)) inaccessible()
-      const board = load(ctx, identity)
-      const latest = find(board, key)
-      if (!latest || latest.binding !== book.binding) conflict('工程配置有变化，请刷新。')
-      // Shared only inside this synchronous projection. Every original
-      // receipt is checked separately and submit always resolves afresh.
-      const comparisons = new Map<string, ReturnType<typeof ctx.botMatters.capabilities.compareDeliveryModel>>()
-      response.runs = latest.runs
-        .filter((r) => r.projects.every((p) => allowed.has(p)) && (!r.config || visible(r.config, allowed)))
-        .map((r) => {
-          const session = verified.get(r.binding)
-          const current = digests.get(hash(r))
-          const run = projectStatus(ctx,r,session,replacements.get(r.binding),current,pending.has(r.id),running.has(r.id))
-          if (!pending.has(r.id) && unresolved(ctx, r, session?.binding)) {
-            if (r.phase !== 'paused' && r.phase !== 'stopped') run.phase = 'blocked'
-            run.reason = unresolvedCheck
-            run.blocker = 'receipt'
-            return run
-          }
-          const unchanged = !r.waitingFor || (r.step === 'current' && r.waitingFor === current)
-          if (session && unchanged && grants.get(r.id) === r.binding && attached(board, r))
-            response.authorizedClauses!.push(r.clause)
-          const task = attached(board, r) && board.tasks.find(t => t.id === r.task)
-          const idle = task && !reserved(task.id) && !pending.has(r.id) && !running.has(r.id)
-          const home = idle ? replacements.get(r.binding) ?? session : undefined
-          const input = current && home ? snapshots.get(home) : undefined
-          const review = reviewActions(r, run, task, home, input, comparisons,latest.runs,view)
-          if (run.blocker === 'access') return review
-          if (active(r) && !pending.has(r.id)) {
-            run.phase = 'blocked'
-            run.blocker = 'interrupted'
-            run.reason = '执行已中断，请核对原作业并恢复授权。已写回的工程不重复写入。'
-          } else if (r.phase === 'passed' && (!session || !current || !validPass(board, session, r, current, view))) {
-            run.phase = 'blocked'
-            run.blocker = run.blocker==='changed' || (session && current && r.validated !== current) ? 'changed' : 'receipt'
-            run.reason = '受测版本、任务或验收依据有变化，需要重新复验。'
-          }
-          return run
-        })
-      response.authorized = !!response.config && view.acs.length > 0 &&
-        view.acs.every(c => response.authorizedClauses!.includes(c.id) &&
-          hash(verified.get(grants.get(runId(key, c.id))!)?.config ?? null) === hash(response.config))
-      return Object.assign(response, preparationView(ctx, key, allowed))
-    })
-  registerProgressDetails(app,ctx,path)
-  app.get(path, route(false))
-  app.post(path, route(true))
+  registerProgressDetails(app, ctx, path, { grants, pending, running, reserved, submit })
 }

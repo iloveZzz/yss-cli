@@ -1,4 +1,4 @@
-import { stripFencesAndComments } from '../domain/spec-markdown-lines.js'
+import { stripFencesAndComments } from '../../../protocol/spec-markdown-lines.js'
 import { isMethodColumn } from '../../../protocol/acceptance-criteria.js'
 import { excludedClauses, type ClauseIssue, type SpecReader } from '../../../protocol/spec-reader.js'
 import { leadingRuleReferences, type TableRows } from '../domain/spec-clauses-parser.js'

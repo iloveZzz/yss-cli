@@ -1,7 +1,7 @@
 import { conflict, inaccessible } from '../../../contexts/team-forge/index.js'
-import { nativeTestCatalog, nativeEnvironment, observeNativeTest, selectTestClasses, assertionContext, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
+import { nativeTestCatalog, nativeEnvironment, observeNativeTest, selectTestFiles, assertionContext, verificationSources, type NativePlan, type TestObservation } from '../../../contexts/execution-sandbox/index.js'
 import { hash, type Execution, type Session, type TestCommand, type PreviewFacts } from './board-progress-model.js'
-import { archive, measureOnce, previousObservation, previouslyPartial, trialReceipt, type Trial } from './board-progress-observations.js'
+import { archive, measureOnce, previousObservation, previousSelections, previouslyPartial, trialReceipt, type Trial } from './board-progress-observations.js'
 import { now } from './acceptance-board-source.js'
 import { requiredChecks } from './board-progress-verification.js'
 import { reviewSchema } from '../../../protocol/board-review.js'
@@ -177,7 +177,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       available = catalog.forClause(run.clause,cohort)
       plans.set(project,available)
     } else if (cohort && !argv.length) {
-      // Recompute only the class hints if a peer stopped after discovery.
+      // Recompute file hints if a peer stopped after discovery.
       available = slot?.get()?.forClause(run.clause,cohort) ?? available
     }
     // One short, immutable handle per discovered plan. A model never has to
@@ -235,8 +235,9 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         native.find(p=>p.recommended) ?? (broad && native.length===1 && native[0].recommended!==false ? native[0] : undefined)])
       const summaries=[]
       for (const selected of picks) if (selected && eligible(selected)) {
-        const classes=selected.runner==='maven' || selected.runner==='postgresql'
-        const positions=classes && failed?.length ? affected(selected) : selected.relatedClasses ?? []
+        const subset=selected.runner==='maven' || selected.runner==='postgresql' ||
+          selected.runner==='vitest' && !selected.localServer && !selected.expectsCapture
+        const positions=subset && failed?.length ? affected(selected) : selected.relatedFiles ?? []
         const argv=[...selector(selected),...positions]
         const raw=await command({project,root,signal,sandboxMode,verifyScope,prepare,argv})
         if (raw) summaries.push(JSON.parse(raw))
@@ -258,9 +259,10 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       return summaries.length ? JSON.stringify(summaries) : ''
     }
     const group = (prepare ? native : available).find(p=>hash(selector(p))===hash(argv.slice(0,2)))
-    const plan = group && selectTestClasses(group,argv.slice(2))
-    if (prepare && !plan) return ''
-    if (!plan) conflict('仅允许执行该仓发现的测试命令。')
+    const requested = group && selectTestFiles(group,argv.slice(2),!!prepare)
+    if (prepare && !requested) return ''
+    if (!requested) conflict('仅允许执行该仓发现的测试命令。')
+    let plan=requested
     const combined = AbortSignal.any([signal,e.signal])
     const previous=tail
     let release!:()=>void
@@ -275,7 +277,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         await verifyScope?.()
         const c = await e.ctx.botsAdmin.checkout(project)
         if (c.path!==root || c.managedIdentity!==binding.checkouts[project]) inaccessible()
-        if (cohort && group?.relatedClasses && hash(cohort)!==hash(together()))
+        if (cohort && group?.relatedFiles && hash(cohort)!==hash(together()))
           conflict('本批验收范围已变化，已停止本次合并测试。')
       }
       await authorize()
@@ -292,22 +294,58 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       // A measurement belongs to this identity, assignment and exact runner.
       // Only an OS-enforced single-project scope can outlive an unrelated edit.
       const schema=plan.postgres || plan.runner==='maven' ? 'trial-java-v7' : 'trial-script-v7'
-      const lookup=(candidate:NativePlan)=>{
+      const identify=(candidate:NativePlan)=>{
         const planKey=hash([candidate.runner,candidate.browser?.digest ?? candidate.argv,candidate.files])
         const key=hash([schema,e.identity,e.spec,e.version,run.homeScope ?? run.binding,!!e.config.verificationOnly,
           project,dependency(baseline),planKey,environment.stamp])
-        const cached=cache.get(key)
-        return {key,planKey,cached,prior:cached ?? (independent && !fresh ? previousObservation(e,key) : undefined)}
+        return {key,planKey,candidate}
+      }
+      const family=group && group.runner==='vitest' && group.files.length>1 && !group.localServer && !group.expectsCapture
+        ? identify(group) : undefined
+      let positions=family?.candidate.files.flatMap((f,i)=>plan.files.includes(f)?[String(i+1)]:[]) ?? []
+      const recent=family && independent && !fresh && !run.followUp
+        ? previousSelections(e,family.key,positions) : undefined
+      const complete=(trial:Trial, files:string[])=>!trial.issue && trial.code===0 && !trial.skipped &&
+        trial.cases.every(c=>c.passed && !c.partial) &&
+        files.every(path=>trial.cases.some(c=>c.path===path && c.assertions?.length && (!serviceRequired || c.service)))
+      let history=recent?.(positions)
+      // Overlapping batches A+B, then B+C: keep B's original receipt and
+      // launch only C. A clause spanning files keeps its entire plan.
+      const own=family?.candidate.ownPosition
+      if (family && recent && history===null && prepare && cohort && !serviceRequired &&
+          own && positions.includes(own) && positions.length>1) {
+        const covered=positions.filter(n=>{
+          const past=recent([n])
+          const wider=past && selectTestFiles(family.candidate,past.positions,true)
+          const file=family.candidate.files[Number(n)-1]
+          return past && wider && wider.files.includes(file) && identify(wider).key===past.key && complete(past.result,[file])
+        })
+        if (covered.length) {
+          positions=covered.includes(own) ? [own] : positions.filter(n=>!covered.includes(n))
+          const partial=selectTestFiles(family.candidate,positions,true)
+          if (!partial) conflict('本次测试目录已变化，请刷新后核对。')
+          plan=partial
+          argv=[...selector(family.candidate),...positions]
+          history=recent(positions)
+        }
+      }
+      const lookup=(candidate:NativePlan)=>{
+        const info=identify(candidate)
+        const cached=cache.get(info.key)
+        const recorded=history!==undefined ? (history?.key===info.key ? history.result : null) :
+          independent && !fresh ? previousObservation(e,info.key) : undefined
+        const prior=recorded===undefined ? cached : recorded || undefined
+        return {...info, cached:prior && cached && trialReceipt(info.key,cached)===trialReceipt(info.key,prior), prior}
       }
       const exact=lookup(plan)
       // Never manufacture a subset receipt. Keep the actual command, all cases
       // and the suite's original receipt, only for automatic preparation.
-      const suite=prepare && !exact.prior && !fresh && !run.followUp && group && group.files.length>plan.files.length
-        ? lookup(group) : undefined
+      const wider=history && family ? selectTestFiles(family.candidate,history.positions,true) : group
+      const suite=prepare && !exact.prior && !fresh && !run.followUp && wider && wider.files.length>plan.files.length
+        ? lookup(wider) : undefined
       const full=suite?.prior
-      const covered=full && !full.issue && full.code===0 && !full.skipped && full.cases.every(c=>c.passed && !c.partial) &&
-        plan.files.every(path=>full.cases.some(c=>c.path===path && c.assertions?.length && (!serviceRequired || c.service)))
-      const {key,planKey,cached,prior}=covered && suite ? suite : exact
+      const covered=full && complete(full,plan.files)
+      const {key,planKey,cached,prior,candidate}=covered && suite ? suite : exact
       // An old Home-wide component run is a hint only, never current proof.
       // Keep explicit runs, local servers and the original counterexample available.
       if (!prior && !fresh && !independent && prepare && verifyScope && serviceRequired && run.homeScope &&
@@ -328,6 +366,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
       const started=()=>{
         if (prepare) run.reason='正在检查 '+member.entry+' · '+plan.runner+'。'
         launch={key,at:now(),runner:plan.runner,project,
+          selection:family && key!==family.key ? {group:family.key,positions} : undefined,
           reason:fresh ? 'counterexample' : run.followUp ? 'followUp' :
             plan.browser ? 'browser' : prepare ? 'prepare' : 'request'}
         run.testStarts ??= []
@@ -335,7 +374,9 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         e.save()
       }
       const {result,reused}=prior ? {result:prior,reused:true} :
-        await measureOnce(key,async()=>{
+        // A deliberate counterexample recheck must not inherit an ordinary
+        // in-flight measurement that started before the recheck was requested.
+        await measureOnce(fresh ? hash([key,'recheck',run.id,run.round]) : key,async()=>{
           const images=new Map<string,Buffer>()
           const measured=await observeNativeTest(root,plan,combined,authorize,sandboxMode,environment,images,started)
           await current()
@@ -360,7 +401,7 @@ export function measurements(e:Execution, baseline:Version, invite?:(sample:Obse
         const id = hash([receipt,index,row]).slice(0,16)
         const caseKey=hash([project,plan.runner,row.path,row.name]).slice(0,16)
         if (!result.issue && result.code!==null)
-          observed.set(id,{...row,id,caseKey,receipt,project,argv:covered && group ? group.argv : plan.argv,runner:plan.runner,output:result.digest,code:result.code})
+          observed.set(id,{...row,id,caseKey,receipt,project,argv:candidate.argv,runner:plan.runner,output:result.digest,code:result.code})
         return {id,caseKey,...row}
       })
       const failed = cases.filter(c=>!c.passed).length

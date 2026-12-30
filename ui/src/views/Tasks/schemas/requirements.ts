@@ -7,8 +7,8 @@ import { isActive } from './delivery'
 function verdict(rows: Row[], blocked: boolean) {
   if (rows.some(r => r.outcome === '未通过' || r.run?.precheckHold)) return '未通过'
   if (rows.some(r => r.run && isActive(r.run) || manualWork(r)?.stage === '进行中')) return '验收中'
-  const human = rows.filter(r => r.run && experienceRole(r.run))
-  if (human.length) return human.every(r => r.run?.experienceRecorded) ? '已记反馈' : '待体验'
+  const human = rows.filter(r => r.experience || r.run && experienceRole(r.run))
+  if (human.length) return human.every(r => r.experience?.recorded || r.run?.experienceRecorded) ? '已记反馈' : '待体验'
   if (!blocked && rows.length && rows.every(r => r.outcome === '已通过')) return '已通过'
   return '待验收'
 }
