@@ -41,6 +41,8 @@ CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件]
 
 ## 近期版本
 
+`4.7.0` 配套 [Template 5.34.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.34.0)，固定提交 `74f24d66`。规格可按原验收编号追溯拆分后的条件。联调技能新增可选的工程实测索引工具，支持按构建依赖和运行记录核对已有实测。验收看板随工作台独立分发。此版提供 macOS ARM64 安装包，Windows x64 请继续使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。
+
 `4.6.0` 配套 [Template 5.33.1](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.33.1)，固定提交 `dc484c36`。更新七类工程的 `AGENTS.md`、技能说明与按需引用，补齐选装依赖。规格与验收指引按需求组织可单独核实的结果。默认技能及可用范围保持不变。此版提供 macOS ARM64 安装包，Windows x64 请继续使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。
 
 `4.5.0` 配套 [Template 5.32.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.32.0)，固定提交 `d65c2025`。工程同步和诊断支持工作台的 `.yss/spec-evidence` 交付证据目录，保留原文件。此版提供 macOS ARM64 安装包，Windows x64 请继续使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。
