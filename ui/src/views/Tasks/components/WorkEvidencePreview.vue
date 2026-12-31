@@ -11,6 +11,7 @@ import { currentPreview, previewLabels } from '../schemas/evidence-preview'
 const props = defineProps<{
   task: Work
   reader: Reader
+  excluded?: Set<string>
   page?: { inspection?: Inspection[]; reading: boolean; unavailable: boolean }
 }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -42,10 +43,12 @@ const busy = computed(() => props.page?.reading ?? loading.value)
 const items = computed(() => {
   if (!sameEdition.value || props.page?.unavailable) return []
   const inventory = new Map((props.page ? props.page.inspection : other.value)?.map(i => [i.clause, i]))
-  const titles = new Map(props.reader.acs.map(c => [c.id, c.title]))
+  const clauses = new Map(props.reader.acs.map(c => [c.id, c]))
   return (props.task.scope?.clauses ?? []).flatMap(id => {
+    if (props.excluded?.has(id)) return []
     const hint = currentPreview(props.task, inventory.get(id))
-    return hint ? [{ id, title: titles.get(id), ...hint }] : []
+    const clause = clauses.get(id)
+    return hint && clause ? [{ id, title: clause.title, requirements: [...new Set(clause.frRefs)], ...hint }] : []
   })
 })
 // Show a shared reason and provenance once. Every AC keeps its own record.
@@ -81,7 +84,7 @@ function refresh() {
 
 <template>
   <section class="evidence-preview" aria-label="验收预览" :aria-busy="busy">
-    <div class="preview-head">
+    <div v-if="!excluded?.size" class="preview-head">
       <b>验收预览</b>
       <span v-if="items.length" role="status">
         {{ groups.map(g => g.label + '\u00a0' + g.count).join('　') }}
@@ -92,8 +95,8 @@ function refresh() {
     </div>
     <small v-if="!items.length" role="status">{{ busy ? '正在核对依据…' : '暂时无法核实本版范围，请刷新或核对原任务。' }}</small>
     <template v-else>
-      <small>仅供选测。任务成功结束后重新核对，不计入通过数。</small>
-      <p v-if="items.length !== task.scope?.clauses.length" class="warn">部分条款无法预览，请回到原任务核对。</p>
+      <small v-if="!excluded?.size">{{ task.stage==='等待中' ? '继续处理并完成任务后，可核对实测。' : '完成任务后可逐条核对，采信后计入实测进度。' }}共享条件只计一次，预览不启动测试。</small>
+      <p v-if="items.length + (excluded?.size ?? 0) !== task.scope?.clauses.length" class="warn">部分条款无法预览，请回到原任务核对。</p>
       <details v-for="g in groups" :key="g.state" :open="g.state === 'affected' || g.state === 'verify'">
         <summary>{{ g.label }} · {{ g.count }} 条</summary>
         <div v-for="part in g.sections" :key="part.key" class="preview-reason">
@@ -108,6 +111,7 @@ function refresh() {
           <ul>
             <li v-for="row in part.rows" :key="row.id">
               <b>{{ row.id }}　{{ row.title }}</b>
+              <small v-if="row.requirements.length">{{ row.requirements.length > 1 ? '共享需求' : '对应需求' }} · {{ row.requirements.join('、') }}</small>
               <small v-if="row.source">记录 {{ row.source.record }}</small>
             </li>
           </ul>

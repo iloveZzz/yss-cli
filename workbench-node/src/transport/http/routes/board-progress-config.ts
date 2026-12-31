@@ -49,6 +49,42 @@ const configSchema = z
   })
   .catchall(z.never())
 export function progressRequest(body: unknown): ProgressRequest {
+  if (body && typeof body === 'object' && 'action' in body && body.action === 'trial') {
+    const check = z.object({ clause: id, token: digest }).catchall(z.never())
+    const checks = z.array(check).min(1).max(maxReviewSelection).refine(rows => new Set(rows.map(r => r.clause)).size === rows.length)
+    const note = z.string().trim().min(2).max(600)
+    const job = z.uuid()
+    return parseSecurityConstraintObject({
+      identity: digest, spec: id, version: digest, action: z.literal('trial'),
+      trial: z.discriminatedUnion('kind', [
+        z.object({kind:z.literal('start'),requirement:id,checks}).catchall(z.never()),
+        z.object({kind: z.literal('run'), checks, follow:z.boolean().optional()}).catchall(z.never()),
+        z.object({kind: z.enum(['automatic','pause','follow']), checks}).catchall(z.never()),
+        z.object({kind: z.literal('confirm'), checks}).catchall(z.never()),
+        z.object({kind: z.literal('report'), check, observation: note}).catchall(z.never()),
+        z.object({kind: z.enum(['claim','release']), check, job}).catchall(z.never()),
+        z.object({kind:z.enum(['verify','retry']),check}).catchall(z.never()),
+        z.object({kind: z.literal('service'), check, job, reading: z.object({
+          at: z.iso.datetime({offset:true}),
+          environment: note.max(160), observation: note, result: z.enum(['passed','failed']),
+          samples: z.array(z.object({
+            action: note.max(160), status: z.int().min(100).max(599), readback: note,
+          }).catchall(z.never())).min(1).max(12),
+        }).catchall(z.never())}).catchall(z.never()),
+      ]),
+    }, body, '本机复验')
+  }
+  if (body && typeof body === 'object' && 'action' in body && body.action === 'measure')
+    return parseSecurityConstraintObject({
+      identity: digest, spec: id, version: digest, action: z.literal('measure'),
+      measurement: z.object({
+        clause: id, token: digest, confirmed: z.literal(true),
+        environment: z.string().trim().min(2).max(200),
+        observation: z.string().trim().min(2).max(1000),
+        original: z.string().min(10).max(24576),
+        result: z.enum(['passed','failed']),
+      }).catchall(z.never()),
+    }, body, '本人复验')
   if (body && typeof body === 'object' && 'action' in body && body.action === 'review')
     return parseSecurityConstraintObject({
       identity: digest, spec: id, version: digest, action: z.literal('review'),
@@ -78,6 +114,9 @@ export function progressRequest(body: unknown): ProgressRequest {
       action: z.enum(['auto', 'associate', 'prepare', 'withdraw', 'start', 'pause', 'resume', 'stop', 'configure']),
       revision: digest.optional(),
       verificationOnly: z.boolean().optional(),
+      recheck: z.object({
+        tokens: z.record(id, digest), channel: identifier, member: identifier,
+      }).catchall(z.never()).optional(),
       verificationKey: digest.optional(),
       tokens: z.record(digest, digest).optional(),
       currentTargets: z.record(digest,digest).optional(),
@@ -118,6 +157,11 @@ export function progressRequest(body: unknown): ProgressRequest {
       value.runs.some((run) => !value.tokens![run]))) ||
     (value.revision && !scoped) ||
     (value.channel && value.action !== 'auto') ||
+    (value.recheck && (value.action !== 'auto' || !value.verificationOnly || !!value.channel ||
+      value.scope?.kind !== 'selected' || !value.scope.clauses ||
+      new Set(value.scope.clauses).size !== value.scope.clauses.length ||
+      Object.keys(value.recheck.tokens).length !== value.scope.clauses.length ||
+      value.scope.clauses.some(c => !Object.hasOwn(value.recheck!.tokens, c)))) ||
     (value.action === 'auto' && value.config) ||
     (value.verificationOnly !== undefined && !['auto', 'prepare', 'start'].includes(value.action)) ||
     (value.verificationOnly && value.action === 'start' && value.config?.targets.length !== 0) ||

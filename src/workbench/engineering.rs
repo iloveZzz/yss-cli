@@ -378,8 +378,41 @@ pub fn catalog(bundle_bytes: &[u8]) -> Result<Value> {
         "profileCatalog": profile_catalog,
         "skillCatalog": skill_catalog,
         "bundleDigest": bundle.digest,
+        "processSource": BuildInfo::current().source,
         "processVersion": BuildInfo::current().version,
     }))
+}
+
+// Display-only dependencies. Keep in sync with projectSupportFiles in the workbench.
+// Unlike references, these paths can never be requested through readBundleSkill.
+fn support_files(dir_name: &str, text: &str) -> BTreeSet<String> {
+    text.split("](")
+        .skip(1)
+        .filter_map(|part| {
+            let path = part.split_once(')')?.0.split('#').next()?;
+            let valid = |name: &str| {
+                !name.is_empty()
+                    && name.len() <= 100
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            };
+            if let Some(name) = path
+                .strip_prefix("scripts/")
+                .and_then(|v| v.strip_suffix(".mjs"))
+            {
+                return valid(name).then(|| format!(".agents/skills/{dir_name}/{path}"));
+            }
+            let file = path.strip_prefix("../../../.template-spec/")?;
+            (file == "agents/spec-reader.md"
+                || file
+                    .strip_prefix("templates/")
+                    .and_then(|v| v.strip_suffix(".md"))
+                    .is_some_and(valid))
+            .then(|| format!(".template-spec/{file}"))
+        })
+        .take(16)
+        .collect()
 }
 
 fn skill_resources(bundle: &Bundle, profile: Profile, dir_name: &str, text: &str) -> Result<Value> {
@@ -402,8 +435,17 @@ fn skill_resources(bundle: &Bundle, profile: Profile, dir_name: &str, text: &str
         .iter()
         .filter(|path| !references.contains_key(**path))
         .collect();
+    let mut support = BTreeMap::new();
+    for file in support_files(dir_name, text) {
+        let digest = pb
+            .files
+            .get(&RelPath::new(&file)?)
+            .map(|f| &f.descriptor.sha256);
+        support.insert(file, digest);
+    }
     Ok(
-        json!({"references":references,"assets":assets,"missing":missing,"capabilities":{"declaredReferences":true,"assetDigests":true}}),
+        json!({"references":references,"assets":assets,"missing":missing,"support":support,
+            "capabilities":{"declaredReferences":true,"assetDigests":true,"supportDigests":true}}),
     )
 }
 
@@ -479,7 +521,8 @@ pub fn inspect(bundle_bytes: &[u8], root: &str) -> Result<Value> {
     Ok(
         json!({"root":fs::absolute(path)?,"doctor":doctor.as_ref().ok(),"doctorError":doctor.err(),
         "skills":skills.as_ref().ok(),"skillsError":skills.err(),"tool":tool.as_ref().ok(),
-        "toolError":tool.err(),"tracker":tracker,"processVersion":BuildInfo::current().version}),
+        "toolError":tool.err(),"tracker":tracker,"processVersion":BuildInfo::current().version,
+        "bundleDigest":bundle.digest,"source":bundle.manifest.source,"processSource":BuildInfo::current().source}),
     )
 }
 fn project_request(request: &EngineeringRequest, dry_run: bool) -> Result<ProjectRequest> {
@@ -1091,6 +1134,23 @@ enum WorkerRequest {
     },
 }
 
+// stderr is a bounded, path-free side channel. stdout remains one result envelope.
+fn worker_progress(phase: crate::progress::Phase, done: usize, total: usize) {
+    use crate::progress::Phase;
+    use std::io::Write;
+    let name = match phase {
+        Phase::Prepare => "prepare",
+        Phase::Write => "write",
+        Phase::Verify => "verify",
+        Phase::Cleanup => "cleanup",
+        Phase::Rollback => "rollback",
+    };
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "yss-progress/1 {name} {done} {total}"
+    );
+}
+
 /// Run a single operation for the Node workbench. The caller owns the job database.
 pub fn worker(bundle_bytes: &[u8], bytes: &[u8], cancel: &Cancellation) -> Result<Value> {
     cancel.check()?;
@@ -1122,7 +1182,23 @@ pub fn worker(bundle_bytes: &[u8], bytes: &[u8], cancel: &Cancellation) -> Resul
                     "恢复请求与当前工作台不兼容，请更新工作台并重新预览",
                 ));
             }
-            let report = run_preview(&fs::absolute(&data_dir)?, bundle_bytes, *preview, cancel)?;
+            let observe = matches!(
+                preview.request.operation,
+                EngineeringOperation::Init
+                    | EngineeringOperation::Attach
+                    | EngineeringOperation::Sync
+                    | EngineeringOperation::SkillsEnsure
+                    | EngineeringOperation::ScaffoldDdd
+                    | EngineeringOperation::ScaffoldDdd7
+                    | EngineeringOperation::ScaffoldMvc
+                    | EngineeringOperation::ScaffoldFrontend
+            );
+            let execute = || run_preview(&fs::absolute(&data_dir)?, bundle_bytes, *preview, cancel);
+            let report = if observe {
+                crate::progress::observe(worker_progress, execute)?
+            } else {
+                execute()?
+            };
             Ok(json!({"recoveryRequired": needs_recovery(&report), "report": report}))
         }
     }

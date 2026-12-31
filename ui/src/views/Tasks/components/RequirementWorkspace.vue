@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, Clock3, ListChecks, ListFilter, Pause, Search, Settings2, Square, UserRound, UserRoundCheck, X } from '@lucide/vue'
 import { matchesReaderText, observationIndex } from '@yss/protocol/spec-reader'
-import type { ProgressRun, ProgressView } from '@yss/protocol/board-progress'
+import type { ProgressRun, ProgressView, TrialResult } from '@yss/protocol/board-progress'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -10,6 +10,11 @@ import { Input } from '@/components/ui/input'
 import SingleSelect from '@/components/SingleSelect.vue'
 import type { Reader } from '@/services/spec-reader'
 import RequirementFacts from './RequirementFacts.vue'
+import ExecutionLink from './ExecutionLink.vue'
+import RecheckPanel from './RecheckPanel.vue'
+import ScenarioOverview from './ScenarioOverview.vue'
+import TrialDetails from './TrialDetails.vue'
+import { canDelegate, recheckScope, readyToReview, splitRechecks } from '../schemas/recheck'
 import CopyReference from '@/components/CopyReference.vue'
 import { currentPreview, previewLabels } from '../schemas/evidence-preview'
 import { feedbackReference, reviewLinks } from '../schemas/requirement-facts'
@@ -63,7 +68,7 @@ const inventory = computed(() => new Map(props.delivery?.inspection?.map(item =>
 const previews = computed(() => {
   const hints = new Map<string, { label: string; reason: string }>()
   if (props.local) for (const item of inventory.value.values()) {
-    if (!item.preview) continue
+    if (!item.preview || item.recheck) continue
     const preview = currentPreview(props.board.tasks.find(t => t.id === item.task), item)
     if (preview) hints.set(item.clause, { label: previewLabels[preview.state], reason: preview.reason })
   }
@@ -82,7 +87,7 @@ const obstacle = (r: Row) => {
   if (r.run || !r.valid || !canStart.value) return
   const item = inventory.value.get(r.c.id)
   if (!item) return '本版工作尚未核实'
-  if (item.reviewedAt || item.experience) return
+  if (item.reviewedAt || item.experience || item.recheck || item.trial) return
   if (item.reviewIssue) return item.reviewIssue
   if (item.action === 'blocked') return item.reason || '请先核对原任务'
   if (item.action === 'done') return '原任务已有验收依据，需核对当前版本'
@@ -97,7 +102,7 @@ function matchesClause(c: Row['c']) {
 const relevant = (r: Row) => taskNumber.value === undefined ? matchesClause(r.c) :
   r.work.some(work => work.number === taskNumber.value) || r.plans.some(plan=>plan.number===taskNumber.value)
 // An existing task can still be tracked in a private plan. Only available rows can be dispatched.
-const selectableForPlan = (r: Row) => r.valid && known.value && (!props.local || available(r) || !!r.run || !!manualWork(r))
+const selectableForPlan = (r: Row) => r.valid && known.value && (!props.local || available(r) || !!r.run || !!manualWork(r) || !!r.recheck)
 const saved = computed(() => new Map(props.delivery?.preparation?.awaitingReceiver?.map(item => [item.clause, item])))
 const held = (row:Row) => available(row) && saved.value.has(row.c.id)
 function phase(row:Row) {
@@ -112,15 +117,17 @@ function matchesState(r:Row, name:string) {
 }
 function icon(r:Row) {
   if (passed(r)) return CircleCheck
+  if (r.trial==='ready') return UserRoundCheck
+  if (r.trial==='service') return Clock3
   if (r.experience) return r.experience.recorded ? UserRoundCheck : UserRound
   if (r.run && experienceRole(r.run)) return r.run.experienceRecorded ? UserRoundCheck : UserRound
   if (r.run && (r.run.blocker==='evidence' || r.run.testUpdate==='unknown' && r.run.gap) &&
       !r.run.needsDecision && !r.run.precheckHold) return Clock3
-  if (hasDecision(r) || r.run?.phase==='blocked' || r.outcome==='未通过' || obstacle(r)) return CircleAlert
+  if (r.recheck || hasDecision(r) || r.run?.phase==='blocked' || r.outcome==='未通过' || obstacle(r)) return CircleAlert
   if (r.run?.phase==='paused') return Pause
   if (r.run?.phase==='stopped') return Square
   const state = phase(r)
-  if (state===reviewedLabel) return UserRoundCheck
+  if (state===reviewedLabel || state==='实测待核对' || state==='待采信') return UserRoundCheck
   if (state==='人工跟进') return UserRound
   return r.run || ['本人等待中','待配置','已保留'].includes(state) ? Clock3 : CircleDashed
 }
@@ -137,6 +144,7 @@ const groups = computed(() => allGroups.value.map(group => {
   const hits = included ? rows.filter(r => (full || relevant(r)) && (byRequirement.value || matchesState(r,status.value))) : []
   return {
     ...group, hits, passed: rows.filter(passed).length,
+    pendingReview: rows.filter(r => r.measured || r.reviewAvailable).length,
     matched: !!hits.length || (!rows.length && full && included && (!status.value || byRequirement.value)),
   }
 }))
@@ -155,9 +163,28 @@ watch(saved, items => {
 }, {immediate:true})
 const active = computed(() => matched.value.find(group => group.fr.id === current.value) ?? matched.value[0])
 const rows = computed(() => active.value?.hits ?? [])
+const recheck = computed(() => canStart.value && active.value?.valid ?
+  recheckScope(props.reader, props.delivery, props.board.tasks,
+    new Set(rows.value.filter(r => r.valid && !r.run).map(r => r.c.id))) : undefined)
+const openTasks = computed(() => {
+  const shown = new Set(rows.value.filter(r => r.valid && !r.run).map(r => r.c.id))
+  const tasks = new Map<string,NonNullable<ReturnType<typeof manualWork>>>()
+  for (const row of rows.value) {
+    const task = manualWork(row)
+    if (task && !task.hidden && !task.originLink && !task.unsynced && !recheck.value?.seen.has(row.c.id))
+      tasks.set(task.id,task)
+  }
+  return [...tasks.values()].filter(t => !recheck.value?.affected.some(g => g.task.id === t.id) &&
+    !recheck.value?.unavailable.some(g => g.task.id === t.id)).map(task => {
+      const complete = canStart.value && !selecting.value && active.value?.valid && !active.value.blocked &&
+        task.scope?.spec === props.reader.specId && task.scope.version === props.reader.version &&
+        task.scope.clauses.every(id => shown.has(id)) && readyToReview(task, props.board, props.delivery)
+      return { task, complete }
+    })
+})
 const evidenceTasks = computed(() => {
   if (!canStart.value || !active.value?.valid) return []
-  const ids = new Set(rows.value.map(r => r.c.id))
+  const ids = new Set(rows.value.filter(r => !recheck.value?.seen.has(r.c.id)).map(r => r.c.id))
   const targets = new Map<string, { task: string; number: number; ready: number; reviewed: number; experience: number }>()
   for (const group of props.delivery?.reviews ?? []) {
     const checks = group.operations.flatMap(op => op.checks).filter(row => ids.has(row.clause))
@@ -177,6 +204,56 @@ const notes = (row:Row) => row.run ? precheckNotes(row.run,work(row)) : []
 const selectable = computed(() => rows.value.filter(selectableForPlan))
 const choosing = ref(false)
 const selecting = computed(() => props.canWrite && (choosing.value || !!selected.value.length))
+const selectedRecheck = computed(() => !selecting.value ? recheck.value : !outside.value.length && canStart.value ?
+  recheckScope(props.reader, props.delivery, props.board.tasks,
+    new Set(rows.value.filter(row => row.valid && !row.run && selected.value.includes(row.c.id)).map(row => row.c.id))) : undefined)
+// Keep a single checklist when the requirement and the local task cover
+// the same conditions. Filtered sets and mixed verification retain their
+// own controls and must never expand the set the user is confirming.
+const integrated = computed(() => {
+  if (!props.local || filtering.value || selecting.value || !active.value?.valid) return
+  if (!selectedRecheck.value) {
+    // Keep the same list after confirmation. Never project a partial,
+    // superseded or unreviewed result as completed.
+    if (evidenceTasks.value.length!==1 || !rows.value.length || !rows.value.every(passed)) return
+    const task=props.board.tasks.find(t=>t.id===evidenceTasks.value[0].task)
+    if (!task?.scope || task.stage!=='已结束' || task.result!=='成功' ||
+        task.scope.spec!==props.reader.specId || task.scope.version!==props.reader.version) return
+    const checks=new Map<string,TrialResult>()
+    for (const review of props.delivery?.reviews??[]) {
+      if (review.task!==task.id) continue
+      for (const operation of review.operations) for (const check of operation.checks) {
+        if (check.localTrial?.state==='ready' && check.reviewedAt && !check.issue && !check.needsRetest && !check.experience)
+          checks.set(check.clause,check.localTrial)
+      }
+    }
+    if (checks.size===rows.value.length && checks.size===task.scope.clauses.length &&
+        rows.value.every(r=>checks.has(r.c.id))) return {checks,task,confirmed:true}
+    return
+  }
+  const {trials,remaining}=splitRechecks(selectedRecheck.value)
+  if (remaining.seen.size || trials.length!==1) return
+  const batch=trials[0]
+  const checks=new Map(batch.checks.map(c=>[c.ac.id,c.trial]))
+  const clauses=batch.task.scope?.clauses
+  if (!clauses || clauses.length!==checks.size || !clauses.every(id=>checks.has(id)) ||
+      checks.size!==rows.value.length || !rows.value.every(r=>checks.has(r.c.id))) return
+  return {checks,task:batch.task,confirmed:false}
+})
+// A finished task no longer has a trial panel. Keep its execution
+// reachable here, including authorized work dispatched to a Bot.
+const historyTasks = computed(() => {
+  if (!props.local || selecting.value || integrated.value || !active.value?.valid) return []
+  const ids=new Set(evidenceTasks.value.map(item=>item.task))
+  for (const row of rows.value) {
+    if (row.run?.task) ids.add(row.run.task)
+    for (const task of row.work) if (task.stage==='已结束' && !task.deliveryHistory) ids.add(task.id)
+  }
+  for (const {task} of openTasks.value) ids.delete(task.id)
+  if (selectedRecheck.value) for (const {task} of splitRechecks(selectedRecheck.value).trials) ids.delete(task.id)
+  return props.board.tasks.filter(task=>ids.has(task.id) && task.scope?.spec===props.reader.specId &&
+    task.scope.version===props.reader.version && !task.hidden && !task.unsynced)
+})
 const feedback = computed(() => {
   if (!canStart.value || filtering.value) return undefined
   const pending = rows.value.filter(r=>r.run && experienceRole(r.run) && !r.run.experienceRecorded)
@@ -281,6 +358,37 @@ const actions = computed(() => {
   if (!group?.valid || !canStart.value || !props.delivery || !group.hits.length) return
   return editionActions(group.hits, props.delivery, false, group.fr.id, group.hits.length !== group.rows.length || group.blocked)
 })
+// The preview and the command are derived from exactly the same visible
+// conditions. Never silently include another requirement or a filtered row.
+const scenarios = computed(() => {
+  if (!canStart.value || !active.value?.valid || active.value.blocked || selecting.value &&
+      (outside.value.length || selected.value.some(id=>!rows.value.some(r=>r.c.id===id)))) return []
+  return rows.value.flatMap(row=>{
+    if (!available(row) || (selecting.value ? !selected.value.includes(row.c.id) :
+        defaults.value && !defaults.value.has(row.c.id) && !held(row))) return []
+    const fact=inventory.value.get(row.c.id)
+    if (!fact?.scenario || fact.priorOpen || fact.action!=='create' || fact.reviewIssue || fact.observations ||
+        (!fact.scenarioToken && (fact.scenario.kind==='local' || fact.scenario.kind==='service'))) return []
+    return [{ac:row.c,plan:fact.scenario,token:fact.scenarioToken}]
+  })
+})
+const autoChecks = computed(()=>scenarios.value.flatMap(({ac,token})=>token ? [{clause:ac.id,token}] : []))
+const hasAutomatic = computed(()=>!!autoChecks.value.length && autoChecks.value.length<=200)
+function startScenarios(clause?:string) {
+  const checks=autoChecks.value.filter(c=>!clause || clause===c.clause)
+  const requirement=activeRequirement.value
+  if (!requirement || props.busy || !checks.length || checks.length>200) return
+  emit('progress',{action:'scenarios',requirement,checks})
+}
+const startSelf = computed(() => {
+  if (!canStart.value || props.delivery?.receiver !== null || !active.value?.valid ||
+      !['retain','channel'].includes(actions.value?.primary?.intent.action ?? '')) return
+  const items = rows.value.filter(r => available(r) && !inventory.value.get(r.c.id)?.priorOpen &&
+    (!defaults.value || defaults.value.has(r.c.id) || held(r)))
+  if (!items.length || items.length > 200) return
+  const start = selfAction(items)
+  return { ...start, label:start.intent.resume ? start.label : '我来验收 ' + items.length + ' 条' }
+})
 function scrollToCurrent() {
   side.value?.querySelector<HTMLElement>('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
 }
@@ -348,7 +456,7 @@ function command(action: 'history', run: ProgressRun) {
 </script>
 <template>
   <div class="requirements-workspace">
-    <div class="requirements-layout" :class="{ 'show-list': mobileList }" @keydown.esc="cancelSelection">
+    <div class="requirements-layout" :class="{ 'show-list': mobileList, single: groups.length===1 && total===1 }" @keydown.esc="cancelSelection">
       <aside ref="side" class="requirements" aria-label="需求列表">
         <div class="searchbox">
           <Search />
@@ -389,18 +497,24 @@ function command(action: 'history', run: ProgressRun) {
         <Button v-if="filtering" variant="outline" @click="clearFilters()">显示全部需求</Button>
         <Button variant="ghost" class="mobile-back" @click="openList()">查看需求<ChevronDown /></Button>
       </section>
-      <section v-else ref="pane" class="focus-pane" :aria-label="active.fr.title">
+      <section v-else ref="pane" class="focus-pane" :class="{ integrated: !!integrated }" :aria-label="active.fr.title">
+        <div class="requirement-content">
+        <div class="overview">
         <div class="eyebrow">
           <Button variant="ghost" class="mobile-back" @click="openList()"><ListFilter />需求列表</Button>
           <span v-if="active.valid">{{ active.fr.id }}</span>
           <b v-if="active.valid && known" :class="{green:active.state==='已通过',warn:active.state==='未通过'}">{{ active.state }}</b>
-          <span v-if="active.valid && known && active.rows.length">条件 {{ active.passed }}/{{ active.rows.length }} 条通过</span>
+          <span v-if="active.valid && known && active.rows.length && !integrated && active.state!=='已通过'">已通过 {{ active.passed }}/{{ active.rows.length }} 条</span>
+          <span v-if="active.valid && known && active.pendingReview && active.pendingReview!==active.rows.length">
+            {{ active.pendingReview }} 条实测待核对
+          </span>
           <span v-if="planned">我的计划覆盖 {{planned}} 条 · 仅自己可见</span>
           <Button v-if="filtering" class="mobile-back" variant="ghost" @click="clearFilters(false)"><X />清除筛选</Button>
         </div>
         <div class="requirement-title">
           <h2 tabindex="-1">{{ active.fr.title }}</h2>
-          <ProgressAction v-if="actions?.primary" :action="actions.primary" :busy="busy || selecting" @progress="emit('progress',$event)" />
+          <Button v-if="startSelf && !hasAutomatic" :disabled="busy || selecting" @click="emit('progress', startSelf.intent)">{{ startSelf.label }}</Button>
+          <ProgressAction v-else-if="actions?.primary && !hasAutomatic" :action="actions.primary" :busy="busy || selecting" @progress="emit('progress',$event)" />
           <ProgressAction v-if="actions?.pause" :action="actions.pause" :busy="busy" @progress="emit('progress',$event)" />
         </div>
         <p v-if="goal || section" class="goal">{{ longGoal && !fullGoal ? goal.slice(0,200)+'…' : goal }}
@@ -409,18 +523,48 @@ function command(action: 'history', run: ProgressRun) {
           </button>
           <button v-if="section" class="subtle" @click="emit('source',reader.specId,active.fr.id,undefined,section)">查看完整规则与例外<ChevronRight /></button>
         </p>
-        <div v-if="evidenceTasks.length" class="tools">
-          <Button v-for="item in evidenceTasks" :key="item.task" variant="outline" :disabled="busy"
+        <ScenarioOverview v-if="scenarios.length" :key="reader.version+active.fr.id" :items="scenarios" :busy="busy"
+          @start="startScenarios()" />
+        </div>
+        <RecheckPanel v-if="selectedRecheck" class="review-next" :integrated="!!integrated" :scope="selectedRecheck" :reader="reader" :busy="busy"
+          :with-assistant="canDelegate(selectedRecheck, delivery?.receiver)"
+          @open="emit('open',$event)" @refresh="emit('progress',{action:'checkResults',clauses:$event})"
+          @verify="emit('progress',{action:'recheck',clauses:$event,requirement:activeRequirement})" />
+        <aside v-else-if="integrated?.confirmed" class="review-next reviewed-summary" aria-label="验收结果">
+          <div class="tools">
+            <button class="subtle" @click="emit('open',integrated.task.id,'review')">
+              任务 #{{ integrated.task.number }} · 已完成<ChevronRight aria-hidden="true" />
+            </button>
+            <ExecutionLink :task="integrated.task" />
+          </div>
+          <b><CircleCheck aria-hidden="true" />{{integrated.checks.size}} 条已确认</b>
+          <p>展开清单中的任一条，可对照预期和实测结果。</p>
+        </aside>
+        <div class="criteria">
+        <div v-for="{task, complete} in openTasks" :key="task.id" class="next-step" :class="{ready:complete}">
+          <button type="button" class="subtle" @click="emit('open',task.id)">任务 #{{ task.number }} · {{ workStatus(task) }}<ChevronRight /></button>
+          <template v-if="complete">
+            <span>实测已齐，逐条核对后计入验收。</span>
+            <Button :disabled="busy" @click="emit('progress',{action:'finishReview',task:task.id,revision:task.revision})">
+              完成任务并核对 {{ task.scope!.clauses.length }} 条实测<ChevronRight />
+            </Button>
+          </template>
+          <span v-else class="task-next">{{ task.next }}</span>
+          <ExecutionLink :task="task" />
+        </div>
+        <div v-if="evidenceTasks.length && !integrated?.confirmed" class="tools review-next">
+          <Button v-for="item in evidenceTasks" :key="item.task" :variant="item.ready && !selectedRecheck ? 'default' : 'outline'" :disabled="busy"
             @click="emit('open', item.task, 'review')">
             #{{ item.number }} · {{ item.ready ? '核对工程实测 '+item.ready+' 条' : item.experience ? '记录体验' : '查看工程实测' }}<ChevronRight />
           </Button>
-          <small v-if="evidenceTasks.some(item=>item.reviewed)">采信仅计入实测，签收状态不变。</small>
+          <small v-if="evidenceTasks.some(item=>item.experience)">实测已确认，体验意见单独记录。</small>
+          <small v-else-if="evidenceTasks.some(item=>item.reviewed)">实测已确认，签收状态不变。</small>
         </div>
-        <RequirementFacts v-if="active.valid" :key="reader.specId + active.fr.id" :reader="reader" :board="board"
-          :fr="active.fr.id" :rows="active.rows" :blocked="active.blocked"
-          @open="emit('open',$event)" @source="(id,clause,fact)=>emit('source',id,clause,fact)" />
+        <div v-if="historyTasks.length" class="tools previous-executions">
+          <ExecutionLink v-for="task in historyTasks" :key="task.id" :task="task" :numbered="historyTasks.length>1" />
+        </div>
         <p v-if="active.blocked" class="warn">本需求有编号或关联待核对，请查看规格原文。</p>
-        <div v-if="active.valid && known && (scopeStats.length>1 || status)" class="section-title">
+        <div v-if="active.valid && known && !integrated && (scopeStats.length>1 || status)" class="section-title">
           <div class="scope-status" role="status">
             <button v-for="part in compactStats && !allStates ? focusStats : scopeStats" :key="part.label" :data-state="part.label"
               :disabled="!!search && !matchesClause(active.fr) && !active.rows.some(r=>relevant(r) && matchesState(r,part.label))"
@@ -436,7 +580,7 @@ function command(action: 'history', run: ProgressRun) {
           <span role="status">{{summary}}</span>
           <button v-if="feedback" class="subtle" :disabled="busy || selecting" @click="emit('progress',{action:'finding',runs:[feedback.id]})">记录体验</button>
         </div>
-        <div v-if="heldGroup" class="next-step">
+        <div v-if="heldGroup && !startSelf && !hasAutomatic" class="next-step">
           <Clock3 aria-hidden="true" />
           <span>暂无可运行测试的频道成员，已保留待验范围。</span>
           <button v-if="actions?.primary?.intent.action!=='channel'" class="subtle channel-action" :disabled="busy" @click="emit('progress',{action:'channel'})"><Settings2 aria-hidden="true" />配置频道</button>
@@ -444,13 +588,11 @@ function command(action: 'history', run: ProgressRun) {
             {{heldGroup.label}} · {{heldGroup.intent.clauses.length===1 ? heldGroup.intent.clauses[0] : '待配置 '+heldGroup.intent.clauses.length+' 条'}}
           </button>
         </div>
-        <div v-else-if="canStart && delivery?.receiver===null && rows.some(available) && !rows.some(held)" class="next-step">
-          <CircleAlert aria-hidden="true" />
-          <span>暂无可运行测试的频道成员。可由本人先处理。</span>
+        <div v-else-if="canStart && !scenarios.length && delivery?.receiver===null && rows.some(available)" class="tools optional-channel">
           <button class="subtle channel-action" :disabled="busy" @click="emit('progress',{action:'channel'})"><Settings2 aria-hidden="true" />配置频道</button>
         </div>
         <div class="section-title checks-title">
-          <h3>验收条件 <small>{{ rows.length===active.rows.length ? rows.length : '筛选出 '+rows.length+' 条' }}</small></h3>
+          <h3>{{ integrated ? '体验清单' : '验收条件' }} <small>{{ rows.length===active.rows.length ? rows.length : '筛选出 '+rows.length+' 条' }}</small></h3>
           <button v-if="canWrite && selectable.length" ref="modeButton" class="subtle scope-action" :class="{choosing:selecting}" @click="chooseScope">
             <ListChecks aria-hidden="true" />{{ !selecting ? '选择范围' : allSelected ? '取消本组' : '全选本组' }}
           </button>
@@ -470,7 +612,7 @@ function command(action: 'history', run: ProgressRun) {
                 <span class="criterion">
                   <b>{{ row.c.title }}<small v-if="(row.c.frRefs?.length ?? 0)>1"> · 共享</small>
                     <small v-if="row.valid && defaults && !defaults.has(row.c.id)"> · 采用范围待核对</small>
-                    <small v-if="previews.has(row.c.id)"> · {{ previews.get(row.c.id)?.label }}</small>
+                    <small v-if="!integrated && previews.has(row.c.id) && !row.measured"> · {{ previews.get(row.c.id)?.label }}</small>
                     <small v-if="inventory.get(row.c.id)?.priorOpen"> · 原版任务未结束</small></b>
                   <span v-if="!expanded.includes(row.c.id) && describe(row.c) && describe(row.c)!==row.c.title">{{ describe(row.c) }}</span>
                 </span>
@@ -479,20 +621,19 @@ function command(action: 'history', run: ProgressRun) {
               </button>
             </CollapsibleTrigger>
             <CollapsibleContent class="points">
-              <template v-if="verificationContext(row.c).steps && verificationContext(row.c).steps!==describe(row.c)">
-                <small>前提与操作</small><p>{{verificationContext(row.c).steps}}</p>
-              </template>
-              <template v-if="verificationContext(row.c).points.length>1">
-                <small>预期结果 · 需逐项核实</small>
-                <p v-for="(point,index) in verificationContext(row.c).points" :key="index">{{ point }}</p>
-              </template>
-              <template v-else-if="describe(row.c)"><small>预期结果</small><p>{{ describe(row.c) }}</p></template>
-              <template v-if="verificationContext(row.c).method">
-                <small>验收方式</small><p>{{verificationContext(row.c).method}}</p>
-              </template>
-              <template v-if="verificationContext(row.c).boundary">
-                <small>验证范围</small><p>{{verificationContext(row.c).boundary}}</p>
-              </template>
+              <dl class="check-steps">
+                <template v-if="verificationContext(row.c).steps && verificationContext(row.c).steps!==describe(row.c)">
+                  <dt>前提与操作</dt><dd>{{verificationContext(row.c).steps}}</dd>
+                </template>
+                <template v-if="verificationContext(row.c).points.length>1">
+                  <dt>预期结果</dt>
+                  <dd><ol><li v-for="(point,index) in verificationContext(row.c).points" :key="index">{{ point }}</li></ol></dd>
+                </template>
+                <template v-else-if="describe(row.c)"><dt>预期结果</dt><dd>{{ describe(row.c) }}</dd></template>
+                <template v-if="verificationContext(row.c).method || verificationContext(row.c).boundary">
+                  <dt>验收方式</dt><dd>{{[verificationContext(row.c).method,verificationContext(row.c).boundary].filter(Boolean).join(' · ')}}</dd>
+                </template>
+              </dl>
               <p v-if="verificationContext(row.c).invalid" class="warn">验证范围或环境要求不明确，请核对约定。</p>
               <div v-for="note in notes(row)" :key="note.label" class="finding">
                 <b>{{note.label}} · 任务 #{{work(row)?.number}}</b>
@@ -507,12 +648,17 @@ function command(action: 'history', run: ProgressRun) {
                 <Button v-for="link in reviewLinks(row,board,reader)" :key="link.id+link.target" variant="outline"
                   @click="emit('open',link.id,link.target)">{{ link.label }}</Button>
               </div>
-              <p v-if="previews.has(row.c.id)" class="quiet">验收预览 · {{ previews.get(row.c.id)?.reason }}</p>
+              <template v-if="integrated?.checks.has(row.c.id)">
+                <p v-if="integrated.checks.get(row.c.id)?.service" class="reading">
+                  实测结果　{{ integrated.checks.get(row.c.id)?.service?.observation }}
+                </p>
+                <TrialDetails :trial="integrated.checks.get(row.c.id)!" :clause="row.c.id" />
+              </template>
+              <p v-else-if="previews.has(row.c.id)" class="quiet">验收预览 · {{ previews.get(row.c.id)?.reason }}</p>
               <p v-if="inventory.get(row.c.id)?.priorOpen" class="quiet">本条在原版已有未结束任务，可展开需求摘要回查。明确需要时可在本版单独补验。</p>
               <p v-if="row.experience" class="quiet">{{ row.reason }}</p>
               <p v-if="obstacle(row)" class="warn">{{ obstacle(row) }}</p>
-              <p v-if="phase(row)===reviewedLabel" class="quiet">已保留本人核对结果。需要正式验收时可单独补验，不会重复安排本人工作。</p>
-              <p v-if="manualWork(row)?.stage==='等待中'" class="excerpt">{{manualWork(row)?.next}}</p>
+              <p v-if="!integrated?.confirmed && phase(row)===reviewedLabel" class="quiet">已保留本人核对结果。需要正式验收时可单独补验，不会重复安排本人工作。</p>
               <div v-if="row.valid && observations.has(row.c.id)" class="tools references">
                 <span>原始实测 {{ observations.get(row.c.id)?.size }} 条</span>
                 <button v-for="fact in observations.get(row.c.id)?.values()" :key="fact.id" class="subtle"
@@ -533,6 +679,8 @@ function command(action: 'history', run: ProgressRun) {
                 <Button v-else-if="row.run && canStart && rows.length>1 && recheckHeld(row.run)" variant="outline" :disabled="busy"
                   @click="emit('progress',{action:'resume',runs:[row.run.id]})">{{row.run.currentTarget ? '按当前 Home 验收' : '修复后复验'}}</Button>
                 <Button v-if="row.run" variant="outline" @click="command('history',row.run)">执行依据</Button>
+                <Button v-else-if="autoChecks.some(c=>c.clause===row.c.id)" variant="outline" :disabled="busy"
+                  @click="startScenarios(row.c.id)">只验证此项</Button>
                 <template v-else-if="available(row) && delivery">
                   <Button v-if="!delivery.preparation?.clauses.includes(row.c.id) || delivery.receiver!==null" variant="outline" :disabled="busy"
                     @click="emit('progress',verificationAction([row.c.id],delivery,'验收此项',activeRequirement,true).intent)">
@@ -540,15 +688,14 @@ function command(action: 'history', run: ProgressRun) {
                   </Button>
                   <Button variant="outline" :disabled="busy" @click="emit('progress',selfAction([row],true).intent)">{{selfAction([row],true).label}}</Button>
                 </template>
-                <Button v-else-if="manualWork(row)" variant="outline" @click="emit('open',manualWork(row)!.id)">{{manualWork(row)?.responsibility==='本人处理' ? '查看本人任务' : '查看原任务'}}</Button>
                 <Button variant="ghost" @click="emit('clause',row.c.id)">原文与关联工作</Button>
                 <ClauseActions v-if="!local && canWrite && row.valid" :label="row.c.id" @choose="emit('single',$event,row.c.id)" />
               </div>
-              <div v-if="row.work.length || row.plans.length || (row.c.frRefs?.length ?? 0)>1" class="tools references">
+              <div v-if="row.work.some(t=>t.id!==integrated?.task.id) || row.plans.length || (row.c.frRefs?.length ?? 0)>1" class="tools references">
                 <button v-for="plan in row.plans" :key="plan.id" class="subtle" @click="emit('open',plan.id)">
                   我的计划 #{{plan.number}} · {{workStatus(plan)}}
                 </button>
-                <button v-for="work in row.work" :key="work.id" class="subtle" @click="emit('open',work.id)">
+                <button v-for="work in row.work.filter(t=>t.id!==integrated?.task.id)" :key="work.id" class="subtle" @click="emit('open',work.id)">
                   {{ work.originLink?.title }} #{{ work.number }} · {{ work.deliveryHistory ? '历史关联' : work.id===row.run?.task ? '当前任务' : workStatus(work) }}
                 </button>
                 <button v-for="id in row.c.frRefs?.filter(x=>x!==active?.fr.id && groups.some(g=>g.fr.id===x))"
@@ -557,6 +704,11 @@ function command(action: 'history', run: ProgressRun) {
             </CollapsibleContent>
           </Collapsible>
         </div>
+        <RequirementFacts v-if="active.valid" :key="reader.specId + active.fr.id" :reader="reader" :board="board"
+          :fr="active.fr.id" :rows="active.rows" :blocked="active.blocked"
+          @open="emit('open',$event)" @source="(id,clause,fact)=>emit('source',id,clause,fact)" />
+        </div>
+        </div>
       </section>
       <div v-if="selecting" class="selection-bar" role="group" aria-label="批量操作">
         <div class="tools selection-info">
@@ -564,15 +716,18 @@ function command(action: 'history', run: ProgressRun) {
             <b>已选 {{ selected.length }} 条</b>
             <Button v-if="outside.length" variant="ghost" @click="pick(selected.filter(id=>visible.has(id)))">移除筛选外 {{ outside.length }} 条</Button>
             <span v-else-if="selected.length>1000">每次最多 1000 条</span>
-            <span v-else-if="canStart && selected.length!==chosen.length">{{selected.length-chosen.length}} 条已有任务，不重复交办{{selected.length>200 ? '。个人计划最多选 200 条' : ''}}</span>
+            <span v-else-if="selectedRecheck">本需求 {{selectedRecheck.seen.size}} 条可在上方查看复验范围</span>
+            <span v-else-if="canStart && selected.length!==chosen.length">{{selected.length-chosen.length}} 条已有任务或依据，不重复交办{{selected.length>200 ? '。个人计划最多选 200 条' : ''}}</span>
             <span v-else-if="selected.length && selected.some(id=>!rows.some(r=>r.c.id===id))">本组 {{rows.filter(r=>selected.includes(r.c.id)).length}} 条，其余来自其他需求</span>
           </div>
           <Button variant="ghost" @click="cancelSelection()"><X aria-hidden="true" />取消选择</Button>
         </div>
         <div class="tools selection-actions">
-          <ProgressAction v-if="batch" :action="batch" :busy="busy" @progress="emit('progress',$event)" />
+          <Button v-if="hasAutomatic && autoChecks.length===selected.length" :disabled="busy"
+            @click="startScenarios()">自动验证所选 {{autoChecks.length}} 条</Button>
+          <ProgressAction v-else-if="batch" :action="batch" :busy="busy" @progress="emit('progress',$event)" />
           <Button v-else-if="!local" :disabled="busy || !selected.length || !!outside.length" @click="emit('compose','交办任务')">普通交办</Button>
-          <Button v-if="canVerify && chosen.length===selected.length && chosen.length<=200" variant="outline" :disabled="busy"
+          <Button v-if="canVerify && chosen.length===selected.length && chosen.length<=200 && !hasAutomatic" variant="outline" :disabled="busy"
             @click="emit('progress',selfAction(chosen).intent)">{{selfAction(chosen).label}}</Button>
           <Button v-if="selected.length && !outside.length && selected.length<=200" variant="ghost" :disabled="busy"
             @click="emit('compose','建个人计划')">建个人计划</Button>

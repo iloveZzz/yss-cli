@@ -48,7 +48,8 @@ export function registerProgressDetails(app: Express, ctx: Services, path: strin
       const skipped: string[] = []
       const retained: string[] = []
       const accepted = command ? await submit(req, key, allowed, command, view.projectId, skipped, retained) : undefined
-      if (command?.action === 'associate' || command?.action === 'review') allowed = await readableProjects(ctx, req)
+      if (command?.action === 'associate' || command?.action === 'review' || command?.action === 'measure' || command?.action === 'trial')
+        allowed = await readableProjects(ctx, req)
       const access = interactiveWorkspaceAccess(ctx, req)
       if (!access) inaccessible()
       const response: ProgressView = {

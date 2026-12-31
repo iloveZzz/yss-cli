@@ -5,11 +5,12 @@ import { AlignLeft, ArrowLeft, ArrowUpRight, BookOpenCheck, CheckSquare, Chevron
   FileText, GitFork, Link2, ListTree, Quote, TextSearch } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import MarkdownReading from '@/components/MarkdownReading.vue'
-import { expectedResult, requirementBody } from '@yss/protocol/acceptance-criteria'
+import { acceptanceMethod, expectedResult, removed, requirementBody } from '@yss/protocol/acceptance-criteria'
 import { matchesReaderText } from '@yss/protocol/spec-reader'
 import ClauseSummary from './ClauseSummary.vue'
 import type { Clause, Reader, SourceMention } from '@/services/spec-reader'
 import { acceptanceFields, fields, label, topic, sourceLinks, transitions } from '../schemas/clauses'
+import { clauseImpact, type ClauseFilter } from '../schemas/clause-impact'
 import { groupOf, type Question } from '../schemas/playbook'
 import ClauseTransitions from './ClauseTransitions.vue'
 import ReaderSearch from './ReaderSearch.vue'
@@ -36,20 +37,33 @@ const detail = ref<HTMLElement>()
 const { width } = useElementSize(panel)
 const narrow = computed(() => width.value > 0 && width.value < 720)
 const single = ref(!!props.focus)
-const history = ref<{ id: string; scroll: number; reading: number; filter: string; via: string }[]>([])
+const history = ref<{ id: string; scroll: number; reading: number; filter: string; view: ClauseFilter; via: string }[]>([])
+const view = ref<ClauseFilter>('all')
+const impact = computed(() => clauseImpact(props.doc))
+const filters = computed(() => {
+  const counts = impact.value[kind.value]
+  return ([
+    { id: 'impact', label: '变化相关', count: counts.impact },
+    { id: 'shared', label: '共享', count: counts.shared },
+    { id: 'review', label: '待核对', count: counts.review },
+  ] as const).filter(item => item.count || item.id === view.value)
+})
 const fr = computed(() => kind.value === 'frs')
 const all = computed(() => [...props.doc.frs, ...props.doc.acs])
 const keyword = computed(() => queries.value[kind.value].trim().toLowerCase())
 const issues = computed(() => (props.doc.issues ?? []).filter(row => row.dimension === (fr.value ? 'fr' : 'ac') &&
   (!keyword.value || matchesReaderText([row.message, row.excerpt].join(' '), keyword.value))))
 const duplicates = computed(() => issues.value.filter(row => row.kind === 'duplicateAc' || row.kind === 'duplicateFr').length)
+const uncounted = computed(() => issues.value.filter(row => row.kind === 'malformedAc' || row.kind === 'malformedFr').length)
+const otherIssues = computed(() => props.doc.issues?.filter(row => row.dimension === (fr.value ? 'ac' : 'fr')).length)
 const matches = computed(() => {
   const extra = new Set(issues.value.map(row => row.clauseId))
   const match = (c:Clause) => matchesReaderText([c.id, c.title, c.summary].join(' '), keyword.value)
   if (fr.value && keyword.value) {
     for (const ac of props.doc.acs) if (match(ac)) ac.frRefs?.forEach(id => extra.add(id))
   }
-  return props.doc[kind.value].filter(c => !keyword.value || extra.has(c.id) || match(c))
+  const scope = view.value === 'all' ? undefined : impact.value[view.value]
+  return props.doc[kind.value].filter(c => (!scope || scope.has(c.id)) && (!keyword.value || extra.has(c.id) || match(c)))
 })
 const selectedId = computed(() => selected.value[kind.value])
 const current = computed(() => selectedId.value
@@ -63,12 +77,30 @@ watch([current, selectedId], ([row, id]) => {
 const unavailable = computed(() => {
   if (!selectedId.value || current.value) return ''
   return props.doc[kind.value].some(row => row.id === selectedId.value)
-    ? `${selectedId.value} 已不符合当前搜索条件。`
+    ? `${selectedId.value} 已不符合当前筛选条件。`
     : `${selectedId.value} 已移除，请重新选择条款。`
 })
 const related = computed(() => !current.value ? [] : fr.value
   ? props.doc.acs.filter(ac => ac.frRefs?.includes(current.value!.id))
   : props.doc.frs.filter(row => current.value!.frRefs?.includes(row.id)))
+const currentNote = computed(() => {
+  const row = current.value
+  if (!row) return ''
+  const message = [impact.value.impact.get(row.id)]
+  if (fr.value) {
+    const shared = related.value.filter(ac => impact.value.shared.has(ac.id)).length
+    if (shared) message.push(related.value.length + ' 条验收条件，其中 ' + shared + ' 条与其他需求共享')
+    if (!related.value.length) message.push('还未读到明确对应的验收条件')
+  } else if (removed(row)) message.push('已移出本期范围')
+  else {
+    const method = acceptanceMethod(row)
+    if (method.kind === 'both') message.push('需实测，并由' + method.role + '体验')
+    if (method.kind === 'human') message.push('由' + method.role + '体验')
+    if (method.kind === 'unresolved') message.push('验收方式待核对')
+    if (related.value.length > 1) message.push('由 ' + related.value.length + ' 项需求共享，只计一条验收条件')
+  }
+  return message.filter(Boolean).join(' · ')
+})
 const decisions = computed(() => props.doc.evidence.filter(row =>
   current.value && row.clauses.includes(current.value.id) && groupOf(row) === '业务决定'))
 const documentPath = computed(() => props.local ? props.doc.sourcePath : undefined)
@@ -96,6 +128,7 @@ function findRow() {
 }
 function select(row: Clause, read = true) {
   kind.value = props.doc.acs.includes(row) ? 'acs' : 'frs'
+  if (view.value !== 'all' && !impact.value[view.value].has(row.id)) view.value = 'all'
   if (!matches.value.some(item => item.id === row.id)) queries.value[kind.value] = ''
   selected.value[kind.value] = row.id
   single.value = read
@@ -115,7 +148,7 @@ function pick(row: Clause) {
 function follow(row: Clause) {
   if (!current.value) return
   history.value.push({ id: current.value.id, scroll: list.value?.scrollTop ?? 0,
-    reading: detail.value?.scrollTop ?? 0, filter: queries.value[kind.value], via: row.id })
+    reading: detail.value?.scrollTop ?? 0, filter: queries.value[kind.value], view: view.value, via: row.id })
   select(row)
   emit('select', row.id)
   nextTick(() => detail.value?.focus({ preventScroll:true }))
@@ -124,6 +157,7 @@ function back() {
   const entry = history.value.pop()
   const row = all.value.find(c => c.id === entry?.id)
   if (!entry || !row) return
+  view.value = entry.view
   select(row)
   queries.value[kind.value] = entry.filter
   emit('select', row.id)
@@ -136,6 +170,7 @@ function back() {
   })
 }
 function choose(next: Kind, clear = false) {
+  if (clear || (view.value !== 'all' && !impact.value[next][view.value])) view.value = 'all'
   kind.value = next
   if (clear) queries.value[next] = ''
   if (unavailable.value) selected.value[next] = ''
@@ -143,6 +178,10 @@ function choose(next: Kind, clear = false) {
   history.value = []
   emit('select', '')
   nextTick(() => findRow()?.scrollIntoView({ block: 'nearest' }))
+}
+function toggle(next: ClauseFilter) {
+  view.value = view.value === next ? 'all' : next
+  search(queries.value[kind.value])
 }
 function search(text: string) {
   queries.value[kind.value] = text
@@ -170,6 +209,7 @@ watch([() => props.focus, () => props.active], ([id, active]) => {
   if (row) select(row)
 }, { immediate: true })
 watch(() => props.doc, (next, previous) => {
+  if (view.value !== 'all' && !impact.value[kind.value][view.value]) view.value = 'all'
   if (unavailable.value) {
     single.value = false
   } else if (!props.doc[kind.value].length && all.value.length) {
@@ -188,16 +228,29 @@ watch(() => props.doc, (next, previous) => {
       <aside v-show="!narrow || !single || !current" class="clause-aside">
         <div class="clause-tools">
           <div class="switch-kind" role="group" aria-label="查找范围">
-            <button v-if="doc.frs.length || doc.text" type="button" :aria-pressed="fr" @click="choose('frs')"><ListTree />需求 {{ doc.frs.length }}</button>
-            <button v-if="doc.acs.length || doc.text" type="button" :aria-pressed="!fr" @click="choose('acs')"><CheckSquare />验收 {{ doc.acs.length }}</button>
+            <button v-if="doc.frs.length || doc.text || doc.issues?.some(i => i.dimension === 'fr')" type="button" :aria-pressed="fr" @click="choose('frs')"><ListTree />需求 {{ doc.frs.length }}</button>
+            <button v-if="doc.acs.length || doc.text || doc.issues?.some(i => i.dimension === 'ac')" type="button" :aria-pressed="!fr" @click="choose('acs')"><CheckSquare />验收 {{ doc.acs.length }}</button>
           </div>
           <ReaderSearch :model-value="queries[kind]" :active="active && (!narrow || !single)"
             :placeholder="fr ? '查找需求或验收条件' : '查找验收编号或内容'" @update:model-value="search" />
+          <div v-if="filters.length" class="clause-filters" role="group" aria-label="筛选当前条款">
+            <button v-for="item in filters" :key="item.id" type="button" :aria-pressed="view === item.id"
+              @click="toggle(item.id)">{{ item.label }} {{ item.count }}</button>
+          </div>
+          <button v-if="otherIssues" type="button" class="reader-link text-xs" @click="choose(fr ? 'acs' : 'frs', true)">
+            查看{{ fr ? '验收' : '需求' }}原文提示（{{ otherIssues }}）
+          </button>
           <p v-if="narrow && unavailable" class="text-muted-foreground" role="status">{{ unavailable }}</p>
         </div>
         <nav ref="list" class="reader-index" :aria-label="fr ? '需求列表' : '验收列表'">
-          <details v-if="issues.length" :key="kind + keyword" class="clause-issues" :open="!!keyword || !doc[kind].length">
-            <summary>原文提示 {{ issues.length }} 处<span v-if="duplicates"> · 同号 {{ duplicates }} 行</span></summary>
+          <p v-if="view === 'impact' || impact.omitted" class="clause-issues">
+            <template v-if="view === 'impact'">按原采用范围与本稿的明确关联提示复核，不代表验收结果。</template>
+            <template v-if="impact.omitted">原采用范围还有 {{ impact.omitted }} 条不在当前可读稿中，请核对原决定。</template>
+          </p>
+          <p v-if="view === 'review'" class="clause-issues">核对条款提示、缺少的对应关系、验收方式和未能查证的原采用条款。</p>
+          <details v-if="issues.length" :key="kind + keyword + view" class="clause-issues"
+            :open="!!keyword || !doc[kind].length || view === 'review' || issues.some(i => i.kind.startsWith('malformed'))">
+            <summary>原文提示 {{ issues.length }} 处<span v-if="uncounted"> · 未计入 {{ uncounted }} 行</span><span v-if="duplicates"> · 同号 {{ duplicates }} 行</span></summary>
             <section v-for="issue in issues" :key="issue.kind + issue.line + issue.message">
               <button v-if="doc.text" class="reader-link" type="button" @click="emit('source',issue.clauseId ?? '',issue.line)">定位第 {{ issue.line }} 行</button>
               <b>{{ issue.message }}</b>
@@ -224,6 +277,7 @@ watch(() => props.doc, (next, previous) => {
           <div class="min-w-0 flex-1">
             <div class="reader-meta"><span class="reader-code" :class="{ ac: !fr }">{{ current.id }}</span>{{ fr ? '功能需求' : '验收条件' }}</div>
             <h2>{{ label(current) }}</h2>
+            <p v-if="currentNote" class="mt-2 text-xs text-muted-foreground">{{ currentNote }}</p>
           </div>
           <div class="reader-actions">
             <AcceptanceBoard v-if="active && doc.version && !stale && (local || doc.projectId)"
@@ -278,6 +332,7 @@ watch(() => props.doc, (next, previous) => {
             <div v-if="related.length" class="related-list">
               <button v-for="row in related" :key="row.id" type="button" :data-related="row.id" @click="follow(row)">
                 <span class="reader-code" :class="{ ac:fr }">{{ row.id }}</span><span class="min-w-0 wrap-anywhere">{{ label(row) }}
+                  <small v-if="impact.impact.has(row.id)" class="block text-xs text-muted-foreground">{{ impact.impact.get(row.id) }}</small>
                   <small v-if="fr && expectedResult(row) && expectedResult(row)!==label(row)" class="block mt-1 text-xs text-muted-foreground">{{ expectedResult(row) }}</small>
                 </span><ChevronRight :size="14" />
               </button>

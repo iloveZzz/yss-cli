@@ -23,9 +23,11 @@ import { cliDefaultSkills, parseBundleSkillId, type CliBundleProfilePort, type C
 import {
   MAX_SKILL_FILE_BYTES,
   assetDigests,
+  borrowedReferences,
   combinedFingerprint,
   matchesBundleVersion,
   projectSkillReferences,
+  projectSupportFiles,
   readSkillVersion,
 } from '../../infrastructure/bot-skill-source.js'
 import { isSuppressedExternalCuaSkill } from '../../../execution-sandbox/index.js'
@@ -79,6 +81,7 @@ export const PROFILE_DEFAULT_SKILLS: Record<string, readonly string[]> = {
 }
 
 export interface DiscoveredBotSkill {
+  supportFiles?: Record<string, string | null>
   sourceFingerprint?: string
   assetDigests?: Record<string, string>
   limitation?: string
@@ -178,6 +181,7 @@ function discoverSkillFiles(
     return items
   }
   try {
+    const referenceOnly = borrowedReferences(realBaseRoot, allowed)
     for (const entry of importDir
       ? [{ name: importDir, isDirectory: () => true, isSymbolicLink: () => false }]
       : readdirSync(realSkillsDir, { withFileTypes: true })) {
@@ -186,6 +190,7 @@ function discoverSkillFiles(
       const entryDir = join(realSkillsDir, entry.name)
       const skillMd = join(entryDir, 'SKILL.md')
       if (!existsSync(skillMd)) {
+        if (projectId && !importDir && !entry.isSymbolicLink() && referenceOnly(entry.name)) continue
         unavailable(entry.name)
         continue
       }
@@ -235,6 +240,7 @@ function discoverSkillFiles(
           fingerprint: combinedFingerprint(version.fingerprint, references, assets),
           referenceDigests: references,
           assetDigests: assets,
+          supportFiles: projectId && !importDir ? projectSupportFiles(text, realBaseRoot, relPath, allowed) : undefined,
           content: text,
           ...(meta.disableModelInvocation ? { manualOnly: true } : {}),
         })
@@ -328,6 +334,7 @@ export function skillCatalog(
           fingerprint: combinedFingerprint(fp, resources?.references, resources?.assets),
           referenceDigests: resources?.references,
           assetDigests: resources?.assets,
+          supportFiles: resources?.support,
           limitation: resources ? undefined : '旧版 CLI 仅支持专项示例，其他引用需升级 CLI',
           reason,
           available: !reason,

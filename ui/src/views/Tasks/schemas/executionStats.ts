@@ -1,4 +1,5 @@
 import type { ProgressJob, ProgressRun, ProgressTrial, TestStart } from '@yss/protocol/board-progress'
+import type { Work } from '@yss/protocol/acceptance-board'
 
 export const launchReason:Record<TestStart['reason'],string> = {
   counterexample:'原反例复验', followUp:'新依据补验', browser:'浏览器现场复验',
@@ -13,11 +14,44 @@ type Problem = {
   receipts:Set<string>; runs:Map<string,string>
 }
 
+// Only structured records from the visible task and edition. A prompt, an
+// automatic follow-up or a limitation does not mean a person intervened.
+export function operatorStats(runs: ProgressRun[], tasks: Work[]) {
+  const byTask = new Map<string, Map<string, ProgressRun>>()
+  for (const run of runs) {
+    const group = byTask.get(run.task) ?? new Map<string, ProgressRun>()
+    group.set(run.id, run)
+    byTask.set(run.task, group)
+  }
+  let reviews = 0, answers = 0, observations = 0, experiences = 0, counterexamples = 0
+  for (const task of tasks) {
+    const group = byTask.get(task.id)
+    if (!group || !task.scope || task.hidden || task.unsynced || task.shared || task.deliveryHistory) continue
+    const clauses = new Set([...group.values()].map(r => r.clause))
+    const jobs = new Set([...group.values()].flatMap(r => r.jobs.flatMap(j => j.job ? [j.job] : [])))
+    for (const d of task.decisions) {
+      if (!d.answeredAt || !d.answer || d.invalid || d.previousRound) continue
+      if (d.review) {
+        if (d.review.version === task.scope.version && d.review.clauses.some(id => clauses.has(id))) reviews++
+      } else if (d.job && jobs.has(d.job)) answers++
+    }
+    for (const { at, finding } of task.log) {
+      if (!finding || finding.version !== task.scope.version) continue
+      const run = group.get(finding.run)
+      if (!run || run.clause !== finding.clause) continue
+      if (finding.category === 'counterexample') counterexamples++
+      else if (run.experienceRecorded && at >= run.updated) experiences++
+      else observations++
+    }
+  }
+  return { reviews, answers, observations, experiences, counterexamples }
+}
+
 // A receipt can be cited by several ACs. Launches, original jobs and error
 // occurrences each have their own identity, independent of the task number.
 export function executionStats(runs:ProgressRun[]) {
   const jobs=new Map<string,{run:string; clause:string; dispatch:ProgressJob['dispatch']; job:string}>()
-  const receipts=new Set<string>(), legacy=new Map<string,string>()
+  const receipts=new Set<string>(), legacy=new Map<string,string>(), reusedRecords=new Set<string>()
   const groups=new Map<string,Problem>()
   const starts=runs.flatMap(run=>(run.testStarts ?? []).map(s=>({...s,run:run.id,clause:run.clause})))
     .sort((a,b)=>a.at.localeCompare(b.at))
@@ -28,7 +62,8 @@ export function executionStats(runs:ProgressRun[]) {
     first.set(start.key,start)
     return []
   })
-  let reused=0,cases=0,intercepted=0
+  const rechecks = repeats.filter(({ start }) => start.reason === 'counterexample' || start.reason === 'followUp')
+  let cases=0,intercepted=0
   for (const run of runs) {
     for (const job of run.jobs) {
       if (job.intercepted && !job.sharedFrom) intercepted++
@@ -37,7 +72,7 @@ export function executionStats(runs:ProgressRun[]) {
     }
     for (const {trial,receipt,combination,stage} of run.evidence) {
       if (!trial || !receipt) continue
-      if (trial.reused) reused++
+      if (trial.reused) reusedRecords.add(JSON.stringify([run.clause, combination, trial.key, receipt]))
       if (!trial.via && !trial.reused) legacy.set(receipt,trial.key)
       if (!receipts.has(receipt)) cases+=trial.total
       receipts.add(receipt)
@@ -54,7 +89,8 @@ export function executionStats(runs:ProgressRun[]) {
     }
   }
   const reviews=[...jobs.values()].filter(j=>j.dispatch!=='noModel')
-  return {count:receipts.size,cases,reused,legacy:legacy.size,starts,repeats,intercepted,
+  return {count:receipts.size,cases,reused:reusedRecords.size,legacy:legacy.size,starts,repeats,intercepted,
+    rechecks: rechecks.length, otherRepeats: repeats.length - rechecks.length,
     legacyRepeats:legacy.size-new Set(legacy.values()).size,
     mismatches:reviews.filter(j=>j.dispatch==='mismatch'),
     unknown:reviews.filter(j=>!j.dispatch).length,

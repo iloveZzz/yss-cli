@@ -186,6 +186,7 @@ export type Preparation = {
 type ProofFile = { path: string; sha256: string }
 export type ExperienceNote = { at: string; observation: string }
 export type ProjectCheck = {
+  localTrial?: TrialResult
   references?: { source: string; title: string }[]
   referenceChanged?: boolean
   commits?: { original: string; current: string }
@@ -254,8 +255,89 @@ export type EvidencePreview = {
     original?: string; current?: string
   }
 }
+export type ManualMeasurement = {
+  clause: string
+  token: string
+  environment: string
+  observation: string
+  original: string
+  result: 'passed' | 'failed'
+  confirmed: true
+}
+/** Read-only preview. Never an execution instruction or a previous verdict. */
+export type VerificationScenario = {
+  kind: 'local' | 'service' | 'experience' | 'uncovered'
+  via?: 'label' | 'title' | 'outcome' | 'steps' | 'checklist' | 'table' | 'reused' | 'composed' | 'provider' | 'generated' | 'library'
+  generated?: { target:'函数'|'页面'|'接口'; source?:'边界值'|'规格样例'|'计算规则'; assertions:number; saved?:boolean }
+  count: number
+  entries: number
+  examples?: string[]
+  note?: string
+  role?: string
+}
+
+/** The server chooses the projects and entry points. An execution receipt is
+ * never a business decision, including after the last technical check. */
+export type TrialResult = {
+  scenario?: VerificationScenario
+  state: 'available' | 'ready' | 'service' | 'failed' | 'blocked' | 'reported'
+  /** Only a previous, explicit grant for this still-open assignment can schedule another local run. */
+  following?: boolean
+  serviceStarted?: string
+  localService?: {
+    phase: 'queued' | 'preparing' | 'database' | 'server' | 'interaction' | 'cleanup' | 'retry' | 'paused' | 'unavailable'
+    issue?: string
+    retryAt?: string
+  }
+  token: string
+  /** Stable across automatic service queue transitions, never accepted as a result token. */
+  experienceToken?: string
+  scope: '本地交互' | '真实服务'
+  at?: string
+  cases?: string[]
+  detail?: string
+  service?: ServiceReading
+  previous?: string
+  sources: { entry: string; head: string; files: number; changes: number }[]
+}
+export type ServiceReading = {
+  at: string
+  environment: string; observation: string; result: 'passed' | 'failed'
+  samples: { action: string; status: number; readback: string }[]
+}
+export type TrialSelection = { clause: string; token: string }
+export type TrialCommand =
+  | { kind:'start'; requirement:string; checks:TrialSelection[] }
+  | { kind: 'run'; checks: TrialSelection[]; follow?: boolean }
+  | { kind: 'automatic'; checks: TrialSelection[] }
+  | { kind: 'confirm' | 'pause' | 'follow'; checks: TrialSelection[] }
+  | { kind: 'report'; check: TrialSelection; observation: string }
+  | { kind: 'claim' | 'release'; check: TrialSelection; job: string }
+  | { kind: 'verify'; check: TrialSelection }
+  | { kind: 'retry'; check: TrialSelection }
+  | { kind: 'service'; check: TrialSelection; job: string; reading: ServiceReading }
+/** One diagnostic per task, project and set of changed or unreadable files.
+ * It carries no receipt or execution authority. Each check retains its origin. */
+export type ProjectRecheck = {
+  task: string
+  revision: number
+  token: string
+  source: string
+  changed: string[]
+  unavailable: string[]
+  checks: {
+    clause: string; record: string; source?: string; failure?: string; requirements?: string[]
+    capture?: { token: string; project: string; scope: '本地交互' | '真实服务'; target?: string }
+    trial?: TrialResult
+  }[]
+}
 export type Inspection = {
+  /** A fresh preview for starting new, private work. No executable inputs. */
+  scenarioToken?:string
+  scenario?: VerificationScenario
+  trial?: TrialResult['state']
   preview?: EvidencePreview
+  recheck?: 'changed' | 'unavailable' | 'failed'
   /** Only present while the original and the scoped receipt still match. */
   reviewedAt?: string
   experience?: { role: string; measuredAt: string; recorded: boolean }
@@ -286,6 +368,7 @@ export type ProgressView = {
   otherPreparations?: { spec: string; version: string; count: number; retained?: number }[]
   preparation?: Preparation
   inspection?: Inspection[]
+  rechecks?: ProjectRecheck[]
   reviews?: ProjectReview[]
   recommended?: ProgressConfig
   authorizedClauses?: string[]
@@ -298,6 +381,10 @@ export type ProgressView = {
   notice?: string
 }
 export type ProgressRequest = {
+  trial?: TrialCommand
+  measurement?: ManualMeasurement
+  /** An explicit, bounded recheck. Revalidate the projected work and receiver before dispatch. */
+  recheck?: { tokens: Record<string, string>; channel: string; member: string }
   associations?: { revision: string; choices: string[] }
   saveProduct?: boolean
   productRevision?: string
@@ -312,7 +399,7 @@ export type ProgressRequest = {
   testGroup?: string
   channel?: string
   review?: ReviewChoice
-  action: 'review' | 'auto' | 'associate' | 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
+  action: 'trial' | 'measure' | 'review' | 'auto' | 'associate' | 'prepare' | 'withdraw' | 'start' | 'pause' | 'resume' | 'stop' | 'configure'
   scope?: ProgressScope
   config?: ProgressConfig
   runs?: string[]

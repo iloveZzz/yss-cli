@@ -1,4 +1,6 @@
 import { apiRequest } from './workbench'
+import type { ExecutionRequest, ExecutionView } from '@yss/protocol/acceptance-execution'
+import type { ExperienceRequest, ExperienceView } from '@yss/protocol/experience'
 import type { ProgressRequest, ProgressView, TrialReadback } from '@yss/protocol/board-progress'
 import type { BoardSnapshot, BoardCommand, BoardChannel, Proof } from '@yss/protocol/acceptance-board'
 export { isPrivatePlan } from '@yss/protocol/acceptance-board'
@@ -18,6 +20,11 @@ export type {
 export type ChannelSettings = Pick<BoardChannel, 'projects' | 'sync' | 'team' | 'defaultBot'> & { channel: string }
 const path = (team: string) => '/api/acceptance-board' + (team ? '?team=' + encodeURIComponent(team) : '')
 export const readBoard = (team: string, signal?: AbortSignal) => apiRequest<BoardSnapshot>(path(team), { signal })
+export const readExecution = (body:ExecutionRequest,signal:AbortSignal) =>
+  apiRequest<ExecutionView>('/api/acceptance-board/execution',{body,signal,retryUncertain:false,trackIntent:false})
+export const requestExperience = (body: ExperienceRequest, signal?: AbortSignal) =>
+  apiRequest<ExperienceView>('/api/acceptance-board/experience', { body, signal, retryUncertain:false, trackIntent:false })
+
 const progressPath = '/api/acceptance-board/progress'
 export const readProgress = (spec:string, version:string, signal?:AbortSignal) =>
   apiRequest<ProgressView>(progressPath + '?' + new URLSearchParams({spec, version}), { signal })

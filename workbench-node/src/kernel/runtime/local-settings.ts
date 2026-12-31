@@ -3,7 +3,7 @@ import { command, toolPath } from './process-exec.js'
 import { getDefaultAgentRuntimeRegistry } from '../../contexts/agent-runtime/index.js'
 import type { WorkbenchStore } from '../../store.js'
 
-function buildIdentity() {
+export function buildIdentity() {
   try {
     return JSON.parse(readFileSync(new URL('../../build-identity.json', import.meta.url), 'utf8'))
   } catch {

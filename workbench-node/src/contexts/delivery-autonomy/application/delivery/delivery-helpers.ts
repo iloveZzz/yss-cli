@@ -42,8 +42,10 @@ import {
   type InFlightRun,
   type ResolvedTarget,
   type StoredDeliveryTask,
-  type StoredFrozenRef
 } from '../bot-delivery-types.js'
+
+import { computeAcceptanceBasis, hasDeliveryJobReport } from './acceptance-basis.js'
+export { computeAcceptanceBasis, hasDeliveryJobReport }
 
 export interface DeliveryTeamBridgePort {
   verifyDeliveryManagement?: (task: StoredDeliveryTask) => Promise<void>
@@ -305,25 +307,6 @@ export function loadDeliveryJob(ctx: DeliveryRuntimeContext, jobId: string): Mod
   return raw ? recordedJob(raw) : null
 }
 
-export function hasDeliveryJobReport(ctx: Pick<DeliveryRuntimeContext, 'store'>, jobId: string): boolean {
-  let cursor = 0
-  for (;;) {
-    const events = ctx.store.eventsThrough(jobId, cursor, Number.MAX_SAFE_INTEGER)
-    const last = events[events.length - 1]
-    if (!last) return false
-    if (
-      events.some((evt) => {
-        if (evt.kind !== 'item/completed') return false
-        const item = evt.payload.item as Record<string, unknown> | undefined
-        return item?.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim().length > 0
-      })
-    ) {
-      return true
-    }
-    cursor = last.id
-  }
-}
-
 export async function resolveDeliverySource(ctx: DeliveryRuntimeContext, specId: string): Promise<{
   source: Record<string, unknown> & { specId: string, title: string, version: string }
   items: DeliveryAcceptanceItem[]
@@ -563,52 +546,6 @@ export function filterScopeItems(
     throw new WorkbenchError('INVALID_INPUT', '选定验收范围超过单轮可核对上限（48 项 / 12 KiB）。')
   }
   return filtered
-}
-
-export function computeAcceptanceBasis(
-  ctx: Pick<DeliveryRuntimeContext, 'store'>,
-  task: StoredDeliveryTask,
-  frozen: StoredFrozenRef,
-) {
-  const scope = currentScope(task)
-  const evidence = task.evidences.filter(row => row.revision === scope.revision && row.frozenId === frozen.id)
-  const missing = []
-  let readyAt = frozen.createdAt
-  for (const item of scope.items) {
-    const rows = evidence.filter(row => row.input.itemId === item.id)
-    const failed = rows.some(row => row.input.outcome === 'failed')
-    const valid = !failed && rows.findLast(row => row.input.outcome === 'passed' && row.input.kind
-      && isEvidenceBasisAvailable(ctx.store, row.id, frozen))
-    if (valid) {
-      // For new tasks an explicit experience requirement needs an operator observation.
-      const experience = scope.draft.purpose && /约定体验|体验签收|需人工体验/.test(item.text)
-      if (experience && !rows.some(row => row.basisKind === 'manualObservation' && row.input.outcome === 'passed'
-          && row.input.kind && isEvidenceBasisAvailable(ctx.store, row.id, frozen))) {
-        missing.push({ id: item.id, reason: '待体验' })
-        continue
-      }
-      if (experience && /客观实测/.test(item.text) && !rows.some(row => row.basisKind !== 'manualObservation'
-          && row.input.outcome === 'passed' && row.input.kind && isEvidenceBasisAvailable(ctx.store, row.id, frozen))) {
-        missing.push({ id: item.id, reason: '待客观实测' })
-        continue
-      }
-      if (valid.createdAt > readyAt) readyAt = valid.createdAt
-      continue
-    }
-    const outcome = failed ? 'failed' : rows.at(-1)?.input.outcome
-    const reason = outcome === 'passed' ? '逐项实测依据或原件缺失'
-      : outcome === 'failed' ? '验证失败'
-        : outcome === 'unverified' ? '待核实'
-          : outcome === 'notRun' ? '尚未执行'
-            : task.evidences.some(row => row.frozenId !== frozen.id && row.input.itemId === item.id && row.input.outcome === 'passed')
-              ? '仅有旧版凭证' : '尚未执行'
-    missing.push({ id: item.id, reason })
-  }
-  const reviewRequired = Boolean(scope.review || (scope.draft.purpose && scope.items.some(item => item.independentReview)))
-  const review = task.reviews.findLast(row => row.revision === scope.revision && row.frozenId === frozen.id)
-  const reviewClear = Boolean(review?.clear && hasDeliveryJobReport(ctx, review.jobId))
-  if (reviewClear && review && review.createdAt > readyAt) readyAt = review.createdAt
-  return { missing, reviewRequired, reviewClear, review, readyAt }
 }
 
 export function buildDeliveryTaskView(

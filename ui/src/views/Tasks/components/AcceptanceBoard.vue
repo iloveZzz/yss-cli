@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, shallowRef, watch, watchPostEffect } from 'vue'
+import { computed, nextTick, provide, reactive, ref, shallowRef, watch, watchPostEffect } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { Ellipsis, Inbox, Users, RefreshCw, Plus, SlidersHorizontal, ArrowLeft, X, LockKeyhole, ArrowUpRight } from '@lucide/vue'
 import SingleSelect from '@/components/SingleSelect.vue'
@@ -18,9 +18,14 @@ import { canManage, remainingSelection, useBoard, takeVerification } from '@/fea
 import { choices, names, progress, removed } from '../schemas/board'
 import ClauseActions from './ClauseActions.vue'
 import BoardRows from './BoardRows.vue'
+import ExecutionProcess from './ExecutionProcess.vue'
+import { taskExecution } from '../hooks/taskExecution'
 import ProgressDrawer from './ProgressDrawer.vue'
 import type { ProgressJob } from '@yss/protocol/board-progress'
 import { useBoardProgress } from '../hooks/useBoardProgress'
+import { provideExperience } from '../hooks/useExperience'
+import { recordMeasurement, submitTrial } from '../hooks/useRecheck'
+import { canDelegate, inspectionSummary, recheckScope, readyToReview, finishForReview } from '../schemas/recheck'
 import { controlRequest } from '@/features/acceptance-board'
 import ProgressAction from './ProgressAction.vue'
 import { editionActions, canReview, canRecord, progressLabel, promotableObservation, availableForVerification, verificationAction } from '../schemas/acceptance'
@@ -170,10 +175,7 @@ async function checkRequest() {
   if (id && cmd?.action.kind === 'finding') {
     await findingSaved(cmd.action,id,panel)
   }
-  if (id && cmd?.action.kind === 'stage') {
-    progressDrafts.delete(id)
-    if (taskId.value === id) nonce.value++
-  }
+  if (id && cmd?.action.kind === 'stage') await stageSaved(id)
   if (id && cmd?.action.kind === 'create') finishCreate(id, cmd.action, cmd.key)
   else if (id && ((cmd?.action.kind === 'move' && mode.value === '调整上级') ||
     (cmd?.action.kind === 'bind' && mode.value === '更正范围'))) returnToParent()
@@ -184,6 +186,25 @@ const taskId = ref('')
 const target = ref('')
 const clauseId = ref('')
 const focus = ref<HTMLElement>()
+const observing=shallowRef<{identity:string;task:string;spec:string;version:string}>()
+const observedTask=computed(()=>{
+  const row=observing.value
+  if (!row || team.value || !props.active || row.identity!==data.value?.identity) return
+  return data.value.tasks.find(t=>t.id===row.task && !t.hidden && t.scope?.spec===row.spec && t.scope.version===row.version)
+})
+provide(taskExecution,{
+  available:t=>!!t.scope && !team.value && !dshReadOnlyView.value && !t.hidden && !t.personal && !t.remoteOrigin &&
+    !t.originLink && !t.shared && !!data.value?.tasks.some(w=>w.id===t.id && w.scope?.version===t.scope?.version),
+  show(t) {
+    if (data.value && t.scope) observing.value={identity:data.value.identity,task:t.id,spec:t.scope.spec,version:t.scope.version}
+  },
+})
+watch([team,()=>data.value?.identity,()=>props.active,()=>props.view],()=>{observing.value=undefined})
+function executionJob(job:{conversation:string;job:string}) {
+  const board=observedTask.value?.id
+  observing.value=undefined
+  if (board) visit({path:'/bots',query:{conversation:job.conversation,round:job.job,board,record:'trace'}},route.fullPath)
+}
 const work = ref<InstanceType<typeof BoardWork>>()
 const canWrite = computed(() => !!data.value?.members.some(m => m.id === data.value?.actor && m.roles.includes('manage')))
 const deliverySource = computed(() => props.reading?.doc ?? reader.value)
@@ -343,6 +364,82 @@ watch([spec, delivery, deliveryError, readError, team, () => data.value?.identit
   }
   deliverySheet({mode:'prepare',scope:selectedScope(request.clauses),revision:request.revision})
 })
+// Work on the rendered task only. A filter, stale view or newer decision must
+// never expand a confirmation to other conditions, tasks or editions.
+provideExperience(() => {
+  const doc = deliverySource.value
+  if (canWrite.value && deliveryEnabled.value && !origin.value && doc?.version && data.value)
+    return { identity:data.value.identity, spec:doc.specId, version:doc.version }
+})
+provide(submitTrial, async (id, trial) => {
+  const own = data.value?.tasks.find(t => t.id === id)
+  const checks = 'checks' in trial ? trial.checks : [trial.check]
+  const groups = pageDelivery.value?.rechecks?.filter(g => g.task===id && g.revision===own?.revision)
+  if (!own || deliveryBusy.value || !canWrite.value || !deliveryEnabled.value || origin.value ||
+      !checks.length || !checks.every(({clause,token}) => groups?.some(g =>
+        g.checks.some(c => c.clause===clause && c.trial?.token===token))))
+    return '本次范围已更新，请查看最新结果。'
+  if (trial.kind==='confirm') {
+    if (progressDrafts.has(id)) return '上次的状态说明尚未提交，请在任务中保存或放弃草稿。'
+    if (data.value?.tasks.some(t => t.parent===id && t.stage!=='已结束')) return '请先完成这个任务下的子任务。'
+  }
+  feedback.value = ''
+  if (!await sendDelivery({action:'trial',trial}) || !pageDelivery.value)
+    return commandError.value || '暂时没有收到结果，请刷新查看。'
+  const returned = pageDelivery.value.accepted
+  if (!returned || checks.some(c=>!returned.includes(c.clause))) return '未收到完整结果，请刷新查看。'
+  if (trial.kind==='confirm') {
+    const task = data.value?.tasks.find(t=>t.id===id)
+    if (task?.stage!=='已结束' || task.result!=='成功' ||
+        !checks.every(c=>pageDelivery.value?.inspection?.some(i=>i.clause===c.clause && (i.reviewedAt || i.experience?.measuredAt))))
+      return '任务或实测已变化，请刷新核对当前进度。'
+    if (taskId.value===id) { target.value=''; nonce.value++ }
+    selected.value=remainingSelection(selected.value,returned)
+    const pending=pageDelivery.value.inspection?.filter(i=>i.experience && !i.experience.recorded &&
+      checks.some(c=>c.clause===i.clause)) ?? []
+    feedback.value='任务 #'+task.number+' 已完成，'+checks.length+' 条实测已确认。'+
+      (pending.length ? '另有 '+pending.length+' 条等待'+[...new Set(pending.map(i=>i.experience!.role))].join('、')+'体验。' : '')
+  }
+})
+// Both the requirement and its task use the same command. Return the actual
+// acknowledgement so an unsuccessful save never advances the active test.
+provide(recordMeasurement, async (measurement, visible) => {
+  const group = pageDelivery.value?.rechecks?.find(group => group.checks.some(c =>
+    c.clause === measurement.clause && c.capture?.token === measurement.token))
+  if (deliveryBusy.value || !canWrite.value || !deliveryEnabled.value || origin.value || !group)
+    return '实测范围有变化，请重新检查。'
+  feedback.value = ''
+  const saved = await sendDelivery({ action:'measure', measurement })
+  if (!saved || !pageDelivery.value) {
+    const message = commandError.value || '未收到保存结果，请检查新结果后再操作。'
+    // The visible form owns its validation error. If it closed during the
+    // request, retain the board notice so a missing receipt is still visible.
+    if (visible()) commandError.value = ''
+    return message
+  }
+  if (!mode.value && measurement.result === 'passed' && selected.value.includes(measurement.clause))
+    selected.value = remainingSelection(selected.value, [measurement.clause])
+  const current = data.value?.tasks.find(t => t.id === group.task && t.revision === group.revision)
+  const summary = current?.scope?.clauses.length ?
+    '任务 #' + current.number + '，' + inspectionSummary(pageDelivery.value, current.scope.clauses) : ''
+  feedback.value = measurement.result === 'failed' ?
+    '已保存 ' + measurement.clause + ' 的未通过记录，修复后可在原任务复验。' :
+    '已保存 ' + measurement.clause + ' 的实测。' + summary
+})
+async function refreshNotice() {
+  commandError.value = ''
+  await Promise.all([refreshFinding(), refresh()])
+}
+async function checkResults(ids: string[]) {
+  const doc = deliverySource.value
+  const identity = data.value?.identity
+  if (!doc || !ids.length || origin.value) return
+  feedback.value = ''
+  await Promise.all([refresh(), refreshFinding()])
+  if (!pageDelivery.value || deliveryError.value || readError.value || identity !== data.value?.identity ||
+      deliverySource.value?.specId !== doc.specId || deliverySource.value.version !== doc.version) return
+  feedback.value = '已检查当前版本，' + inspectionSummary(pageDelivery.value, ids)
+}
 function progressIntent(intent: ProgressIntent) {
   if (deliveryBusy.value || !props.active || team.value || !data.value || readError.value) return
   if (intent.action === 'otherPreparation') {
@@ -373,6 +470,46 @@ function progressIntent(intent: ProgressIntent) {
   commandError.value = ''
   const snapshot = delivery.value
   if (!snapshot) return
+  if (intent.action === 'scenarios') {
+    if (mode.value || linking.value || origin.value || !intent.checks.length ||
+        !intent.checks.every(c=>snapshot.inspection?.some(i=>i.clause===c.clause && i.scenarioToken===c.token))) {
+      commandError.value = '本次验证范围已变化，请核对当前需求。'
+      return
+    }
+    feedback.value = ''
+    void sendDelivery({action:'trial',trial:{kind:'start',requirement:intent.requirement,checks:intent.checks}})
+    return
+  }
+  if (intent.action === 'finishReview') {
+    const own = data.value.tasks.find(task => task.id === intent.task)
+    if (mode.value || origin.value || !own || own.revision !== intent.revision ||
+        own.scope?.spec !== deliverySource.value?.specId || own.scope?.version !== deliverySource.value?.version ||
+        !readyToReview(own, data.value, snapshot)) {
+      commandError.value = '任务或实测已更新，请检查当前范围。'
+      return
+    }
+    open(own.id)
+    if (progressDrafts.has(own.id)) {
+      feedback.value = '上次的状态说明尚未提交，请在任务中处理。'
+      return
+    }
+    return void action(finishForReview, own)
+  }
+  if (intent.action === 'checkResults') return void checkResults(intent.clauses)
+  if (intent.action === 'recheck') {
+    const { clauses, requirement } = intent
+    const receiver = snapshot.receiver
+    const scope = !origin.value && deliverySource.value &&
+      recheckScope(deliverySource.value, snapshot, data.value.tasks, new Set(clauses))
+    if (!scope || !receiver || scope.ids.length !== clauses.length || !canDelegate(scope, receiver)) {
+      commandError.value = '复验范围或助手已变化，请检查新结果。'
+      return
+    }
+    const tokens = Object.fromEntries(scope.affected.flatMap(({ group, checks }) =>
+      checks.map(({ ac }) => [ac.id, group.token])))
+    return void executeDelivery({action:'auto', scope:selectedScope(clauses, requirement), verificationOnly:true,
+      recheck:{...receiver, tokens}, revision:snapshot.preparation?.revision})
+  }
   if (intent.action === 'channel') return deliveryChannel(deliverySource.value?.projectId ?? '')
   if (intent.action === 'self') {
     if (origin.value || linking.value || mode.value || !intent.clauses.length || intent.clauses.length>200 ||
@@ -994,6 +1131,26 @@ function finishCreate(id:string,a:Extract<BoardAction,{kind:'create'}>, key:stri
   const saved = data.value?.tasks.find(t=>t.id===id)
   if (a.dispatchRequest && saved?.dispatchRequest === a.dispatchRequest) void dispatch(saved)
 }
+async function stageSaved(id: string) {
+  progressDrafts.delete(id)
+  const saved = data.value?.tasks.find(t => t.id === id)
+  if (taskId.value === id) {
+    target.value = ''
+    nonce.value++
+  }
+  if (!saved) return
+  const scope = saved.scope
+  const notice = '任务 #' + saved.number + (saved.stage === '已结束' ? ' 已结束 · ' + workStatus(saved) : ' · ' + saved.stage)
+  feedback.value = notice
+  if (!scope || !deliveryEnabled.value || scope.spec !== deliverySource.value?.specId ||
+      scope.version !== deliverySource.value.version || origin.value) return
+  await refreshFinding()
+  if (taskId.value !== id || !pageDelivery.value || feedback.value !== notice ||
+      data.value?.tasks.find(t => t.id === id)?.revision !== saved.revision ||
+      scope.spec !== deliverySource.value?.specId || scope.version !== deliverySource.value.version) return
+  if (scope.clauses.length && saved.stage === '已结束' && saved.result === '成功')
+    feedback.value = notice + '。' + inspectionSummary(pageDelivery.value, scope.clauses)
+}
 async function action(a: BoardAction, t = task.value, key?: string) {
   feedback.value = ''
   const self = a.kind==='resumeSelf' || (a.kind==='create' && a.startSelf) ? a : undefined
@@ -1013,7 +1170,7 @@ async function action(a: BoardAction, t = task.value, key?: string) {
     if (id && a.kind==='resumeSelf') selected.value = remainingSelection(selected.value,t?.scope?.clauses ?? [],fromRow)
     void refreshFinding()
   }
-  if (id && a.kind === 'stage') progressDrafts.delete(id)
+  if (id && a.kind === 'stage') return stageSaved(id)
   if (a.kind === 'remind') {
     if (id) feedback.value = a.done ? '个人提醒已处理，任务进度不变。' : '已加入待处理提醒，任务进度不变。'
     if (id && t?.personal && taskId.value===id) nonce.value++
@@ -1196,7 +1353,7 @@ async function saveChannel(settings:ChannelSettings) {
     <Button variant="ghost" size="sm" aria-label="关闭操作提示" @click="feedback=''"><X /></Button>
   </div>
   <div v-if="!mode && deliveryHint" role="status" class="acb-line">
-    {{deliveryHint}}<Button variant="outline" @click="readDelivery">刷新执行记录</Button>
+    {{deliveryHint}}<Button variant="outline" :disabled="deliveryBusy" @click="refreshNotice">重新核对</Button>
   </div>
   <small v-if="advancing && !mode" role="status">正在核对范围和执行回执…</small>
   <div v-if="!mode && error" role="alert">{{ error }}<Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
@@ -1250,10 +1407,10 @@ async function saveChannel(settings:ChannelSettings) {
         }}</SheetDescription></SheetHeader
       >
       <div v-if="error" role="alert">{{ error }} <Button v-if="uncertain" @click="checkRequest">核对原请求</Button></div>
-      <small v-if="handoff" role="status">{{ handoff }}</small>
+      <small v-if="handoff" class="px-5 pt-2" role="status">{{ handoff }}</small>
       <p v-if="dispatching || advancing" role="status">正在核对原请求和执行回执…</p>
       <div v-if="deliveryHint && (mode === progressMode || mode === '交办任务' || mode === 'clause' || !!task)" role="status" class="acb-line">
-        {{deliveryHint}}<Button variant="outline" @click="readDelivery">刷新执行记录</Button>
+        {{deliveryHint}}<Button variant="outline" :disabled="deliveryBusy" @click="refreshNotice">重新核对</Button>
       </div>
       <template v-if="mode === progressMode">
         <ProgressDrawer v-if="progressPanel && delivery && (deliverySource || origin) && contextBoard && (canWrite || progressPanel.mode==='runs')" ref="progressDrawer"
@@ -1324,7 +1481,8 @@ async function saveChannel(settings:ChannelSettings) {
           :missing-receiver="pageDelivery?.receiver === null"
           :selected="selected"
           :preview-page="deliveryEnabled && task.scope?.spec === deliverySource?.specId && task.scope?.version === deliverySource?.version
-            ? { inspection: pageDelivery?.inspection, reading: readingProgress, unavailable: !!deliveryError } : undefined"
+            ? { inspection: pageDelivery?.inspection, rechecks: pageDelivery?.rechecks, receiver: pageDelivery?.receiver,
+                reading: readingProgress, unavailable: !!deliveryError } : undefined"
           @refresh-preview="readDelivery()"
           :review-loading="!!task.scope && !team && !version && spec === task.scope.spec && !readError && !deliveryError &&
             (!deliverySource || task.scope.version === deliverySource.version && readingProgress && !pageDelivery)"
@@ -1432,4 +1590,6 @@ async function saveChannel(settings:ChannelSettings) {
       />
     </SheetContent>
   </Sheet>
+  <ExecutionProcess v-if="observedTask && observing" :key="observing.identity+observedTask.id+observing.version"
+    :identity="observing.identity" :task="observedTask" @close="observing=undefined" @bot="executionJob" />
 </template>

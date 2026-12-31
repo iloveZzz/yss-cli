@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
+import SkillSupportFiles from '@/components/SkillSupportFiles.vue'
 import { ArrowLeft, ChevronRight, Plus, Search } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { errorMessage } from '@/services/workbench'
 import {
   getBotConfiguration,
+  skillSourceStatus,
   updateBotOptions,
   type BotConfiguration,
   type BotProject,
@@ -84,6 +86,7 @@ const rows = computed(() => {
 const usable = computed(() => (props.channelId && !project.value ? [] : rows.value.filter((r) => r.selectable)))
 const manual = computed(() => usable.value.filter((s) => s.manualOnly).length)
 const pending = computed(() => rows.value.filter((r) => r.assigned && !r.available))
+const changedSources = computed(() => pending.value.filter(row => row.status === 'changed'))
 const expanded = computed(() => rows.value.find((r) => r.name === detail.value))
 const assigned = computed(() => new Set(rows.value.map((s) => s.name)))
 const added = computed(() => [...catalog.value.keys()].filter((n) => !assigned.value.has(n)).sort())
@@ -119,19 +122,6 @@ function changeMode(enabled: boolean | 'indeterminate') {
 function retry() {
   notice.value = ''
   refresh.value++
-}
-function status(row: BotSkill) {
-  if (!row.assigned) return '已停用'
-  if (row.status && row.status !== 'ready')
-    return {
-      changed: '版本变化',
-      conflict: '来源冲突',
-      migration: '待迁移',
-      missing: '来源缺失',
-      unassigned: '待指定',
-      restricted: '受限',
-    }[row.status]
-  return row.projectId ? '工程版本' : row.id.startsWith('bundle:') ? 'CLI 内置' : '导入副本'
 }
 function stage(row: BotSkill, enabled: boolean, source?: BotSkill, dir?: string) {
   if (!editable.value) return
@@ -299,9 +289,9 @@ watch(
           </summary>
           <p>迁移时待核对 {{ data.skillMigration.pending.join('、') || '无' }}。可在配置历史中查看迁移前的选择。</p>
         </details>
-        <div v-if="pending.length && editable" class="line warn rounded-md bg-amber-500/10 px-2">
-          <span>{{ pending.length }} 项暂停使用，其他项不受影响</span>
-          <Button variant="link" size="sm" @click="show('batch')">批量处理</Button>
+        <div v-if="pending.length" class="line warn flex-wrap rounded-md bg-amber-500/10 px-2">
+          <span>{{ pending.length }} 项暂停使用<span v-if="changedSources.length">，其中 {{ changedSources.length }} 项版本变化</span></span>
+          <Button v-if="editable" variant="link" size="sm" @click="show('batch')">批量处理</Button>
         </div>
         <p class="hint">
           {{ current }} · 自动 {{ usable.length - manual }} 项，手动 {{ manual }} 项。{{
@@ -383,7 +373,7 @@ watch(
                   <span class="min-w-0 grow truncate font-medium" :title="name">{{ name }}</span>
                   <span v-if="row?.manualOnly" class="hint shrink-0">仅手动</span>
                   <span v-if="row" class="shrink-0" :class="row.assigned && !row.available ? 'warn' : 'hint'">{{
-                    edits.has(name) ? '待保存' : status(row)
+                    edits.has(name) ? '待保存' : skillSourceStatus(row)
                   }}</span>
                   <span v-else class="hint shrink-0">{{ catalog.get(name)?.length ?? 0 }} 个来源</span>
                   <ChevronRight class="size-3.5 shrink-0" :class="{ 'rotate-90': detail === name }" />
@@ -398,15 +388,17 @@ watch(
                   <summary class="cursor-pointer">绑定记录{{ row.fingerprint ? ' · ' + row.fingerprint.slice(0, 10) : '' }}</summary>
                   <p v-for="id in row.bindingIds?.length ? row.bindingIds : [row.id]" :key="id">{{ id }}</p>
                   <p v-if="row.fingerprint">{{ row.fingerprint }}</p>
-                  <p v-for="path in [...Object.keys(row.referenceDigests ?? {}), ...Object.keys(row.assetDigests ?? {})]" :key="path">{{ path }}</p>
+                  <p v-for="(digest,path) in row.referenceDigests" :key="path">直接引用 · {{ path }} · {{ digest.slice(0, 10) }}</p>
+                  <p v-for="(digest,path) in row.assetDigests" :key="path">资产 · {{ path }} · {{ digest.slice(0, 10) }}</p>
                   <p v-if="row.limitation" class="warn">{{ row.limitation }}</p>
                 </details>
+                <SkillSupportFiles v-if="!editable" :source="row" :alternatives="catalog.get(name)" />
               </template>
               <template v-if="editable">
                 <div v-for="s in catalog.get(name)" :key="s.id" class="grid gap-1 border-t pt-2">
                   <div class="line">
                     <b>{{ s.source.replace('CLI Bundle', 'CLI 内置') }}</b>
-                    <span v-if="expanded?.available && expanded.id === s.id" class="shrink-0 text-primary">当前来源</span>
+                    <span v-if="expanded?.available && expanded.id === s.id" class="shrink-0 text-primary">{{ edits.has(name) ? '待保存来源' : '当前来源' }}</span>
                     <Button v-if="!expanded?.available || expanded.id !== s.id || (page === 'template' && !expanded.assigned)" size="sm" variant="outline" :disabled="!s.available" @click="choose(s)">
                       {{ page === 'template' && expanded?.available && expanded.id === s.id ? '重新启用' : '采用此版本' }}
                     </Button>
@@ -414,10 +406,14 @@ watch(
                   <p v-if="s.description && s.description !== expanded?.description">{{ s.description }}</p>
                   <p class="hint">
                     {{ s.fingerprint.slice(0, 10) }}
-                    {{ s.fingerprint && expanded?.available && expanded.id !== s.id && expanded.fingerprint === s.fingerprint ? ' · 内容相同' : '' }}
-                    · {{ s.manualOnly ? '仅手动' : '自动和手动' }} · 引用 {{ Object.keys(s.referenceDigests ?? {}).length }}
+                    {{ s.fingerprint && expanded?.available && expanded.id !== s.id && expanded.fingerprint === s.fingerprint ? ' · 绑定内容相同' : '' }}
+                    · {{ s.manualOnly ? '仅手动' : '自动和手动' }} · 直接引用 {{ Object.keys(s.referenceDigests ?? {}).length }}
                     · 资产 {{ Object.keys(s.assetDigests ?? {}).length }}
                   </p>
+                  <p v-if="expanded?.status === 'changed' && expanded.id === s.id" class="warn">
+                    原绑定 {{ expanded.fingerprint.slice(0, 10) }} → 当前 {{ s.fingerprint.slice(0, 10) }}，核对后再采用。
+                  </p>
+                  <SkillSupportFiles :source="s" :alternatives="catalog.get(name)" />
                   <p v-if="s.reason || s.limitation" class="warn">{{ s.reason || s.limitation }}</p>
                 </div>
                 <p v-if="!catalog.has(name)" class="hint">当前没有可核验的工程或 CLI 来源。</p>

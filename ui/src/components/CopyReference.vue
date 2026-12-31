@@ -4,7 +4,7 @@ import { useTimeoutFn } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 
-const props = defineProps<{ label: string; text: string; subject: string }>()
+const props = defineProps<{ label: string; text: string; subject: string; primary?: boolean; disabled?: boolean }>()
 const field = useTemplateRef<InstanceType<typeof Textarea>>('field')
 const copied = ref(false)
 const fallback = ref(false)
@@ -36,7 +36,7 @@ async function copy() {
 }
 </script>
 <template>
-  <Button variant="outline" size="sm" type="button" :aria-label="label + ' · ' + subject" @click="copy">{{ label }}</Button>
+  <Button :variant="primary ? 'default' : 'outline'" size="sm" type="button" :disabled="disabled" :aria-label="label + ' · ' + subject" @click="copy">{{ label }}</Button>
   <span role="status">{{ copied ? '已复制' : fallback ? '请手动复制已选文字' : '' }}</span>
   <Textarea v-if="fallback" ref="field" :aria-label="label + '，请手动复制'" :model-value="text" rows="6" readonly />
 </template>

@@ -1,4 +1,5 @@
-import { parseSpecClauses } from '../../spec-governance/index.js'
+import { parseSpecClauses, splitTableRow, type TableRows } from '../../spec-governance/index.js'
+import { acceptanceMethod, type AcceptanceMethod } from '../../../protocol/acceptance-criteria.js'
 import { z } from 'zod'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
@@ -21,6 +22,7 @@ export type BasisInput = z.infer<typeof basisInputSchema>
 export interface DeliveryAcceptanceItem {
   id: string
   text: string
+  method?: AcceptanceMethod['kind']
   mandatory: boolean
   independentReview: boolean
 }
@@ -59,10 +61,27 @@ export function acceptanceItem(id: string, text: string): DeliveryAcceptanceItem
 }
 
 export function parseSpecAcceptanceItems(markdown: string): DeliveryAcceptanceItem[] {
-  const { acs, warnings } = parseSpecClauses(markdown)
+  const tables: TableRows = new Map()
+  const { acs, warnings } = parseSpecClauses(markdown, tables)
   const duplicate = warnings.find(row => row.kind === 'duplicateAc')
   if (duplicate) throw new WorkbenchError('CONFLICT', duplicate.message, 409)
-  return acs.map(ac => acceptanceItem(ac.id, ac.rawRowText))
+  return acs.map(ac => {
+    const item = acceptanceItem(ac.id, ac.rawRowText)
+    const row = tables.get(ac.line)
+    if (row) item.method = acceptanceMethod({ ...ac, ...row }).kind
+    return item
+  })
+}
+
+// Older frozen items retained only the original row. Read an explicit method in
+// the standard fifth cell, never a mention in the scenario, steps or observations.
+export function frozenAcceptanceMethod(item: DeliveryAcceptanceItem) {
+  if (item.method) return item.method
+  const cells = splitTableRow(item.text.split('\n', 1)[0])
+  if (!cells || cells.length < 5 || !cells[1].includes('FR-') ||
+      cells[0].replace(/[*`_]/g, '').split(/\s+/, 1)[0] !== item.id) return
+  const method = acceptanceMethod({ id: item.id, title: '', summary: '', headers: ['验收方式'], cells: [cells[4]] })
+  if (method.kind !== 'unresolved' || /^(?:待核对|待确认)$/.test(cells[4])) return method.kind
 }
 
 /** Validate and encode an operator or CI evidence basis payload bound to a frozen revision digest. */

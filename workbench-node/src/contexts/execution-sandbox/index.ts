@@ -49,6 +49,17 @@ export type {
 export type { SandboxLeaseRepository } from './infrastructure/sandbox-lease-repository.js'
 export type { CuaToolCallResult } from './infrastructure/cua-client.js'
 export { homeCommandAvailable, runHomeCommand } from './application/home-command.js'
+export { localRecheck, recheckSnapshot } from './application/local-recheck.js'
+export { programKey } from './application/generated-program.js'
+export { planScenarios } from './application/generated-plans.js'
+export { buildScenarios, type ScenarioPlan, type ScenarioRecipe } from './application/verification-scenario.js'
+export type { NativeService } from './application/scenario-service.js'
+export { selectServiceProfile } from './application/journey-reading.js'
+export { serviceProfile, ServiceProblem, type ServicePhase, type ServiceProfile } from './application/service-profile.js'
+export { runExperience, recoverExperience, experienceInputs } from './application/experience-runner.js'
+export { planExperience, type ExperienceItem } from './application/experience-plan.js'
+export type { InventoryProject } from './application/generated-inventory.js'
+export { runLocalService, recoverLocalService } from './application/service-runner.js'
 export { discoverNativeTests, nativeTestCatalog, nativeEnvironment, observeNativeTest, selectTestFiles, assertionContext, type NativePlan, type TestObservation } from './application/home-tests.js'
 export {
   buildBuiltinGuiGuidance,

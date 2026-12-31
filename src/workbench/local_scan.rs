@@ -238,11 +238,17 @@ fn validate_spec_document(rel: &str, text: &str) -> ParsedSpecMeta {
 
     if let Some(resources_val) = obj.get("resources") {
         if let Some(arr) = resources_val.as_array() {
-            for (idx, item) in arr.iter().enumerate() {
+            if arr.len() > 100 {
+                errors.push("resources 最多支持 100 个资源，请核对引用范围。".to_owned());
+            }
+            for (idx, item) in arr.iter().take(100).enumerate() {
                 let Some(robj) = item.as_object() else {
                     errors.push(format!("resources[{idx}] 必须是对象。"));
                     continue;
                 };
+                if !robj.get("label").is_some_and(Value::is_string) {
+                    errors.push(format!("resources[{idx}].label 必须是字符串。"));
+                }
                 let kind = robj.get("kind").and_then(Value::as_str).unwrap_or("");
                 if !matches!(kind, "supplement" | "prototype" | "interaction" | "other") {
                     errors.push(format!(

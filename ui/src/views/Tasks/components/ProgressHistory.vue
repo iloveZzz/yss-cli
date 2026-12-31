@@ -5,7 +5,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import type { ProgressRun } from '@yss/protocol/board-progress'
 import { attemptFinished, type Work } from '@/services/acceptance-board'
 import { precheckNotes } from '../schemas/acceptance'
-import { executionStats, launchReason } from '../schemas/executionStats'
+import { executionStats, launchReason, operatorStats } from '../schemas/executionStats'
 import { linkedWork, type ProgressIntent } from '../schemas/delivery'
 
 const props = defineProps<{runs:ProgressRun[]; tasks:Work[]}>()
@@ -32,11 +32,17 @@ const events = computed(()=>{
     const ids = [...new Set(row.runs.map(r=>r.clause))]
     const tasks = new Set(row.runs.map(r=>r.task).filter(Boolean))
     const single = row.runs.length===1 && ['counterexample','observation','followUp'].includes(row.action) ? row.runs[0] : undefined
-    return {key,at:row.at,label:actions[row.action],ids,count:tasks.size,single}
+    return {key,at:row.at,action:row.action,label:actions[row.action],ids,count:tasks.size,single}
   })
 })
 const jobs = computed(()=>[...new Map(props.runs.flatMap(r=>r.jobs.filter(j=>j.job).map(j=>[j.job,j.status] as const))).values()])
 const trials = computed(()=>executionStats(props.runs))
+const recorded = computed(() => {
+  const counts = operatorStats(props.runs, props.tasks)
+  const controls = events.value.filter(row => ['start','resume','pause','stop'].includes(row.action))
+  const grants = controls.filter(row => row.action === 'start' || row.action === 'resume').length
+  return { ...counts, grants, stops: controls.length - grants }
+})
 const unverified=computed(()=>props.runs.flatMap(r=>r.evidence).filter(e=>
   ['Home 验收','修复后复验'].includes(e.stage) && e.result==='unverified' && !e.experience).length)
 const rules=computed(()=>new Set(props.runs.flatMap(r=>r.jobs.filter(j=>j.job && j.structured).map(j=>j.job))).size)
@@ -80,9 +86,18 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
       <span v-if="trials.count">{{trials.count}} 份实测回执 · 用例执行 {{trials.cases}} 次</span>
       <span v-if="trials.reused">复用记录 {{trials.reused}} 条</span>
     </footer>
+    <Collapsible v-if="Object.values(recorded).some(Boolean)" class="repeated">
+      <CollapsibleTrigger class="event-link">委托操作与人工记录<ChevronDown aria-hidden="true" /></CollapsibleTrigger>
+      <CollapsibleContent>
+        <p>接手或继续 {{ recorded.grants }} 批 · 暂停或撤销 {{ recorded.stops }} 批</p>
+        <p>分支验收答复 {{ recorded.reviews }} 次 · 作业答复 {{ recorded.answers }} 次</p>
+        <p>本轮体验反馈 {{ recorded.experiences }} 条 · 其他观察 {{ recorded.observations }} 条 · 反例 {{ recorded.counterexamples }} 条</p>
+        <small>同批委托只计一次。仅统计当前可见、能对应到任务和条款的记录。未答复的请求和自动补验不计入人工记录。</small>
+      </CollapsibleContent>
+    </Collapsible>
     <Collapsible v-if="trials.count || trials.starts.length || trials.checked || trials.unknown || trials.mismatches.length || trials.intercepted" class="repeated">
       <CollapsibleTrigger class="event-link">
-        <span v-if="trials.starts.length || !trials.legacy">本版测试启动 {{trials.starts.length}} 次 · 同输入重复 {{trials.repeats.length}} 次</span>
+        <span v-if="trials.starts.length || !trials.legacy">本版测试启动 {{trials.starts.length}} 次 · 同输入再启动 {{trials.repeats.length}} 次</span>
         <span v-else>历史回执未记录启动次数</span>
         <span v-if="trials.checked || trials.mismatches.length">已确认误派发 {{trials.mismatches.length}} 次</span>
         <span v-else-if="trials.unknown">误派发暂无可靠统计</span>
@@ -90,7 +105,8 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
         <ChevronDown aria-hidden="true"/>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <small>同版本、范围、测试计划和环境下，首次启动以后的每次启动均计入重复，含必要复验。复用和等待不计入启动。同一条款在相同受测版本下多次查看同一回执，不增加复用记录。</small>
+        <p v-if="trials.repeats.length">其中反例复验或新依据补验 {{ trials.rechecks }} 次，其他再次启动 {{ trials.otherRepeats }} 次。</p>
+        <small>同版本、范围、测试计划和环境下，首次以后的启动按原因列出。判断能否省去还需核对当时的依据和请求。复用和等待不计入启动。同一条款在同一受测版本和输入下多次引用同一回执，只计一次复用。</small>
         <p v-if="trials.legacy">{{trials.legacy}} 份历史回执未纳入启动统计<span v-if="trials.legacyRepeats">，其中 {{trials.legacyRepeats}} 份为相同输入的额外记录</span>。</p>
         <p v-if="trials.unknown">{{trials.unknown}} 个作业缺少完整派发依据，已排除，无需补录。</p>
         <button v-for="({prior,start},i) in trials.repeats" :key="i" class="event-link"

@@ -1,25 +1,11 @@
 import { stripFencesAndComments } from '../../../protocol/spec-markdown-lines.js'
 import { sha256 } from '../../../protocol.js'
 import { AC_ID_BODY, EXTERNAL_HEADER_RE, FR_ID_BODY } from '../../../protocol/spec-reader.js'
+import { malformedLabel, referenceWarning, suspectCombinedAc, suspectLabel, type ParseWarning } from './clause-diagnostics.js'
+export type { ParseWarning, ParseWarningKind } from './clause-diagnostics.js'
 
 export type FrSourceKind = 'heading' | 'table' | 'boldParagraph' | 'combinedTable'
 export type AcSourceKind = 'boldParagraph' | 'table' | 'combinedTable' | 'heading' | 'list'
-
-export type ParseWarningKind =
-  | 'noStandardIds'
-  | 'duplicateAc'
-  | 'duplicateFr'
-  | 'undefinedFrRef'
-  | 'invalidRange'
-  | 'nonTableAc'
-
-export interface ParseWarning {
-  kind: ParseWarningKind
-  message: string
-  clauseId?: string
-  rawRef?: string
-  line?: number
-}
 
 export interface ParsedFrClause {
   id: string
@@ -314,6 +300,17 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
   const acOrder: string[] = []
   const supplements = new Set<string>()
 
+  function checkParagraph(text: string, line: number) {
+    const plain = text.replace(LIST_MARKER_RE, '')
+    const bold = /^(?:\*\*|__)/.test(plain)
+    if (!bold && plain === text) return
+    const token = suspectLabel(cleanInlineMarkdown(plain))
+    if (!token) return
+    if (/^FR/i.test(token)
+      ? bold && !inAcceptanceSection && !NON_RULE_TABLE_SECTION_RE.test(currentH2)
+      : inAcceptanceSection || activeFrHeadingId) warnings.push(malformedLabel(token, line))
+  }
+
   // Only explicitly marked continuations enrich an existing definition. A second
   // independent definition (including a second same-titled continuation) is ambiguous.
   function isSupplement(id: string, title: string, note = '') {
@@ -403,6 +400,7 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         if (text.startsWith('|') || (LIST_MARKER_RE.test(text) && line.raw.search(/\S/) <= indent)) break
       }
       if (text) {
+        checkParagraph(text, line.lineNumber)
         captureSubClauses(text)
         parts.push(text)
       }
@@ -463,6 +461,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
       }
 
       const acH = AC_LABEL_RE.exec(headingText)
+      const suspect = !acH && suspectLabel(headingText)
+      if (suspect) warnings.push(malformedLabel(suspect, lineNumber))
       if (!acH && !inAcceptanceSection && ACCEPTANCE_SECTION_RE.test(headingText)) {
         inAcceptanceSection = true
         acceptanceDepth = depth
@@ -535,7 +535,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
           while (idx < lines.length && !lines[idx]!.trimmed) idx++
           // Acceptance authors sometimes separate rows with a blank line without repeating the header.
           const nextCell = splitTableRow(lines[idx]?.trimmed ?? '')?.[acColIdx] ?? ''
-          if (!inAcceptanceSection || !AC_LABEL_RE.test(cleanInlineMarkdown(nextCell))) break
+          const nextLabel = cleanInlineMarkdown(nextCell)
+          if (!inAcceptanceSection || !(AC_LABEL_RE.test(nextLabel) || suspectLabel(nextLabel))) break
         }
         const row = lines[idx]?.trimmed
         if (!row?.includes('|') || tableStart(lines, idx) || /^#{1,6}\s/.test(row)) break
@@ -554,7 +555,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
         const firstCell = cleanInlineMarkdown(cells[0] ?? '')
         const restSummary = cells.slice(1).map(c => cleanInlineMarkdown(c)).filter(Boolean).join(' · ')
 
-        const acCell = AC_LABEL_RE.exec(cleanInlineMarkdown(cells[acColIdx] ?? ''))
+        const acLabel = cleanInlineMarkdown(cells[acColIdx] ?? '')
+        const acCell = AC_LABEL_RE.exec(acLabel)
         const combined = COMBINED_CELL_RE.exec(firstCell)
         const key = combined?.[2] ?? acCell?.[1]
         if (!tables && key && acMap.get(key)?.rawRowText === rowItem.trimmed) { idx++; continue }
@@ -613,6 +615,8 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
             continue
           }
           const ruleCell = hasRuleColumn ? cleanInlineMarkdown(cells[ruleColIdx] ?? '') : ''
+          const warning = referenceWarning(ruleCell, acId, rowItem.lineNumber)
+          if (warning) warnings.push(warning)
           const numberedRules = (hasRuleColumn || numberedHeader) && RULE_NUMBER_LIST_RE.test(ruleCell || tail)
           const rawFrRefText = ruleCell || (numberedRules || tail.includes('FR-') ? tail : inlineRuleRefs(cells) || tail)
           const oqRefs = questionRefs(cells[acColIdx] + ' ' + rawFrRefText)
@@ -641,6 +645,18 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
 
         // 2c. FR table row (skip non-rule tables like review summary, decision tables, or writeback sections)
         const frCell = FR_LABEL_RE.exec(firstCell)
+        if (acColIdx === 0 && !isNonRuleHeader && !isNonRuleSection) {
+          const suspect = suspectCombinedAc(firstCell)
+          if (suspect) warnings.push(malformedLabel(suspect, rowItem.lineNumber))
+        }
+        if (!frCell || acColIdx > 0) {
+          const suspect = suspectLabel(acLabel)
+          if (suspect && (/^FR/i.test(suspect)
+            ? !isNonRuleHeader && !isNonRuleSection && !inAcceptanceSection
+            : inAcceptanceSection || AC_COL_HEADER_RE.test(compact[acColIdx] ?? ''))) {
+            warnings.push(malformedLabel(suspect, rowItem.lineNumber))
+          }
+        }
         if (frCell && !inAcceptanceSection && !isNonRuleHeader && !isNonRuleSection) {
           const frId = frCell[1]!
           const inlineTitle = (frCell[2] ?? '').trim()
@@ -689,6 +705,7 @@ export function parseSpecClauses(source: string, tables?: TableRows): ParsedSpec
 
     // 4. A list definition needs an acceptance section or FR parent. Checkboxes do not match the ID prefix.
     const boldAc = BOLD_AC_RE.exec(trimmed)
+    if (!boldAc && !LIST_AC_RE.test(trimmed)) checkParagraph(trimmed, lineNumber)
     if (inAcceptanceSection || activeFrHeadingId || boldAc) {
       const listAc = boldAc ?? LIST_AC_RE.exec(trimmed)
       if (listAc) {

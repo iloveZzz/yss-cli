@@ -3,7 +3,7 @@ import { activeManualWork, reviewedBySelf } from '@yss/protocol/acceptance-board
 import { expectedResult, isMethodColumn, requirementBody, resultChecks, verificationNeeds } from '@yss/protocol/acceptance-criteria'
 import { observationIndex, type SpecEvidence } from '@yss/protocol/spec-reader'
 import { canContinue, controlLabel, editionControl, hasPendingRequest, pausableRun as pausable, verificationCandidates } from '@/features/acceptance-board'
-import type { Inspection, ProgressRun, ProgressTrial, ProgressView } from '@yss/protocol/board-progress'
+import type { Inspection, VerificationScenario, ProgressRun, ProgressTrial, ProgressView } from '@yss/protocol/board-progress'
 import { exiting, isActive, needsDecision, phaseName, selectedScope, type outcomeRows, type ProgressIntent } from './delivery'
 
 import { clauseCells } from '@/domains/markdown'
@@ -55,7 +55,7 @@ export function progressLabel(run: ProgressRun) {
 export const manualWork = (row: Row) => !row.run && row.valid ? row.work.find(activeManualWork) : undefined
 
 export function availableForVerification(row:Row, fact?:Inspection) {
-  return row.valid && !row.run && !row.reviewed && !fact?.reviewAvailable && (fact?.action === 'create' || fact?.action === 'resume') &&
+  return row.valid && !row.run && !row.reviewed && !fact?.recheck && !fact?.reviewAvailable && (fact?.action === 'create' || fact?.action === 'resume') &&
     !manualWork(row)
 }
 
@@ -71,7 +71,10 @@ export function precheckLabels(rows:Row[], view?:ProgressView) {
     if (!row.valid || row.run) continue
     const id = row.c.id
     const manual = manualWork(row)
-    if (manual) labels.set(id,manual.stage==='等待中' && manual.responsibility==='本人处理' ? '本人等待中' : '人工跟进')
+    if (row.trial) labels.set(id,trialLabels[row.trial])
+    else if (row.recheck) labels.set(id,row.recheck === 'unavailable' ? '暂无法核实' : row.recheck === 'failed' ? '未通过' : '待复验')
+    else if (manual) labels.set(id,manual.stage==='等待中' && manual.responsibility==='本人处理' ? '本人等待中' :
+      manual.stage === '待确认' ? '待确认' : manual.stage === '待开始' ? '待开始' : row.measured ? '实测待核对' : '人工跟进')
     else if (!view) labels.set(id,row.outcome)
     else if (row.experience) labels.set(id,row.experience.recorded ? '已记反馈' : '待体验')
     else if (row.reviewed) labels.set(id,'实测已采信')
@@ -84,6 +87,25 @@ export function precheckLabels(rows:Row[], view?:ProgressView) {
   }
   return labels
 }
+
+export function scenarioSource(plan:VerificationScenario) {
+  if (plan.kind==='experience') return (plan.role ?? '本人')+'体验'
+  if (plan.kind==='uncovered') return '暂未自动验证'
+  const scope=plan.kind==='local' ? '本地交互' : '真实服务'
+  const mode=plan.via && ({
+    label:'按条件编号关联', title:'按场景名称匹配', outcome:'按预期结果匹配',
+    steps:'按操作和结果匹配', checklist:'按必验项组合', table:'用规格样例扩展参数化测试',
+    reused:'复用已核实的用例', composed:'组合页面与服务测试', provider:'复用本机验证场景',
+    generated:'按规格生成', library:'复用已验证用例',
+  })[plan.via]
+  if (plan.generated) return [mode,plan.generated.source,plan.generated.target+'用例',plan.count+' 组',plan.generated.assertions+' 项业务断言',
+    plan.generated.saved && plan.via==='generated' ? '已收录到本机' : ''].filter(Boolean).join(' · ')
+  return [scope,mode,plan.count>1 ? plan.count+' 个用例' : ''].filter(Boolean).join(' · ')
+}
+
+export const trialLabels = {
+  ready:'待体验', available:'待验证', service:'服务实测中', failed:'未通过', reported:'已反馈问题', blocked:'复验受阻',
+} as const
 
 // Retain is a separate, non-executing command. A receiver appearing between
 // render and click must not turn “保留待验” into permission to dispatch.

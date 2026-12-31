@@ -1,4 +1,4 @@
-import type { ProgressRequest, ProgressRun, ProgressView } from '@yss/protocol/board-progress'
+import type { ProgressRun, ProgressView } from '@yss/protocol/board-progress'
 import { activeManualWork, attemptFinished, isPrivatePlan, reviewedBySelf, type Work } from '@yss/protocol/acceptance-board'
 
 // Single-row actions are independent of the outer selection. A batch
@@ -33,8 +33,8 @@ export function verificationCandidates(view: ProgressView, work: Map<string, Wor
   const prior = new Set(view.preparation?.clauses)
   const defaults = view.defaultClauses && new Set(view.defaultClauses)
   const held: string[] = [], fresh: string[] = []
-  for (const {clause, action, priorOpen, reviewAvailable, reviewIssue, reviewedAt} of view.inspection ?? []) {
-    if (reviewedAt || reviewAvailable) continue
+  for (const {clause, action, priorOpen, reviewAvailable, reviewIssue, reviewedAt, recheck} of view.inspection ?? []) {
+    if (reviewedAt || reviewAvailable || recheck) continue
     if ((scope && !scope.has(clause)) || tracked.has(clause) || (action !== 'create' && action !== 'resume')) continue
     const tasks = work.get(clause)
     if (tasks?.some(activeManualWork)) continue
@@ -96,7 +96,7 @@ export function controlLabel(control: NonNullable<ReturnType<typeof editionContr
 
 // A pause token follows the assignment, not every heartbeat. Resumption
 // always requires the precise snapshot token that was shown to the user.
-export function controlRequest(action:'pause'|'resume'|'stop', rows:ProgressRun[]): Pick<ProgressRequest,'action'|'runs'|'tokens'|'currentTargets'|'testGroup'> | undefined {
+export function controlRequest(action:'pause'|'resume'|'stop', rows:ProgressRun[]) {
   if (!rows.length || rows.length>1000 || rows.some(r => !r.token)) return
   const targets=action==='resume' ? rows.filter(r=>r.currentTarget) : []
   if (targets.length && rows.some(r=>!r.config?.verificationOnly)) return

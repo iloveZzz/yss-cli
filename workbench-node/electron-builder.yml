@@ -37,6 +37,10 @@ mac:
     - "!node_modules/**/*.map"
     - "!node_modules/**/*.d.{ts,mts,cts}"
     - "!node_modules/zod/src{,/**}"
+    # The desktop runs the compiled libraries and Playwright's headless API.
+    # Exclude upstream TS sources and the separate recorder/report web apps.
+    - "!node_modules/**/src/**/*.ts"
+    - "!node_modules/playwright-core/lib/vite{,/**}"
   extraResources:
     - from: runtime/desktop-extensions.json
       to: desktop-extensions.json

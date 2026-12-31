@@ -106,7 +106,7 @@ export async function committed(root: string, head: string, include: (path: stri
 
 // Include staged and unstaged edits and untracked sources without persisting
 // file contents. Ignored build output and dependency caches aren't source edits.
-export async function currentTree(root: string, head: string) {
+export async function currentTree(root: string, head: string, include: (path:string)=>boolean = () => true) {
   const [entries, dirty, untracked] = await Promise.all([
     read(root, ['ls-files','--stage','-z','--','.']),
     read(root, ['diff','--relative','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',head,'--','.']),
@@ -116,12 +116,14 @@ export async function currentTree(root: string, head: string) {
   // existing dirty-file reads. A preview never opens additional files.
   const tests = new Map<string,string>()
   const named = /(?:^|\/)[^/]*\b(?:AC-[A-Z0-9-]+|AV-AC\d+)[^/]*(?:\.(?:test|spec)\.[cm]?[jt]sx?|Tests?\.java)$/i
-  const files = rows(entries).map(line => {
+  const index = rows(entries)
+  const edits: (readonly [string, number | null, string?])[] = []
+  const files = index.map(line => {
     const path = line.slice(line.indexOf('\t')+1)
     if (named.test(path)) tests.set(path,line)
     return path
   })
-  const changed = [...new Set([...rows(dirty), ...rows(untracked)])].sort()
+  const changed = [...new Set([...rows(dirty), ...rows(untracked)].filter(include))].sort()
   const digest = createHash('sha256').update(head).update(entries)
   if (changed.length > 20000) refuse('本机改动过多，无法可靠核对受测版本。')
   let remaining = 512 * 1024 * 1024
@@ -132,7 +134,7 @@ export async function currentTree(root: string, head: string) {
       const stat = await lstat(full).catch(err => {
         if (err.code !== 'ENOENT') throw err
       })
-      if (!stat) { tests.delete(path); return [path,null] }
+      if (!stat) { tests.delete(path); return [path,null] as const }
       if (!stat.isFile() || (remaining -= stat.size) < 0 || await realpath(full) !== full)
         refuse('改动含链接、子模块或超大文件，未将其当作已核实的源码。')
       const file = await open(full,'r')
@@ -143,12 +145,20 @@ export async function currentTree(root: string, head: string) {
         for await (const chunk of file.createReadStream({autoClose:false})) content.update(chunk)
         const stamp = content.digest('hex')
         if (named.test(path)) tests.set(path,stamp)
-        return [path,meta.mode,stamp]
+        return [path,meta.mode,stamp] as const
       } finally { await file.close() }
     }))
     digest.update(JSON.stringify(part))
+    edits.push(...part)
   }
-  return { snapshot:digest.digest('hex'), files: [...new Set([...files,...rows(untracked)])], tests }
+  // The acceptance claim always uses the full snapshot above. Derive a
+  // separate identity for a *running copy* from its actual inputs, without
+  // re-reading the checkout or weakening the claim when a test changes.
+  function inputs(used:(path:string)=>boolean) {
+    const lines=index.filter((_,i)=>used(files[i]))
+    return createHash('sha256').update(JSON.stringify([lines,edits.filter(([file])=>used(file))])).digest('hex')
+  }
+  return { snapshot:digest.digest('hex'), inputs, files: [...new Set([...files,...rows(untracked)].filter(include))], tests }
 }
 
 // One bounded, read-only inventory per checkout, shared by every AC in this

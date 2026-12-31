@@ -175,19 +175,40 @@ export function readPrimaryEvidence(view: SpecReader, links = new EvidenceRefere
 
 export type CitationObserver = (path: string, digest?: string, prototype?: boolean) => void
 
+/** Keep the source readable, but tell both local and team readers why its materials are incomplete. */
+export function readSourceMetadata(view: SpecReader, body: string) {
+  if (!/<!--\s*yss-spec\b/.test(body)) return
+  let reason = '无法读取 yss-spec 来源块，请核对 JSON 格式和结束标记'
+  try {
+    const meta = readerMetadata(body)
+    if (meta) return meta
+    if ((body.match(/<!--\s*yss-spec\b/g)?.length ?? 0) > 1)
+      reason = '检测到多个 yss-spec 来源块，未采用其中的资源，请核对并保留一份'
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      const problem = error.issues[0]
+      const field = problem?.path.join('.')
+      reason = '规格元数据无法完整读取'
+      if (field === 'resources' && problem?.code === 'too_big') reason += '，来源资源最多可列 100 项'
+      else if (field) reason += '，请核对 ' + field.replace(/\.(\d+)(?=\.|$)/g, '[$1]')
+    }
+  }
+  if (view.mentions) view.mentionCoverage = 'partial'
+  view.notices.push(reason + '。正文仍可阅读，修正来源后再核对版本。')
+}
+
 export function citations(view: SpecReader, workbench: Workbench, root: string, links: EvidenceReferences,
   interactionOnly: boolean, observe?: CitationObserver, review?: ReviewReferences) {
   const body = view.text!
   const paths = new Set<string>()
   let meta: ReturnType<typeof specMetadata>
   try {
-    meta = readerMetadata(body)
+    meta = readSourceMetadata(view, body)
     if (!observe) readerResources(view, root, meta)
     if (interactionOnly) delete view.attachments
     for (const entry of meta?.resources ?? []) {
       if (entry.targetType === 'local' && entry.target && !entry.target.endsWith('/')) paths.add(entry.target)
     }
-    if (!meta && /<!--\s*yss-spec/.test(body)) throw new Error()
   } catch {
     if (view.mentions) view.mentionCoverage = 'partial'
     view.notices.push('规格元数据无法完整读取，正文仍可阅读。')

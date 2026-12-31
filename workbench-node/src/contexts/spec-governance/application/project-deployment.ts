@@ -58,8 +58,15 @@ function version(record: Snapshot) {
     [r.entry, r.head, r.revision, r.artifact, r.contract, r.config]).sort()])
 }
 
+function snapshotIssue(source: '原' | '当前', error: z.ZodError) {
+  // Only name a field from the schema. Never echo values or unknown keys.
+  const field = error.issues[0]?.path.map(part =>
+    typeof part === 'number' ? '[' + part + ']' : '.' + String(part)).join('').slice(1) || '清单根对象'
+  return { issue: source + '部署清单与 yss-deployment/1 不符，请核对 ' + field + ' 的字段和格式。' }
+}
+
 export function deploymentReview(safe: (path: string) => boolean) {
-  const current = new Map<string, Snapshot | undefined>()
+  const current = new Map<string, Snapshot | { issue: string } | undefined>()
   function inventory(root: string, target: string) {
     const path = 'proofs/deployments/' + target + '.json'
     const key = JSON.stringify([root, path])
@@ -71,19 +78,26 @@ export function deploymentReview(safe: (path: string) => boolean) {
       if (!scanManagedContent('部署记录', bytes).clean) return
       const doc = parseBoardJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
       const result = snapshot.safeParse(doc)
-      if (result.success && result.data.target === target) current.set(key, result.data)
+      if (!result.success) current.set(key, snapshotIssue('当前', result.error))
+      else if (result.data.target !== target) current.set(key, { issue: '当前部署清单的 target 与实测目标不符，请核对环境。' })
+      else current.set(key, result.data)
     } catch { /* No fallback to a historical snapshot or a project-supplied URL. */ }
     return current.get(key)
   }
   return (doc: unknown, input: DeploymentInput): Decision => {
     const { root, environment, target, route, endpoints, builds, runs } = input
-    const captured = snapshot.safeParse(doc).data
+    const parsed = snapshot.safeParse(doc)
+    if (!parsed.success) return snapshotIssue('原', parsed.error)
+    const captured = parsed.data
     const missing = { issue: '部署记录不完整，请核对实测环境、各端产物和实例。' }
-    if (!captured || (target ? captured.target !== target : environment !== captured.target)) return missing
+    if (captured.target !== (target ?? environment)) return missing
     const live = inventory(root, captured.target)
     const at = Date.parse(captured.observedAt)
     const now = Date.now()
-    if (!live || at >= Date.parse(captured.validUntil) || at > Date.parse(live.observedAt) ||
+    if (at >= Date.parse(captured.validUntil) || at > now)
+      return { issue: '原部署清单的观测时间或有效期不符，请核对实测时的记录。' }
+    if (live && 'issue' in live) return live
+    if (!live || at > Date.parse(live.observedAt) ||
         Date.parse(live.observedAt) > now || Date.parse(live.validUntil) <= now)
       return { issue: '当前部署记录缺失、过期或时间不符，请刷新部署观察。' }
     if ([captured, live].some(s => s.releases.length !== endpoints.length)) return missing
@@ -93,7 +107,7 @@ export function deploymentReview(safe: (path: string) => boolean) {
       const run = runs.get(entry)
       const old = captured.releases.find(r => r.entry === entry)
       const latest = live.releases.find(r => r.entry === entry)
-      if (!old || !latest || !run?.instance || !run.observedAt || Date.parse(run.observedAt) > at ||
+      if (!old || !latest || !run?.instance || !run.observedAt || !time.safeParse(run.observedAt).success || Date.parse(run.observedAt) > at ||
           !built || !old.instances.some(i => i.id === run.instance)) return missing
       if (!consistent(old) || !consistent(latest))
         return { issue: entry + ' 部署实例不全或存在混版，请核实全部接收流量的实例。' }

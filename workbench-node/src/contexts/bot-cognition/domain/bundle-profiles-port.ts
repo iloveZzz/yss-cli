@@ -8,7 +8,7 @@ export interface CliBundleSkillSummary {
 }
 
 export interface CliBundleProfileEntry {
-  readonly resources?: Record<string, { references: Record<string,string>; assets: Record<string,string>; missing: string[] }>
+  readonly resources?: Record<string, { references: Record<string,string>; assets: Record<string,string>; missing: string[]; support?: Record<string, string | null> }>
   readonly id: string
   readonly defaultSkills: readonly string[]
   readonly optionalSkills: readonly string[]
@@ -33,7 +33,7 @@ export interface CliBundleSkillPayload {
   readonly hasExample: boolean
   readonly fingerprint: string
   readonly reference?: string | null
-  readonly resources?: { references: Record<string,string>; assets: Record<string,string>; missing: string[] }
+  readonly resources?: { references: Record<string,string>; assets: Record<string,string>; missing: string[]; support?: Record<string, string | null> }
   readonly contentDigest: string
   readonly content: string
   readonly bundleDigest: string

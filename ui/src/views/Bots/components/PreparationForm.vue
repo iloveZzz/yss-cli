@@ -16,6 +16,7 @@ import type { ProjectReadiness } from '@yss/protocol/contracts/bot-project-readi
 import { chooseDesktopProjectDirectory } from '@/services/desktop-window'
 import { dshWorkbenchView } from '@/services/workbench'
 import { getEngineeringCatalog, type EngineeringCatalog } from '@/services/workbench-engineering'
+import { recipeEvidence } from '@/lib/engineering-status'
 import type { ProjectPreparation, SetupScenarioCatalogItem, SetupScenarioCatalogView } from '@/services/workbench-bots'
 import { homeRoles, parentPath, projectPath, readinessLabel, recommendation, rndScenario, roleLabel, vFolderEnd } from './preparation-project'
 
@@ -129,9 +130,10 @@ const guide = computed(() => rows.map(row => ({role:row.role, mode:row.mode, roo
 const recipe = shallowRef(initial?.recipeId ?? '')
 const catalog = shallowRef<EngineeringCatalog['scaffold']>()
 const recipes = computed(() => catalog.value?.platforms.flatMap(platform => platform.recipes.map(r => ({
-  label: 'Boot ' + platform.springBootVersion + ' · Java ' + platform.javaVersion + ' · ' + r.bom.version,
-  description: r.id, value: r.id,
+  label: 'Boot ' + platform.springBootVersion + ' · Java ' + platform.javaVersion + ' · ' + r.bom.version + ' · ' + recipeEvidence(r.evidenceStatus),
+  description: r.id, value: r.id, recipe: r,
 }))) ?? [])
+const currentRecipe = computed(() => recipes.value.find(option => option.value === recipe.value)?.recipe)
 const engine = shallowRef<'loading' | 'legacy' | 'available' | 'missing'>('loading')
 const hasGeneration = computed(() => rows.some(row => row.mode === 'resources' || scaffold(row) || (row.mode === 'reuse' && row.attach)))
 const missingSeven = computed(() => backend.value==='ddd7' && engine.value!=='loading' && !catalog.value?.architectures?.includes('ddd7'))
@@ -346,6 +348,10 @@ async function preview() {
                   <SingleSelect v-model="recipe" :options="recipes" :title="recipes.find(item => item.value === recipe)?.label"
                     aria-label="Java 平台配方" :placeholder="engine === 'loading' ? '正在读取平台配方…' : '使用 CLI 默认配方'" :disabled="busy || !recipes.length" />
                 </label>
+                <div v-if="currentRecipe" class="col-span-full text-xs">
+                  <span>{{ recipeEvidence(currentRecipe.evidenceStatus) }} · 以配方目录为准，生成后仍需验证本工程。</span>
+                  <p v-for="blocker in currentRecipe.blockers" :key="blocker" class="warning-text">{{ blocker }}</p>
+                </div>
               </div>
               <div v-if="row.mode === 'reuse'" class="options">
                 <label v-if="!locked || locked.actions?.includes('attach')" class="check">

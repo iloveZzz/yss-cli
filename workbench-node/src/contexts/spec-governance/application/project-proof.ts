@@ -79,10 +79,35 @@ export function proofFiles(root: string, safePath: (path: string) => boolean) {
     const outputs = [...op.artifacts, ...check.artifacts ?? []]
     if (!inputs.length || !outputs.length || inputs.length > 128 || outputs.length > 16 ||
         !distinct(inputs) || !distinct(outputs)) return { issue: '受测文件或原件缺失、重复或超限。' }
-    for (const row of inputs) if (!read(row, false))
-      return cache.get(row.path)
-        ? { changed: row.path, issue: '受测文件与原清单不一致。请核对 ' + row.path }
-        : { issue: '受测文件无法读取。请核对 ' + row.path }
+    // Report the whole affected scope in one pass. A failed or bounded read
+    // cannot prove a change. Neither case may reuse the old observation.
+    const changed: string[] = []
+    const unavailable: string[] = []
+    for (const row of inputs) {
+      if (read(row, false)) continue
+      const paths = cache.get(row.path) ? changed : unavailable
+      paths.push(row.path)
+    }
+    if (changed.length || unavailable.length) {
+      // A new observation may use the current files only if all runtime
+      // dependencies are accounted for. Never extend the historical manifest.
+      const currentFiles = unavailable.length ? undefined :
+        inputs.map(f => ({ path: f.path, sha256: cache.get(f.path)!.digest }))
+      const dependencyIssue = currentFiles && imports.issue(currentFiles)
+      const simple = () => outputs.every(row => {
+        const evidence = read(row, true)?.artifact
+        if (!evidence || evidence.error || evidence.cases) return false
+        const doc = evidence.doc
+        return !runtimeArtifact(row.path, doc) &&
+          !(doc && typeof doc === 'object' && ('format' in doc || 'run' in doc))
+      })
+      return {
+        differences: { changed, unavailable }, currentFiles, dependencyIssue, simple,
+        issue: unavailable.length
+          ? '暂时读不到部分工程文件，请恢复工程访问后重新检查。'
+          : '工程内容已变化，原实测仅供参考。请按当前版本复验。',
+      }
+    }
     const tests = new Set<string>()
     const docs = new Map<string, unknown>()
     let cases = 0
@@ -103,7 +128,13 @@ export function proofFiles(root: string, safePath: (path: string) => boolean) {
     }
     const active = outputs.some(f => runtimeArtifact(f.path, docs.get(f.path)))
     const omitted = !active && imports.issue(inputs, tests)
-    if (omitted) return { issue: omitted }
+    // An incomplete historical declaration can surface even without a file
+    // mismatch (for example, after upgrading dependency analysis). Only a
+    // fresh measurement on a verified workspace may resolve that gap.
+    const remeasure = (issue:string) => ({ issue, differences: {changed, unavailable},
+      dependencyIssue:issue, currentFiles:inputs, simple:() => !cases && !active && !check.readings?.length &&
+        ![...docs.values()].some(doc => doc && typeof doc === 'object' && ('format' in doc || 'run' in doc)) })
+    if (omitted) return remeasure(omitted)
     const readings = check.readings ?? []
     // A missing readback holds this AC only, not every sibling in the export.
     if (check.readings?.length === 0 || readings.some(r => !matchesReading(docs.get(r.path), r)) ||
@@ -127,7 +158,7 @@ export function proofFiles(root: string, safePath: (path: string) => boolean) {
       runtime = pair.runtime
     } else if (op.peers?.length) {
       const issue = pairing ? peerWorkspaceIssue(pairing.sources, inputs) : '参与实测的工作区暂不可核实。'
-      if (issue) return { issue }
+      if (issue) return remeasure(issue)
     }
     return { peer: paired?.peer, deployment: paired?.deployment, scopedCases: scopedCases && cases > 0, verified: cases || readings.length ?
       { cases, readings: readings.length, contract, runtime } : undefined }
@@ -141,7 +172,7 @@ const resultText = (value: string) => value.normalize('NFKC').replace(/[`*_]/g, 
 
 // A verdict alone is not an observation. A visible business state such as
 // “待确认提醒保留” describes the screen, not a pending test.
-function measured(value: string) {
+export function measured(value: string) {
   const text = resultText(value)
   if (!/[\p{L}\p{N}]/u.test(text) || '通过'.includes(text) || executionGap(text)) return false
   if (/^(?:本次|本条|本项)?(?:测试|验证|核对|检查|实测|执行|验收|复验|用例|断言)?(?:结果)?[: ]*(?:均已|全部|均|已)?(?:通过|完成|成功|正常|符合预期|OK|PASSED?)$/i.test(text)) return false
@@ -151,7 +182,7 @@ function measured(value: string) {
 }
 
 // Negative configuration statements are common in genuine service runs.
-function substitute(value: string) {
+export function substitute(value: string) {
   const text = value.normalize('NFKC')
     .replace(/(?:未(?:使用|启用|开启)|不使用|没有使用|已关闭|关闭了|禁用|停用)\s*(?:MSW|mock(?:ed)?|模拟接口|模拟服务|测试替身)/gi, '')
     .replace(/(?:\bMSW\b|\bmock(?:ed)?\b|模拟接口|模拟服务|测试替身)\s*(?:已(?:禁用|关闭|停用)|未启用|[:=]?\s*(?:off|false|disabled)\b)/gi, '')

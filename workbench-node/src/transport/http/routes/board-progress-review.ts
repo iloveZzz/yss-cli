@@ -1,34 +1,34 @@
+import { reusableCases } from './board-progress-case-library.js'
 import { scanManagedContent } from '../../../kernel/security/sanitize.js'
 import { acceptanceMethod } from '../../../protocol/acceptance-criteria.js'
 import { EvidenceReferences } from '../../../protocol/evidence-references.js'
-import { previewableSelf, reviewedBySelf, type Work } from '../../../protocol/acceptance-board.js'
-import type { EvidencePreview, ExperienceNote, MeasurementDecision, ProjectCheck, ProjectReview, ReviewChoice } from '../../../protocol/board-progress.js'
+import { observationResult, previewableSelf, reviewedBySelf, type Work } from '../../../protocol/acceptance-board.js'
+import type { EvidencePreview, ProjectCheck, ProjectRecheck, ProjectReview, ReviewChoice } from '../../../protocol/board-progress.js'
 import { assignmentObstacle, boardObstacle, measurementComparisons, conflict, inspectDelivery, openPriorClauses, ownedBoardTask } from '../../../contexts/team-forge/index.js'
 import {
   ReviewReferences, checkMeasurement, contractReview, deliveryFiles, dependencyPartition, getRoot, hasProjectProof, localReader, measurementWorkspace, observationIssue,
-  projectProof, proofFiles, proofIndex, referencePin, retainInputs, type MeasurementOrigin, type ReviewCheckout as Checkout,
+  projectProof, proofFiles, proofIndex, referencePin, retainInputs, manualScope, peerWorkspaceIssue,
+  type MeasurementPlan, type MeasurementOrigin, type ReviewCheckout as Checkout,
   type ReviewOrigin as Origin, type ReviewPin as Pin,
 } from '../../../contexts/spec-governance/index.js'
-import { verificationSources } from '../../../contexts/execution-sandbox/index.js'
+import { planScenarios, verificationSources } from '../../../contexts/execution-sandbox/index.js'
 import { load, localContext, now, save, type Context } from './acceptance-board-source.js'
 import { previewEvidence } from './board-progress-preview.js'
+import type { ReviewSpace, ReviewReceipt } from './board-progress-review-model.js'
+export type { ReviewSpace, ReviewReceipt } from './board-progress-review-model.js'
+import { confirmedTrial, inspectTrials, planTrial, type TrialPlan } from './board-progress-trial-plan.js'
 import { hash, type Board, type PreviewFacts, type Session } from './board-progress-model.js'
 
 type Reference = Origin & { scope: string }
 type Key = Pick<Session, 'identity' | 'spec' | 'version'>
-type Home = Awaited<ReturnType<Context['specGovernance']['channelHomeBindings']>>
-export type ReviewSpace = { source: string; home: Home; pins: Map<string, Pin>; checkouts: Map<string, Checkout> }
-export type ReviewReceipt = {
-  spec: string; version: string; task: string; clause: string; project: string
-  basis: string; fact: string; operation: string; at: string; request: string; decision: MeasurementDecision
-  comparison?: string
-  joint?: { scope: string; shared: string; item: string }
-  reference?: Reference
-  git?: MeasurementOrigin
-  notes?: (ExperienceNote & { request: string })[]
-}
+type Home = ReviewSpace['home']
 type Candidate = { group: ProjectReview; row: ProjectCheck; basis: string; operation: string; last?: ReviewReceipt; joint?: ReviewReceipt['joint']; comparison?: string; git?: MeasurementOrigin; reference?: Reference }
-type ReviewState = { previews: Map<string, EvidencePreview>; groups: ProjectReview[]; rows: Map<string, Candidate>; issues: Map<string, string>; holds: Map<string, string> }
+type ReviewState = {
+  previews: Map<string, EvidencePreview>; groups: ProjectReview[]; rows: Map<string, Candidate>
+  issues: Map<string, string>; holds: Map<string, string>; rechecks: Map<string, ProjectRecheck>
+  captures: Map<string, MeasurementPlan>
+  trials: Map<string, TrialPlan>
+}
 
 function matches(t: Work, key: Pick<Key, 'spec' | 'version'>, preview = false) {
   return t.scope?.spec === key.spec && t.scope.version === key.version && !t.hidden &&
@@ -38,7 +38,9 @@ function matches(t: Work, key: Pick<Key, 'spec' | 'version'>, preview = false) {
 export async function reviewSpace(ctx: Context, key: Key, source: string,
   allowed: Set<string>, preview?: PreviewFacts): Promise<ReviewSpace | undefined> {
   const board = load(ctx, key.identity)
-  if (!allowed.has(source) || !board.tasks.some(t => matches(t, key, !!preview))) return
+  if (!allowed.has(source) || (!preview && !board.tasks.some(t => matches(t,key)))) return
+  const reader=localReader(ctx.workbench,key.spec,allowed)
+  if (reader?.version!==key.version || reader.projectId!==source) return
   let home: Home
   try { home = await (preview ? preview.home() : ctx.specGovernance.channelHomeBindings(source)) } catch { return }
   // Reuse the read-only preview within one response, never across a decision.
@@ -46,6 +48,10 @@ export async function reviewSpace(ctx: Context, key: Key, source: string,
   const checkouts = new Map<string, Checkout>()
   const history = board.reviews?.filter(r => r.spec === key.spec).reverse() ?? []
   const projects = (home?.projects.map(p => p.projectId) ?? [source]).filter(id => allowed.has(id))
+  const discover = !reader.issues?.length && !reader.notices.length && reader.mentionCoverage==='complete' &&
+    reader.acs.length>0 && reader.acs.length<=500 && !ctx.deliveryRepo.teamIdsForProject(source).length
+  const localProjects=discover?projects.filter(id=>!ctx.deliveryRepo.teamIdsForProject(id).length &&
+    !home?.projects.find(m=>m.projectId===id)?.readOnly):[]
   const peers: (() => Promise<void>)[] = []
   let exported = false
   for (let i = 0; i < projects.length; i += 4) {
@@ -77,7 +83,7 @@ export async function reviewSpace(ctx: Context, key: Key, source: string,
         }
         const proof = hasProjectProof(c.path)
         if (proof) exported = true
-        if (bases.size || proof) await inspect()
+        if (bases.size || proof || localProjects.includes(id)) await inspect()
         else if (id !== source) peers.push(inspect)
       } catch { /* An unverifiable checkout cannot support a receipt. */ }
     }))
@@ -85,7 +91,19 @@ export async function reviewSpace(ctx: Context, key: Key, source: string,
   // An API peer may have no export of its own. Inspect it at most once.
   if (exported) for (let i = 0; i < peers.length; i += 4)
     await Promise.allSettled(peers.slice(i, i + 4).map(read => read()))
-  return { source, home, pins, checkouts }
+  const space: ReviewSpace = { source, home, pins, checkouts, snapshots: new Map() }
+  const tasks = new Set(board.tasks.filter(t => matches(t,key,!!preview)).map(t=>t.id))
+  const previous=board.localTrials?.filter(r=>tasks.has(r.task)).flatMap(r=>r.projects)??[]
+  await inspectTrials(space,[...localProjects,...previous])
+  if (discover) {
+    const available=localProjects.flatMap(project=>{
+      const tree=space.snapshots.get(project), checkout=checkouts.get(project)
+      return tree && checkout?.root ? [{project,key:checkout.key,catalog:tree.catalog,root:checkout.root,files:tree.files,stamp:tree.stamp}] : []
+    })
+    const recipes=reusableCases(board,key)
+    space.scenarios=await planScenarios(reader,available.length===localProjects.length?available:[],recipes)
+  }
+  return space
 }
 
 // Only a direct decision from the immediately preceding assignment can be
@@ -124,7 +142,11 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
   const holds = new Map<string, string>()
   const previews = new Map<string, EvidencePreview>()
   const affected = new Map<string, string>()
-  const result = { groups, rows, issues, holds, previews }
+  const rechecks = new Map<string, ProjectRecheck>()
+  const captures = new Map<string, MeasurementPlan>()
+  const trials = new Map<string, TrialPlan>()
+  const trialCandidates = new Map<ProjectCheck, TrialPlan>()
+  const result = { groups, rows, issues, holds, previews, rechecks, captures, trials }
   if (!space || !allowed.has(space.source)) return result
   const { source, home } = space
   const local = localContext(ctx, allowed)
@@ -245,6 +267,12 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
   const ambiguous = new Set<string>()
   const coveredTasks = new Set<string>()
   const latest = new Map<string, ProjectCheck>()
+  const differences = new Map<ProjectCheck, Pick<ProjectRecheck, 'changed' | 'unavailable' | 'source'> & { project: string }>()
+  const failures = new Map<ProjectCheck, string>()
+  const requirements = new Map<ProjectCheck, string[]>()
+  const manual = new Map<ProjectCheck, MeasurementPlan>()
+  const bindings = new Map<ProjectCheck, string>()
+  const historical = new Map<string, Set<string>>()
   const partitions = new Map(manifests.map(({ proof }) => [proof, dependencyPartition(proof)]))
   const retained = new Map<string, ReturnType<typeof retainInputs>>()
   for (const { project, proof } of manifests) {
@@ -302,6 +330,10 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
         const task = tasks.get(clause)
         const ac = clauses.get(clause)
         if (!task || !ac) continue
+        const outputs = [...op.artifacts, ...item.artifacts ?? []]
+        const artifacts = historical.get(clause) ?? new Set<string>()
+        for (const f of outputs) artifacts.add(f.sha256)
+        historical.set(clause, artifacts)
         const from = original ? prior.get(clause) : undefined
         if (original && (!from || from.receipt.version !== proof.version || from.receipt.project !== project)) continue
         coveredTasks.add(task.id)
@@ -329,7 +361,8 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
         }
         const material = files(proof.files, op, item, { ...pairing, carry })
         if (material.changedPeer && material.issue) affected.set(clause, material.issue)
-        if (material.changed) affected.set(clause, '受测文件已变 · ' + material.changed)
+        if (material.differences?.changed.length && !material.differences.unavailable.length)
+          affected.set(clause, material.issue)
         const method = acceptanceMethod(ac)
         const measured = method.kind === 'measured' && op.scope === '本地交互' && !op.peers?.length &&
           !!material.scopedCases && [...proof.files, ...op.files ?? [], ...item.files ?? []].some(f => f.path.startsWith('src/'))
@@ -405,6 +438,44 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
             item.readings?.map(r => [r.path.split('/').at(-1), r.pointer, r.value])]),
         } : undefined
         operation.checks.push(row)
+        const failed = !original && trace && pinned && !partial && !incompleteRefs &&
+          observationResult(fact) === 'failed' && fact.kind === '原件标注 · 本人复验'
+        const priorTrial = board.localTrials?.findLast(r=>r.task===task.id && r.clause===clause)
+        if (!issue && !original && priorTrial?.original===fact.id) {
+          // Returning to the original checkout cannot erase a later finding.
+          // Keep the new round until a different, verified source supersedes it.
+          differences.set(row,{project,source:group.source,changed:[],unavailable:[]})
+          row.issue=issue='本轮复验已接续原记录。'
+        } else if (material.differences && issue === material.issue) {
+          differences.set(row, { project, source: group.source, ...material.differences })
+          // Changing the inputs after a failure is not proof of a fix.
+          if (failed) failures.set(row, fact.observation)
+        } else if (failed && !material.issue && !git?.issue) {
+          differences.set(row, { project, source: group.source, changed: [], unavailable: [] })
+          failures.set(row, fact.observation)
+          row.issue = issue = '上次复验未通过，请修复后重新实测。'
+        }
+        if (trace && differences.has(row)) {
+          const inputs = material.currentFiles ?? (!material.issue ? [...proof.files,...op.files ?? [],...item.files ?? []] : undefined)
+          const peerIssue = op.peers?.length && inputs ? peerWorkspaceIssue(pairing.sources, inputs) : undefined
+          const gaps = [material.dependencyIssue, peerIssue].filter((value): value is string => !!value)
+          if (gaps.length) requirements.set(row, gaps)
+          const token = hash([basis, comparison, home?.revision, inputs, pins, gaps])
+          bindings.set(row, token)
+          const scope = manualScope(ac, op.scope, outputs, op.target)
+          if (scope && inputs && !original && !home?.projects.find(p => p.projectId === project)?.readOnly && !item.readings && !item.points &&
+              !last?.git?.peer && !task.needsAcceptance && !task.signoffs && trace.chain.length < 499 &&
+              (!material.simple || material.simple())) {
+            const other = (op.peers ?? []).map(entry => home?.projects.find(p => p.entryId === entry)?.projectId)
+            if (pinned && !partial && !incompleteRefs && !op.target && other.every((id):id is string=>!!id)) {
+              const origin = hash([key.identity,key.spec,key.version,comparison,home?.revision,root,file,op.id,op.scope,outputs,item,trace.chain])
+              const candidate = planTrial(ctx, space, board, task, ac, project, other, inputs, origin, scope,fact.id)
+              if (candidate) trialCandidates.set(row,candidate)
+            }
+            if (!gaps.length) manual.set(row, { project, root, ac, specId:key.spec, version:key.version, previous:item.recordId,
+              scope, target:op.target, peers:op.peers, token, inputs, artifacts:[] })
+          }
+        }
         if (trace) latest.set(clause, row)
         if (issue) { issues.set(clause, issue); continue }
         if (rows.has(clause)) ambiguous.add(clause)
@@ -470,9 +541,72 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
     const combined = hash(['review', task, list.map(group => group.revision).sort()])
     for (const group of list) group.combined = combined
   }
+  // Group only the current, attributable failure. An older file mismatch
+  // must never send a newer, valid measurement back through verification.
+  const shared = new Map<string, ProjectRecheck>()
+  const measuredIds=new Set(view.evidence.filter(f=>f.version===key.version && f.stages.includes('verification')).flatMap(f=>f.clauses))
   for (const [id, task] of tasks) {
+    const row = latest.get(id)
+    const scenario=space.scenarios?.get(id)
+    const receipt=receipts.get(id)
+    const ac=clauses.get(id)
+    // A first measurement has no predecessor. Do not invent a file change,
+    // proof or review. Existing conflicts and withdrawn decisions take priority.
+    if (!row && ac && scenario?.project && scenario.recipe && !measuredIds.has(id) && !incompleteRefs &&
+        !incomplete.size && !ambiguous.has(id) && !rows.has(id) && !issues.has(id) && !prior.has(id) &&
+        (!receipt || receipt.task===task.id && (receipt.decision==='use' || receipt.decision==='withdraw') &&
+          board.localTrials?.some(r=>r.task===task.id && r.clause===id && r.id===receipt.fact)) &&
+        task.creator==='local' && task.owner==='local') {
+      const origin=hash(['generated',key.spec,key.version,id,comparisonFor(id),home?.revision,scenario.recipe.signature])
+      const entries=scenario.binding?[scenario.binding.program.file]:[...new Set(scenario.scripts?.map(c=>c.file))]
+      const trial=planTrial(ctx,space,board,task,ac,scenario.project,scenario.peers??[],
+        entries.map(path=>({path})),origin,scenario.service?'真实服务':'本地交互',origin)
+      if (trial) {
+        const confirmed=confirmedTrial(trial,undefined,receipt)
+        if (confirmed) {
+          rows.set(id,confirmed)
+          result.groups.push(confirmed.group)
+          continue
+        }
+        trials.set(id,trial)
+        const groupId=hash(['generated',task.id,scenario.project])
+        const entry:ProjectRecheck=shared.get(groupId)??{task:task.id,revision:task.revision,token:'',
+          source:'按规格生成',changed:[],unavailable:[],checks:[]}
+        entry.checks.push({clause:id,record:origin,trial:trial.view})
+        shared.set(groupId,entry)
+        rechecks.set(id,entry)
+      }
+    }
+    const delta = row && differences.get(row)
+    if (row && delta && !rows.has(id) && !ambiguous.has(id) && !incompleteRefs) {
+      const trial = trialCandidates.get(row)
+      const confirmed = trial && confirmedTrial(trial,row,receipts.get(id))
+      if (confirmed) {
+        rows.set(id,confirmed)
+        issues.delete(id)
+        result.groups.push(confirmed.group)
+        continue
+      }
+      if (trial) trials.set(id,trial)
+      // A second round creates one new record per AC. Keep showing one
+      // change even when those records live in separate files.
+      const { project, source, changed, unavailable } = delta
+      const key = JSON.stringify([task.id, project, [...changed].sort(), [...unavailable].sort()])
+      const entry = shared.get(key) ?? { task: task.id, revision: task.revision, token: '', source, changed, unavailable, checks: [] }
+      const plan = manual.get(row)
+      if (plan) {
+        plan.artifacts = [...historical.get(id) ?? []]
+        captures.set(id, plan)
+      }
+      entry.checks.push({ clause: id, record: row.record, source: source === entry.source ? undefined : source,
+        failure:failures.get(row), requirements:requirements.get(row), trial:trial?.view,
+        capture:plan && { token:plan.token, project:plan.project, scope:plan.scope, target:plan.target } })
+      shared.set(key, entry)
+      rechecks.set(id, entry)
+      if (delta.unavailable.length) affected.delete(id)
+      else affected.set(id, row.issue!)
+    } else if (row && !delta && !rows.has(id)) affected.delete(id)
     if (pendingTasks.has(task.id)) {
-      const ac = clauses.get(id)
       if (ac) previews.set(id, previewEvidence(task, ac, {
         candidate: rows.get(id), issue: issues.get(id),
         changed: ambiguous.has(id) ? undefined : affected.get(id),
@@ -490,6 +624,16 @@ export function reviewState(ctx: Context, key: Key, allowed: Set<string>, board:
     if (receipts.get(id)?.decision === 'use') issues.set(id, '原采信依据待核实，请复查当前工程与实测原件。')
     else if (affected.has(id)) issues.set(id, affected.get(id)!)
     else if (coveredTasks.has(task.id)) issues.set(id, '本条缺少可复核的实测，请补齐原件或单独补验。')
+  }
+  for (const entry of shared.values())
+    entry.token = hash([key.spec, key.version, entry, entry.checks.map(c => bindings.get(latest.get(c.clause)!))])
+  if (board.localTrials?.length) {
+    for (const group of result.groups) {
+      for (const op of group.operations) op.checks = op.checks.filter(row =>
+        !rows.get(row.clause)?.row.localTrial || !!row.localTrial)
+      group.operations = group.operations.filter(op=>op.checks.length)
+    }
+    result.groups = result.groups.filter(group=>group.operations.length)
   }
   return result
 }

@@ -2,12 +2,12 @@ import type { Express, Request } from 'express'
 import { WorkbenchError } from '../../../protocol.js'
 import { conflict, finishDelivery, inaccessible, inspectDelivery, startDelivery } from '../../../contexts/team-forge/index.js'
 import type { ProgressRequest } from '../../../protocol/board-progress.js'
-import { activeManualWork, attemptFinished } from '../../../protocol/acceptance-board.js'
+import { activeManualWork, attemptFinished, canRecheckWithBot } from '../../../protocol/acceptance-board.js'
 import { interactiveWorkspaceAccess } from '../project-access.js'
 import { readableProjects } from './spec-reader.js'
 import { authorize, load, save, localContext, now } from './acceptance-board-source.js'
 import {
-  active, attached, canInspectCurrent, verificationScope, hash, projectRun, validateRuns, recordControl,
+  active, attached, canInspectCurrent, verificationScope, hash, projectRun, validateRuns, recordControl, previewFacts,
   finishFirstCheck, startFirstChecks, progressMessage as message, scopeRows,
   type Board, type Execution, type Services, type Session, type State,
 } from './board-progress-model.js'
@@ -21,6 +21,8 @@ import { followUp } from './board-progress-observations.js'
 import { checkKey, savePreference } from './board-progress-preferences.js'
 import { progressHome, applyProgressHome } from './board-progress-home.js'
 import { decideReview, reviewSpace, reviewState } from './board-progress-review.js'
+import { recordMeasurement } from './board-progress-measurement.js'
+import { runTrial } from './board-progress-trial.js'
 import { changePreparation, checkPreparation, finishPreparation } from './board-progress-preparation.js'
 import { advance, host, projects, proposal, runId, target, validPass, workerResources } from './board-progress-runner.js'
 import { reconcile, prepareResume, resetForCheck } from './board-progress-recovery.js'
@@ -53,7 +55,8 @@ type Pending = { session: Session; controller: AbortController; waiting?: boolea
 
 // Local, explicitly launched work only. The persisted book contains no authority.
 // The execution survives closing a view, never a change of local identity.
-export function registerBoardProgress(app: Express, ctx: Services, reserved = (_id: string) => false) {
+export function registerBoardProgress(app: Express, ctx: Services, reserved: (id:string)=>boolean,
+  beforeConfirm: (identity:string,task:string,revision:number)=>Promise<void>) {
   const grants = new Map<string, string>()
   const pending = new Map<string, Pending>()
   const running = new Map<string, Set<string>>()
@@ -330,7 +333,11 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
   async function submit(req: Request, key: Key, allowed: Set<string>, command: ProgressRequest, source: string, skipped: string[], retained: string[]) {
     const { identity, spec, version } = key
     const { action, scope } = command
-    const space = ['review', 'start', 'auto', 'prepare'].includes(action) ? await reviewSpace(ctx, key, source, allowed) : undefined
+    if (action === 'trial') return runTrial(ctx,req,key,allowed,source,command,reserved,beforeConfirm)
+    if (action === 'measure') return recordMeasurement(ctx, req, key, allowed, source, command.measurement!)
+    const recheck = command.recheck
+    const space = ['review', 'start', 'auto', 'prepare'].includes(action) ?
+      await reviewSpace(ctx, key, source, allowed, recheck ? previewFacts(ctx, source) : undefined) : undefined
     if (action === 'review') {
       const readable = await readableProjects(ctx, req)
       if (identity !== authorize(ctx, req)) inaccessible()
@@ -356,7 +363,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
     // selected work revisions while we asynchronously verify the environment.
     const before = load(ctx, identity)
     const previous = find(before, key)
-    const reviewed = reviewState(ctx, key, allowed, before, space)
+    const reviewed = reviewState(ctx, key, allowed, before, space, !!recheck)
     const initial = localContext(ctx, allowed)
     const reader = initial.reader(spec)
     if (!reader || reader.version !== version || reader.projectId !== source) conflict('规格已变化，请重新核对。')
@@ -371,6 +378,19 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       ? scopeRows(reader, scope).map((c) => c.id)
       : selected.map((r) => r.clause)
     checkPreparation(before, key, command, requested)
+    const confirmRecheck = (state: typeof reviewed, board: Board) => {
+      if (!recheck) return
+      const selection = new Set(requested)
+      for (const clause of requested) {
+        const group = state.rechecks.get(clause)
+        const task = group && board.tasks.find(t => t.id === group.task)
+        if (!group || group.unavailable.length || group.token !== recheck.tokens[clause] || !task ||
+            !canRecheckWithBot(task, selection) || state.holds.has(clause) ||
+            find(board, key)?.runs.some(run => run.clause === clause))
+          conflict('复验范围或原任务已变化，请检查新结果后再试。')
+      }
+    }
+    confirmRecheck(reviewed, before)
     const references = new Map<string, string>()
     const preparation = before.preparations?.find(p => p.spec === spec && p.version === version)
     const restricted = preparation?.verificationOnly
@@ -468,6 +488,7 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
       }
       references.set(clause, hash([plan.task, task?.revision, prior]))
     }
+    if (recheck && references.size !== requested.length) conflict(skipped[0] || '复验范围已变化，请重新检查。')
     if ((renewing || filling) && references.size !== selected.length) conflict(staleRenewal)
     if (!references.size && action !== 'configure') {
       if (skipped.length && covered !== requested.length) conflict(skipped[0])
@@ -523,13 +544,18 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         skipped.push(clause + ' · ' + message(error))
       }
     }
+    if (recheck && (perClause.size !== requested.length || [...perClause.values()].some(session =>
+      !session.binding.home?.command || !session.config.verificationOnly ||
+      session.config.reviewChannel !== recheck.channel || session.config.reviewer !== recheck.member)))
+      conflict('复验助手已变化，请刷新查看当前可用的复验方式。')
     if ((renewing || filling) && (!renewalGroup || perClause.size !== selected.length)) conflict(staleRenewal)
     if (choices.size && !references.size && !retained.length) conflict(skipped[0])
     // Files and receipts may have changed while selecting a verifier.
     // Check the actual retained/dispatched set, not unrelated decisions.
     const checkUncovered = (board: Board) => {
       if (action !== 'auto' && action !== 'start') return
-      const latest = reviewState(ctx, key, allowed, board, space)
+      const latest = reviewState(ctx, key, allowed, board, space, !!recheck)
+      confirmRecheck(latest, board)
       for (const id of [...references.keys(), ...retained]) {
         const candidate = latest.rows.get(id)
         if (latest.holds.has(id) || (candidate && !candidate.row.needsRetest) ||
@@ -714,6 +740,10 @@ export function registerBoardProgress(app: Express, ctx: Services, reserved = (_
         skipped.push(clause + ' · ' + message(err))
       }
     }
+    // A recheck is a single confirmed selection. Discard the in-memory
+    // changes if even one item stopped being eligible before the save.
+    if (recheck && queue.length !== requested.length)
+      conflict(skipped[0] || '部分条件已变化，本次复验未派发。请检查新结果。')
     if (renewing || filling) {
       if (queue.length !== selected.length) conflict(staleRenewal)
       for (const session of resolved) assertAutomatic(session)

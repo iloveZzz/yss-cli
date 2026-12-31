@@ -14,3 +14,9 @@ export function currentPreview(task?: Work, item?: Inspection) {
       item.preview.revision !== task.revision || !task.scope?.clauses.includes(item.clause)) return
   return item.preview
 }
+
+export function readyPreview(task?: Work, item?: Inspection) {
+  if (item?.recheck || item?.run) return false
+  const preview = currentPreview(task, item)
+  return preview?.state === 'current' || preview?.state === 'reuse'
+}

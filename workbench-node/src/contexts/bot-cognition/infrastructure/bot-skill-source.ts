@@ -8,6 +8,80 @@ import { deliveryRoleSkills } from '../../../protocol/contracts/bot-profiles.js'
 export const MAX_SKILL_FILE_BYTES = 64 * 1024
 export const SKILL_EXAMPLE = 'references/example.md'
 
+// A profile may borrow individual references without installing their owner.
+// Require an intact managed-only directory. A missing, unreadable or modified
+// project skill must keep blocking automatic substitution of a bundle source.
+export function borrowedReferences(root: string, allowed?: (path: string) => boolean) {
+  const receipt = '.yss/project.json'
+  let files: Map<string, Map<string, string>> | undefined
+  function managed() {
+    const result = new Map<string, Map<string, string>>()
+    if (allowed && !allowed(receipt)) return result
+    let record
+    try {
+      record = JSON.parse(readLocal(projectFile(root, receipt), 4 * 1024 * 1024).toString('utf8'))
+    } catch {
+      return result
+    }
+    if (record?.format !== 'yss.project' || record.formatVersion !== 1 ||
+        !Array.isArray(record.explicitSkills) || !record.managed || typeof record.managed !== 'object' ||
+        Array.isArray(record.managed)) return result
+    const explicit = new Set(record.explicitSkills)
+    for (const [path, file] of Object.entries(record.managed)) {
+      const name = /^\.agents\/skills\/([^/]+)\//.exec(path)?.[1]
+      if (!name || explicit.has(name)) continue
+      const descriptor = file as { ownership?: string; lastInstalled?: { sha256?: string } }
+      const digest = descriptor?.ownership === 'managed' && descriptor.lastInstalled?.sha256
+      const group = result.get(name) ?? new Map<string, string>()
+      group.set(path, typeof digest === 'string' ? digest : '')
+      result.set(name, group)
+    }
+    return result
+  }
+  return (name: string) => {
+    const dir = '.agents/skills/' + name
+    const references = dir + '/references'
+    try {
+      if (allowed && (!allowed(dir) || !allowed(references))) return false
+      files ??= managed()
+      const expected = files.get(name)
+      if (!expected?.size || expected.size > 64) return false
+      const entries = readdirSync(projectFile(root, dir), { withFileTypes: true })
+      if (entries.length !== 1 || entries[0].name !== 'references' || !entries[0].isDirectory()) return false
+      const docs = readdirSync(projectFile(root, references), { withFileTypes: true })
+      return docs.length === expected.size && docs.every(doc => {
+        const path = references + '/' + doc.name
+        const digest = expected.get(path)
+        return doc.isFile() && doc.name.endsWith('.md') && !isProtectedFileName(doc.name) && !!digest && (!allowed || allowed(path)) &&
+          digest === sha256(readLocal(projectFile(root, path), MAX_SKILL_FILE_BYTES))
+      })
+    } catch {
+      return false
+    }
+  }
+}
+
+// Display-only metadata for an explicitly linked template or helper. Never mix
+// these with read_skill documents, copied assets, or tool execution permissions.
+export function projectSupportFiles(text: string, root: string, manifest: string, allowed?: (rel: string) => boolean) {
+  const files: Record<string, string | null> = {}
+  const links = text.matchAll(/\]\((scripts\/[a-zA-Z0-9_-]{1,100}\.mjs|\.\.\/\.\.\/\.\.\/\.template-spec\/(?:templates\/[a-zA-Z0-9_-]{1,100}\.md|agents\/spec-reader\.md))(?:#[^)]*)?\)/g)
+  let count = 0
+  for (const [, link] of links) {
+    if (++count > 16) break
+    const path = posix.join(posix.dirname(manifest), link)
+    if (Object.hasOwn(files, path)) continue
+    files[path] = null
+    if ((allowed && !allowed(path)) || isProtectedFileName(posix.basename(path))) continue
+    try {
+      files[path] = sha256(readLocal(projectFile(root, path), 1024 * 1024))
+    } catch {
+      // The manifest remains usable even when the auxiliary file cannot be verified.
+    }
+  }
+  return files
+}
+
 /** The version selected by a Bot covers the same material that read_skill can return. */
 export function readSkillVersion(
   name: string,

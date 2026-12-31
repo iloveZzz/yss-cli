@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { ArrowUpRight, ChevronDown, CircleAlert, CircleCheck, Files, History } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -9,12 +9,15 @@ import { expectedResult } from '@yss/protocol/acceptance-criteria'
 import { maxReviewSelection, type MeasurementDecision, type ProjectCheck, type ProjectReview, type ReviewChoice } from '@yss/protocol/board-progress'
 import type { Reader } from '@/services/spec-reader'
 import EvidenceDigest from './EvidenceDigest.vue'
+import { reviewSummary } from '../schemas/review-summary'
+import TrialDetails from './TrialDetails.vue'
 
-const props = defineProps<{ groups: ProjectReview[]; reader: Reader; busy: boolean }>()
+const props = defineProps<{ groups: ProjectReview[]; reader: Reader; busy: boolean; recheck?: Set<string> }>()
 const emit = defineEmits<{
   review: [choice: ReviewChoice]
   source: [spec: string, clause: string, fact: string]
 }>()
+const review = useTemplateRef('review')
 const selected = ref<string[]>([])
 const drafts = ref<Record<string, string>>({})
 function sourceName(text: string) {
@@ -43,6 +46,7 @@ function contractLabel(check: VersionCheck) {
 const sources = computed(() => {
   const facts = new Map(props.reader.evidence.map(f => [f.id, f]))
   const clauses = new Map(props.reader.acs.map(c => [c.id, c]))
+  const order = new Map(props.reader.acs.map((c, i) => [c.id, i]))
   return props.groups.map(group => {
     const operations = group.operations.map(op => {
       const checks = op.checks.map(item => {
@@ -50,7 +54,9 @@ const sources = computed(() => {
         const fact = facts.get(item.fact)
         const previous = item.previous.map(p => ({ ...p, original: facts.get(p.fact) }))
         const version = item.reusedFrom?.version ?? props.reader.version
-        const missing = !ac || !props.reader.version || !fact || fact.version !== version || previous.some(p => p.original?.version !== version)
+        const missing = !ac || !props.reader.version ||
+          (item.localTrial ? !item.reviewedAt || item.localTrial.state!=='ready' : fact?.version !== version) ||
+          previous.some(p => p.original?.version !== version)
         return { ...item, ac, expected: ac && expectedResult(ac), fact, previous, revision: group.revision,
           joint: item.selectableTogether ? group.combined ?? group.revision : item.repairGroup,
           issue: item.issue || (missing ? '请刷新后核对原记录。' : '') }
@@ -60,10 +66,17 @@ const sources = computed(() => {
       return { ...op, checks, shared, deployments: [...new Map(deployments.flatMap(d =>
         d ? [[JSON.stringify(d), d] as const] : [])).values()] }
     })
-    return { group, source: sourceName(group.source), operations, origin: operations[0]?.checks[0]?.reusedFrom }
-  })
+    const first = operations[0]?.checks[0]
+    const compact = operations.length === 1 && operations[0].checks.length === 1 && !first.reusedFrom &&
+      (first.localTrial || first.fact?.kind === '原件标注 · 本人复验') && operations[0].id === first.record &&
+      !operations[0].deployments.length && !operations[0].files?.length &&
+      (operations[0].scope === '本地交互' || operations[0].scope === '真实服务')
+    return { group, source: sourceName(group.source), operations, origin: first?.reusedFrom, compact,
+      position: order.get(first?.clause) ?? Number.MAX_SAFE_INTEGER }
+  }).sort((a,b) => a.position - b.position)
 })
 const all = computed(() => sources.value.flatMap(s => s.operations.flatMap(op => op.checks)))
+const summary = computed(() => reviewSummary(all.value, props.recheck))
 
 // Keep unsent feedback when a sibling changes. Never carry a draft to a
 // different measurement or keep showing it after successful submission.
@@ -76,6 +89,7 @@ watch(all, (rows, previous) => {
   }
 })
 const ready = computed(() => all.value.filter(c => !c.issue && !c.reviewedAt))
+const hasBatch = computed(() => ready.value.some(c => !!c.joint))
 // An edition or group can stay the same while the reader loses a source.
 watch([() => props.groups.map(g => g.revision).join(','), () => ready.value.map(row => row.clause).join(',')],
   () => { selected.value = [] })
@@ -84,6 +98,7 @@ const chosen = computed(() => ready.value.filter(c => selected.value.includes(c.
 const gaps = computed(() => {
   const reasons = new Map<string, string[]>()
   for (const row of all.value) {
+    if (props.recheck?.has(row.clause)) continue
     const reason = row.issue || (row.needsRetest ? '已列为单独补验。' : '')
     if (reason) reasons.set(reason, [...reasons.get(reason) ?? [], row.clause])
   }
@@ -111,6 +126,29 @@ function feedback(revision: string, id: string) {
 function decide(decision: MeasurementDecision, revision: string, clauses: string[]) {
   if (!props.busy && clauses.length) emit('review', { decision, revision, clauses })
 }
+// Keep keyboard users on the next unresolved check, only after the server
+// confirms this one. A refresh, withdrawal or rejection must not move focus.
+const accepting = ref('')
+function acceptOne(row: typeof all.value[number]) {
+  accepting.value = row.clause
+  decide('use', row.revision, [row.clause])
+}
+watch(() => props.busy, async busy => {
+  if (busy || !accepting.value) return
+  const id = accepting.value
+  accepting.value = ''
+  if (!all.value.some(c => c.clause === id && c.reviewedAt && !c.issue)) return
+  await nextTick()
+  const checks = [...review.value?.querySelectorAll<HTMLElement>('article.check') ?? []]
+  const index = checks.findIndex(c => c.getAttribute('aria-label') === id)
+  if (index < 0) return
+  const next = [...checks.slice(index + 1), ...checks.slice(0, index)].find(c => c.querySelector('.accept-one:enabled'))
+  const target = next?.querySelector<HTMLElement>('.accept-one') ?? review.value?.querySelector<HTMLElement>('.review-actions button:enabled') ??
+    review.value?.closest('details')?.querySelector('summary')
+  target?.focus({ preventScroll:true })
+  const destination = next ?? target
+  destination?.scrollIntoView({ block:'nearest' })
+})
 function accept() {
   const rows = chosen.value
   if (!rows.length || rows.length !== selected.value.length) return
@@ -123,15 +161,21 @@ function accept() {
 </script>
 
 <template>
-  <div class="project-evidence">
-    <p class="review-note">采信后跳过对应补验。列为待补验不会派发任务。原任务、体验意见和签收状态保持不变。</p>
+  <div ref="review" class="project-evidence">
+    <p v-if="all.some(row => row.reusedFrom) || summary.experience" class="muted tabular-nums" role="status">
+      <template v-if="summary.percent !== null">本任务可沿用 {{ summary.eligible }} 条上版实测，已采信 {{ summary.used }} 条（{{ summary.percent }}%）。</template>
+      <template v-else-if="all.some(row => row.reusedFrom)">本任务暂无可核实的上版复用样本。</template>
+      <template v-if="summary.excluded">{{ summary.excluded }} 条需核对或补验，未计入复用比例。</template>
+      <template v-if="summary.experience">另有 {{ summary.experience }} 条已采信实测，尚无体验记录。</template>
+    </p>
+    <p v-if="ready.length" class="review-note">请对照预期与实测。采信后计入实测进度，体验与签收单独确认。</p>
     <p v-if="eligible.length > maxReviewSelection" class="muted">一次最多采信 {{ maxReviewSelection }} 条，确认后可继续核对其余条件。</p>
     <div v-if="gaps.length" class="review-gaps" aria-label="采信前核对">
       <strong>先核对缺口</strong>
       <p v-for="[reason, clauses] in gaps" :key="reason">{{ clauses.join('、') }} · {{ reason }}</p>
     </div>
-    <template v-for="{ group, source, operations, origin } in sources" :key="group.project + ':' + group.source">
-    <details class="review-source">
+    <template v-for="{ group, source, operations, origin, compact } in sources" :key="group.project + ':' + group.revision">
+    <details v-if="!compact" class="review-source">
       <summary>
         <Files aria-hidden="true" />
         <strong>来源与受测文件</strong>
@@ -152,8 +196,8 @@ function accept() {
         </div>
       </div>
     </details>
-    <section v-for="op in operations" :key="op.id" class="operation" :aria-label="op.scope + ' ' + op.id">
-      <details class="environment">
+    <section v-for="op in operations" :key="op.id" class="operation" :class="{compact}" :aria-label="compact ? op.scope : op.scope + ' ' + op.id">
+      <details v-if="!compact" class="environment">
         <summary>
           <span class="op-title">
             <strong>{{ op.scope }}</strong><span>{{ op.id }}</span><span>{{ op.checks.length }} 条</span>
@@ -192,22 +236,23 @@ function accept() {
           <label class="acb-line check-title">
             <CircleAlert v-if="row.issue" class="warning" aria-hidden="true" />
             <CircleCheck v-else-if="row.reviewedAt" class="accepted" aria-hidden="true" />
-            <Checkbox v-else :disabled="busy || (!!chosen.length && (!row.joint || row.joint !== activeBatch || chosen.length >= maxReviewSelection) && !selected.includes(row.clause))" :model-value="selected.includes(row.clause)"
+            <Checkbox v-else-if="row.joint" :disabled="busy || (!!chosen.length && (row.joint !== activeBatch || chosen.length >= maxReviewSelection) && !selected.includes(row.clause))" :model-value="selected.includes(row.clause)"
               :aria-label="'选取 '+row.clause"
               @update:model-value="value => selected = value === true ? [...selected,row.clause] : selected.filter(id => id !== row.clause)" />
             <span class="check-name"><strong>{{ row.ac?.title || row.clause }}</strong>
               <span v-if="row.ac?.title">{{ row.clause }}</span>
+              <span v-if="compact">{{ op.scope }}</span>
             </span>
           </label>
-          <span v-if="row.issue" class="warning">待核实</span>
+          <span v-if="row.issue" class="warning">{{ recheck?.has(row.clause) ? '仅供对照' : '待核实' }}</span>
           <Button v-else-if="row.reviewedAt" variant="outline" :aria-label="'撤回 '+row.clause+' 采信'" :disabled="busy"
             @click="decide('withdraw',row.revision,[row.clause])">撤回本条采信</Button>
           <span v-else-if="row.needsRetest" class="warning">待单独补验</span>
-          <Button v-else variant="outline" :aria-label="'将 '+row.clause+' 列为待补验'" :disabled="busy"
-            @click="decide('recheck',row.revision,[row.clause])">列为待补验</Button>
+          <Button v-else-if="!row.joint" variant="outline" class="accept-one" :aria-label="'采信 '+row.clause+' 实测'"
+            :disabled="busy || !!chosen.length" @click="acceptOne(row)">采信本条</Button>
         </div>
         <p v-if="op.scope === '跨端联调' && !op.shared && !row.issue" class="muted">{{ versionNote(row) }}</p>
-        <p v-if="!row.joint && !row.issue && !row.reviewedAt && !row.otherChanges" class="muted">本条需单独核对。{{ chosen.length && !selected.includes(row.clause) ? '请先处理或取消已选项。' : '' }}</p>
+        <p v-if="!row.joint && !row.issue && !row.reviewedAt && chosen.length" class="muted">请先处理或取消已选项，再单独核对本条。</p>
         <p v-if="row.otherChanges && !row.issue && !row.reviewedAt" class="warning">
           {{ row.otherChanges }}确认不影响本条后再单独勾选。
         </p>
@@ -219,18 +264,25 @@ function accept() {
           原核对 {{ row.commits.original.slice(0, 12) }} · 当前 {{ row.commits.current.slice(0, 12) }} ·
           {{ row.reviewedAt ? '沿用原件' : '请核对受测范围' }}
         </p>
-        <p v-if="row.issue" class="review-issue">{{ row.issue }}</p>
         <p v-if="row.repairGroup" class="muted">共用依据已补齐，业务观察未变。可合并核对本次整改。</p>
         <p v-else-if="row.priorReview?.changed" class="warning">
           {{ row.referenceChanged ? '相关引用已变，请复核适用规则。' : '上次核对后依据已变，请重新确认。' }}上次核对 · {{ localTime(row.priorReview.at) }}
         </p>
         <p v-else-if="row.reviewedAt && !row.issue" class="accepted">已采信 · {{ localTime(row.reviewedAt) }}</p>
         <p v-else-if="row.priorReview?.decision==='withdraw'" class="muted">已撤回采信 · {{ localTime(row.priorReview.at) }}</p>
-        <p v-else-if="row.needsRetest" class="muted">核对后可单独勾选本条采信。</p>
+        <p v-else-if="row.needsRetest" class="muted">如已核实原件，可单独采信本条。</p>
         <dl class="comparison">
           <template v-if="row.expected"><dt>预期</dt><dd>{{ row.expected }}</dd></template>
           <template v-if="row.fact"><dt>{{ row.issue ? '原记录' : '实测' }}</dt><dd>{{ row.fact.observation }}</dd></template>
+          <template v-else-if="row.localTrial"><dt>实测</dt><dd>{{row.localTrial.detail}}</dd></template>
         </dl>
+        <TrialDetails v-if="row.localTrial" :trial="row.localTrial" :clause="row.clause">
+          <p v-if="row.localTrial.previous">上次问题　{{row.localTrial.previous}}</p>
+          <p v-for="previous in row.previous" :key="previous.fact">
+            <button v-if="previous.original" type="button" class="underline"
+              @click="emit('source',reader.specId,row.clause,previous.fact)">查看原记录 · {{localTime(previous.at)}}</button>
+          </p>
+        </TrialDetails>
         <div v-if="row.experience && !row.issue" class="experience">
           <p v-if="!row.reviewedAt">采信只覆盖实测，仍需{{ row.experience.role }}体验。</p>
           <template v-else>
@@ -255,6 +307,10 @@ function accept() {
           </dl>
         </div>
 
+        <div v-if="row.needsRetest && !row.issue && !row.reviewedAt" class="acb-line">
+          <Button variant="outline" :disabled="busy || !!chosen.length" :aria-label="'采信 '+row.clause+' 实测'"
+            @click="decide('use',row.revision,[row.clause])">核实后采信本条</Button>
+        </div>
         <details v-if="row.fact" class="trace">
           <summary>
             <span>操作与依据</span>
@@ -273,7 +329,23 @@ function accept() {
               </div>
               <p v-if="row.fact.action">{{ row.fact.action }}</p>
             </div>
+            <template v-if="compact">
+              <div><b>实测环境</b><p>{{ op.environment }}</p></div>
+              <div><b>来源与受测文件</b><p>{{ group.source }}</p></div>
+              <EvidenceDigest v-if="reader.version" label="当前规格版本" :value="reader.version" />
+              <EvidenceDigest v-for="revision in op.revisions" :key="revision.entry" :label="revision.entry" :value="revision.head" />
+              <EvidenceDigest v-for="file in group.files" :key="file.path" file :label="file.path" :value="file.sha256" />
+              <div class="file-list">
+                <b>本次操作原件</b>
+                <EvidenceDigest v-for="file in op.artifacts" :key="file.path" file :label="file.path" :value="file.sha256" />
+              </div>
+            </template>
             <div v-if="row.fact.limits"><b>验证范围</b><p>{{ row.fact.limits }}</p></div>
+            <div v-if="!row.issue && !row.reviewedAt && !row.needsRetest">
+              <Button variant="outline" :aria-label="'将 '+row.clause+' 列为待补验'" :disabled="busy || !!chosen.length"
+                @click="decide('recheck',row.revision,[row.clause])">列为待补验</Button>
+              <small>仅标记本条，暂不派发任务。</small>
+            </div>
             <div v-if="row.references?.length">
               <b>引用范围（含上级和共同规则）</b>
               <p v-for="ref in row.references" :key="ref.source + '#' + ref.title">{{ ref.title }} · {{ ref.source }}</p>
@@ -301,14 +373,14 @@ function accept() {
       </article>
     </section>
     </template>
-    <div class="review-actions">
+    <div v-if="hasBatch" class="review-actions">
       <span v-if="chosen.length && correcting" role="status">整改 {{ chosen.length }} 条</span>
       <span v-else-if="chosen.length" role="status">本版 {{ chosen.length - reused }} 条 · 沿用 {{ reused }} 条</span>
-      <span v-else role="status">已采信 {{ accepted }}/{{ all.length }} 条</span>
-      <template v-if="ready.length">
+      <span v-else role="status">已采信 {{ accepted }}/{{ all.length }} 条 · 可勾选同组实测</span>
+      <template v-if="hasBatch">
         <Button v-if="suggested.length > 1" variant="outline" :disabled="busy"
           @click="toggleSuggested">{{ full ? '取消批选' : (correcting ? '选择同批整改 ' : '选择可合并的 ') + suggested.length + ' 条' }}</Button>
-        <Button :disabled="busy || !chosen.length" @click="accept">采信所选 {{ chosen.length }} 条</Button>
+        <Button v-if="chosen.length" :disabled="busy" @click="accept">采信所选 {{ chosen.length }} 条</Button>
       </template>
     </div>
   </div>

@@ -9,6 +9,7 @@ import {
 } from './kernel/storage/workbench-schema.js'
 import { deleteProjectCore, retireWorkflowRows } from './kernel/storage/project-core.js'
 import { lastMeasuredContext, guidanceEvents, botHistoryEvents, botAvatarActivity, botSidebarReplies, matchesAvatarFailure } from './kernel/storage/bot-navigation.js'
+import { extensionPayloads, latestEngineeringJobId, extensionRowsRaw, type ExtensionProperty, type IndexedProperty } from './kernel/storage/extension-queries.js'
 import { overviewRowsRaw } from './kernel/storage/overview-rows.js'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -470,30 +471,13 @@ export class WorkbenchStore {
     this.db.prepare('INSERT INTO history (position,payload) SELECT COALESCE(MAX(position)+1,0),? FROM history').run(JSON.stringify(payload))
   }
 
-  private static readonly INDEXED_EXT_SQL: Record<'$.specId' | '$.projectId' | '$.status' | '$.requestId' | '$.bot.conversationId' | '$.deliveryId', string> = {
-    '$.specId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.specId')=? ORDER BY id",
-    '$.projectId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.projectId')=? ORDER BY id",
-    '$.status': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.status')=? ORDER BY id",
-    '$.requestId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.requestId')=? ORDER BY id",
-    '$.bot.conversationId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.bot.conversationId')=? ORDER BY id",
-    '$.deliveryId': "SELECT id, payload FROM workbench_records WHERE kind=? AND json_extract(payload, '$.deliveryId')=? ORDER BY id",
+  extensionRows(kind: string, property?: ExtensionProperty, value?: string): ModelRow[] {
+    return extensionPayloads(this.db, object, kind, property, value)
   }
 
-  extensionRows(
-    kind: string,
-    property?: '$.goal.specId' | '$.specId' | '$.projectId' | '$.status' | '$.basis.specId' | '$.requestId' | '$.bot.conversationId' | '$.agentSelection.deliveryId' | '$.deliveryId',
-    value?: string,
-  ): ModelRow[] {
-    if (!property) {
-      return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? ORDER BY id').all(kind).map(row => object(row.payload))
-    }
-    const sql = (WorkbenchStore.INDEXED_EXT_SQL as Record<string, string | undefined>)[property]
-    if (sql) {
-      return this.db.prepare(sql).all(kind, value ?? '').map(row => object(row.payload))
-    }
-    return this.db.prepare('SELECT payload FROM workbench_records WHERE kind=? AND json_extract(payload,?)=? ORDER BY id')
-      .all(kind, property, value ?? '')
-      .map(row => object(row.payload))
+  latestEngineeringJobId(root: string) {
+    this.assertCurrent()
+    return latestEngineeringJobId(this.db, root)
   }
 
   botAvatarActivity(ids: string[]) {
@@ -515,18 +499,8 @@ export class WorkbenchStore {
     return botSidebarReplies(this.db, ids)
   }
 
-  extensionRowsRaw(kind: string, property?: keyof typeof WorkbenchStore.INDEXED_EXT_SQL, value?: string):
-    Array<{ readonly id: string, readonly rawPayload: string }> {
-    const read = (sql: string, ...params: string[]) => this.db.prepare(sql).all(...params)
-      .map(row => ({ id: String(row.id), rawPayload: String(row.payload ?? '') }))
-    if (!property) return read('SELECT id, payload FROM workbench_records WHERE kind=? ORDER BY id', kind)
-    const sql = WorkbenchStore.INDEXED_EXT_SQL[property]
-    try {
-      return read(sql, kind, value ?? '')
-    } catch {
-      const safeSql = sql.replace('WHERE kind=? AND ', 'WHERE kind=? AND (NOT json_valid(payload) OR (').replace(' ORDER BY id', ')) ORDER BY id')
-      return read(safeSql, kind, value ?? '')
-    }
+  extensionRowsRaw(kind: string, property?: IndexedProperty, value?: string) {
+    return extensionRowsRaw(this.db, kind, property, value)
   }
 
   overviewRowsRaw(kind: 'botConversation' | 'job', ids: Iterable<string>) {

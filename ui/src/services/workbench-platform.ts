@@ -58,6 +58,7 @@ export interface LocalProjectTask {
 }
 export interface JobRecord {
   id: string
+  engineeringProgress?: { phase: string; done: number; total: number; elapsedMs: number }[]
   agentRunId?: string
   agentSpecId?: string
   agentStartedAt?: string

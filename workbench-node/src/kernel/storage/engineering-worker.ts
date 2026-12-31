@@ -56,14 +56,37 @@ function executable() {
   return path
 }
 
-function runWorker(binary: string, request: ModelRow, signal: AbortSignal): Promise<ModelRow> {
+type ProgressSample = { phase: string; done: number; total: number }
+type ProgressStep = ProgressSample & { elapsedMs: number }
+
+// Only take the worker's short counter records. Never log or persist other stderr.
+export function workerProgress(onSample: (sample: ProgressSample) => void) {
+  let pending = ''
+  let discard = false
+  return (chunk: Buffer) => {
+    const lines = chunk.toString('utf8').split('\n')
+    for (const [index, line] of lines.entries()) {
+      if (pending.length + line.length > 96) discard = true
+      if (!discard) pending += line
+      if (index === lines.length - 1) break
+      const match = !discard && /^yss-progress\/1 (prepare|write|verify|cleanup|rollback) (\d{1,9}) (\d{1,9})\r?$/.exec(pending)
+      pending = ''
+      discard = false
+      if (match && +match[2] <= +match[3]) onSample({ phase: match[1], done: +match[2], total: +match[3] })
+    }
+  }
+}
+
+function runWorker(binary: string, request: ModelRow, signal: AbortSignal, progress?: (step: ProgressSample) => void): Promise<ModelRow> {
   signal.throwIfAborted()
   const input = Buffer.from(JSON.stringify(request) + '\n')
   if (input.length > maxWorkerBytes) {
     throw new WorkbenchError('INVALID_INPUT', '工程操作输入超过大小限制。', 413)
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, [workerFlag], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    const child = spawn(binary, [workerFlag], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    if (progress) child.stderr.on('data', workerProgress(progress))
+    else child.stderr.resume()
     const chunks: Buffer[] = []
     let length = 0
     let launchError = false
@@ -129,7 +152,7 @@ export interface CliBundleSkillSummary {
 }
 
 export interface CliBundleProfileEntry {
-  readonly resources?: Record<string, { references: Record<string,string>; assets: Record<string,string>; missing: string[] }>
+  readonly resources?: Record<string, { references: Record<string,string>; assets: Record<string,string>; missing: string[]; support?: Record<string, string | null> }>
   readonly id: string
   readonly defaultSkills: readonly string[]
   readonly optionalSkills: readonly string[]
@@ -154,7 +177,7 @@ export interface CliBundleSkillPayload {
   readonly hasExample: boolean
   readonly fingerprint: string
   readonly reference?: string | null
-  readonly resources?: { references: Record<string,string>; assets: Record<string,string>; missing: string[] }
+  readonly resources?: { references: Record<string,string>; assets: Record<string,string>; missing: string[]; support?: Record<string, string | null> }
   readonly contentDigest: string
   readonly content: string
   readonly bundleDigest: string
@@ -272,8 +295,13 @@ export class EngineeringService {
     }
   }
 
-  inspect(root: string, signal: AbortSignal) {
-    return this.read({ action: 'inspect', root }, signal)
+  async inspect(root: string, signal: AbortSignal) {
+    const started = new Set(this.running.keys())
+    const result = await this.read({ action: 'inspect', root }, signal)
+    const latestJobId = this.store.latestEngineeringJobId(String(result.root ?? root))
+    // A receipt read during publication may already be stale when the worker returns.
+    const inspectAfterJob = !!latestJobId && (started.has(latestJobId) || this.running.has(latestJobId))
+    return { ...result, latestJobId, inspectAfterJob }
   }
 
   async preview(request: unknown, signal: AbortSignal, assertActive: () => void) {
@@ -386,11 +414,37 @@ export class EngineeringService {
 
   private async run(job: ModelRow, binary: string, preview: Preview, signal: AbortSignal) {
     let outcome: ModelRow
+    const steps: ProgressStep[] = []
+    let started = performance.now()
+    let saved = 0
+    function observe(sample: ProgressSample) {
+      const now = performance.now()
+      const last = steps.at(-1)
+      if (last) last.elapsedMs = Math.round(now - started)
+      const changed = sample.phase !== last?.phase
+      if (changed) {
+        if (steps.length >= 5) return false
+        if (last) started = now
+        steps.push({ ...sample, elapsedMs: 0 })
+      } else {
+        Object.assign(last, sample)
+      }
+      if (!changed && now - saved < 1250) return false
+      saved = now
+      return true
+    }
     try {
       const result = executionResult.parse(await runWorker(binary, {
         action: 'execute', dataDir: this.store.directory, preview,
         ...(preview.request.operation === 'recover' ? { requireBoundRecovery: true } : {}),
-      }, signal))
+      }, signal, sample => {
+        if (!observe(sample) || signal.aborted) return
+        try {
+          this.saveJob({ ...job, engineeringProgress: steps, updatedAt: new Date().toISOString() }, 'progress', sample)
+        } catch {
+          // Losing an intermediate observation must never cancel a transaction.
+        }
+      }))
       const mismatch = preview.request.operation === 'recover' && !confirmedRecovery(preview, result.report)
       const review = result.recoveryRequired || mismatch || engineeringNeedsReview({ result: result.report })
       outcome = {
@@ -410,7 +464,9 @@ export class EngineeringService {
         : cause.message
       outcome = { status, result: null, error: { code: cause.code, message, context: cause.context } }
     }
-    this.saveJob({ ...job, ...outcome, updatedAt: new Date().toISOString() }, 'finished', outcome)
+    const last = steps.at(-1)
+    if (last) last.elapsedMs = Math.round(performance.now() - started)
+    this.saveJob({ ...job, ...outcome, ...(last ? { engineeringProgress: steps } : {}), updatedAt: new Date().toISOString() }, 'finished', outcome)
   }
 
   cancel(id: string) {

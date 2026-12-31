@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { dataDirectory, missing, readLocal } from './kernel/app-paths.js'
 import { digest, opaqueId, proveSession, sameSecret, sessionFile, sessionInfo, WorkbenchError, type SessionInfo } from './protocol.js'
 import { assertServerCapability } from './protocol/wire.js'
+import type { ProgressView, ServiceReading, TrialCommand, TrialResult } from './protocol/board-progress.js'
 
 export class ConnectionError extends WorkbenchError {
   constructor(readonly reason: 'timeout' | 'interrupted' | 'transport' | 'protocol' | 'identity' | 'directory' | 'record', message: string) {
@@ -82,6 +83,46 @@ export async function call(session: SessionInfo, path: string, body?: unknown, t
 export async function browserLink(session: SessionInfo, route?: string): Promise<string> {
   const { grant } = z.object({ grant: digest }).parse(await call(session, '/api/local-view/grant', { route }))
   return `${session.origin}/#connect=${grant}`
+}
+
+/** Consume only the requested task's pending service readings. The integration
+ * supplies its own trusted runner. Neither commands, endpoints nor credentials
+ * come from the board. The callback never receives a Workbench session. */
+export async function runServiceRechecks(
+  session: SessionInfo,
+  scope: { identity:string; spec:string; version:string; task:string; clauses:string[] },
+  measure: (request: {clause:string; sources:TrialResult['sources']}) => Promise<ServiceReading>,
+) {
+  const path = '/api/acceptance-board/progress'
+  const {identity,spec,version,task,clauses}=scope
+  const submit = (trial: TrialCommand) => call(session,path,{identity,spec,version,action:'trial',trial},60_000) as Promise<ProgressView>
+  let page = await call(session,path+'?'+new URLSearchParams({spec,version})) as ProgressView
+  const completed:string[]=[]
+  for (const clause of new Set(clauses)) {
+    const find = () => page.rechecks?.find(group=>group.task===task && group.checks.some(c=>c.clause===clause))
+      ?.checks.find(c=>c.clause===clause)?.trial
+    const pending=find()
+    if (pending?.scope!=='真实服务' || pending.state!=='service' || pending.serviceStarted ||
+        pending.localService && pending.localService.phase!=='unavailable') continue
+    const job=randomUUID()
+    page=await submit({kind:'claim',job,check:{clause,token:pending.token}})
+    const current=find()
+    if (current?.state!=='service' || !current.serviceStarted || !page.accepted?.includes(clause))
+      throw new WorkbenchError('CONFLICT','服务复验范围已变化，未启动实测。',409)
+    const check={clause,token:current.token}
+    try {
+      const reading=await measure({clause,sources:current.sources})
+      page=await submit({kind:'service',job,check,reading})
+      if (!page.accepted?.includes(clause)) throw new WorkbenchError('CONFLICT','未收到服务复验回执。',409)
+      completed.push(clause)
+    } catch (error) {
+      // A release is valid only while this lease still owns the pending item.
+      // It cannot delete a receipt even if its acknowledgement was lost.
+      await submit({kind:'release',job,check}).catch(()=>{})
+      throw error
+    }
+  }
+  return {completed,page}
 }
 
 export async function assertRemoteCapability(

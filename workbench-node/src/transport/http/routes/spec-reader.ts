@@ -205,11 +205,19 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
     const rows: Array<{ id: string; key: string; kind: string; specId: string | null; teamSpecId: string | null
       projectName: string; projectId?: string; specTitle: string; specVersion?: string; title: string; summary: string }> = []
     const session = ctx.sessionView(req.get('authorization'))
+    const notices: string[] = []
+    let omitted = 0
     const add = (v: SpecReader, team: boolean) => {
       if ((projectIds.length && !projectIds.includes(v.projectId ?? '')) || (specIds.length && !specIds.includes(v.specId))) return
       const extra = new Map<string, ClauseIssue[]>()
-      if (needle) for (const issue of v.issues ?? []) {
-        if (issue.dimension !== dimension || !issue.clauseId) continue
+      for (const issue of v.issues ?? []) {
+        if (issue.dimension !== dimension) continue
+        if (!issue.clauseId && (issue.kind === 'malformedAc' || issue.kind === 'malformedFr')) {
+          if (needle && !matchesReaderText([issue.message, issue.excerpt, v.title].join(' '), needle)) continue
+          if (++omitted <= 3) notices.push('《' + v.title.slice(0, 80) + '》第 ' + issue.line + ' 行，' + issue.message)
+          continue
+        }
+        if (!needle || !issue.clauseId) continue
         const lines = extra.get(issue.clauseId) ?? []
         if (matchesReaderText([issue.message, issue.excerpt].join(' '), needle)) lines.push(issue)
         extra.set(issue.clauseId, lines)
@@ -228,7 +236,6 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
       signal.throwIfAborted()
       add(localReader(ctx.workbench, String(spec.id), allowed, false), false)
     }
-    const notices: string[] = []
     if (includePureTeam && !session?.specId && !session?.jobId && !req.get('x-yss-delegated-by') && ctx.teamBridge.team.configured() && !req.get('x-yss-allowed-projects')) {
       try { for (const item of await ctx.teamBridge.team.clauses(q)) add(item, true) }
       catch { notices.push('团队来源暂时无法读取。') }
@@ -238,6 +245,7 @@ export function registerReader(app: Express, ctx: SpecRoutesContext) {
       const fresh = await readableProjects(ctx, req)
       if (identity !== ctx.teamBridge.team.memoryIdentity() || [...allowed].some(pid => !fresh.has(pid))) throw absent()
     }
+    if (omitted > 3) notices.push('另有 ' + (omitted - 3) + ' 行疑似编号未计入，请到对应规格核对。')
     rows.sort((a,b) => a.id.localeCompare(b.id, 'en', { numeric: true }) || a.key.localeCompare(b.key))
     return { dimension, items: rows.slice(offset, offset + limit), offset, limit,
       total: rows.length, hasMore: offset + limit < rows.length, readAt: new Date().toISOString(), notices }

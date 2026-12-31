@@ -51,6 +51,9 @@ import { registerDesktopService, type DesktopOwner } from '../transport/http/rou
 import { terminalJobStatus } from '../kernel/storage/history.js'
 import { registerSystemAndJobRoutes } from '../transport/http/routes/system-jobs.js'
 import { registerMobileRoutes } from '../transport/http/routes/mobile.js'
+import { startLocalRechecks } from './local-recheck-worker.js'
+import { registerBoardExecution } from '../transport/http/routes/board-execution.js'
+import { registerBoardExperience } from '../transport/http/routes/board-experience.js'
 import { registerBoardProgress } from '../transport/http/routes/board-progress.js'
 import { registerAcceptanceBoard } from '../transport/http/routes/acceptance-board.js'
 import { registerTeamRoutes } from '../transport/http/routes/team.js'
@@ -324,7 +327,10 @@ export async function startServer(
   registerBotTraceDiagnosisRoutes(app, ctx)
   registerTeamRoutes(app, ctx)
   const board=registerAcceptanceBoard(app, ctx)
-  registerBoardProgress(app, ctx, board.reserved)
+  registerBoardExecution(app,ctx)
+  const experience=registerBoardExperience(app,ctx,board.reserved)
+  registerBoardProgress(app, ctx, board.reserved, experience.beforeConfirm)
+  lifetime.add('board-experience',experience.close,{timeoutMs:16000})
   lifetime.add('acceptance-board',board.close)
   registerWikiAndForgeRoutes(app, ctx)
   registerBotAndDeliveryRoutes(app, ctx,board.prepare)
@@ -502,6 +508,10 @@ export async function startServer(
 
     lifetime.add('spec-sync', () => specSync.stop())
     specSync.start()
+    if (process.platform==='darwin') {
+      const closeRechecks=startLocalRechecks(ctx,activeSession,experience.preparing)
+      lifetime.add('local-rechecks',closeRechecks,{timeoutMs:16000})
+    }
   } catch (error) {
     closing = true
     await lifetime.stop()

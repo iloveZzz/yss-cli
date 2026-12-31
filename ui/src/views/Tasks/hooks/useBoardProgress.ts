@@ -17,7 +17,8 @@ function transient(error: unknown) {
   return !error.status || [408, 429, 500, 502, 503, 504].includes(error.status)
 }
 
-// Every command is user-initiated. Refresh and route restoration only read existing runs.
+// The renderer only observes. The local service owns scheduling across
+// navigation, hidden windows and restart.
 export function useBoardProgress(current: () => Context | undefined, refreshBoard: () => Promise<void>) {
   const view = shallowRef<ProgressView>()
   const reading = shallowRef(false)
@@ -34,7 +35,6 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   const poll = useTimeoutFn(() => {
     if (!document.hidden) void read()
   }, delay, { immediate: false })
-
   // Schedule from completion, never overlap reads or let focus defeat the backoff.
   function schedule(ms: number) {
     delay.value = ms
@@ -44,18 +44,26 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
   function accept(snapshot: ProgressView, source: 'poll' | 'command' | 'finding') {
     // Keep a small comparison key across a failed read, never stale actionable data.
     const signature = JSON.stringify([snapshot.preparation?.revision, snapshot.otherPreparations,
+      snapshot.rechecks?.map(group => group.token),
+      snapshot.reviews?.map(group => group.revision),
+      snapshot.inspection?.filter(i => i.preview).map(i => [i.clause, i.task, i.preview]),
       snapshot.runs.map(r => [r.id, r.phase, r.task, r.taskRevision, r.reason, r.updated, r.blocker, r.precheckHold, exiting(r)])])
     const unchanged = source==='poll' && !retryDelay && previous===signature
     const changed = previous !== undefined ? previous !== signature : !!retryDelay
     previous = signature
     retryDelay = 0
     view.value = snapshot
+    const tracking = snapshot.rechecks?.some(g=>g.checks.some(c=>c.trial?.following))
     problem.value = ''
     // Real-time events wake the view. Back off the fallback while the work is unchanged.
-    const working = snapshot.runs.some(r => isActive(r) || r.phase === 'waiting' || exiting(r))
-    schedule(!working ? idleDelay : unchanged ? Math.min(delay.value*2, idleDelay) : activeDelay)
+    const working = snapshot.runs.some(r => isActive(r) || r.phase === 'waiting' || exiting(r)) ||
+      snapshot.inspection?.some(item => item.trial === 'service')
+    const live = snapshot.rechecks?.some(g=>g.checks.some(({trial})=>trial?.serviceStarted ||
+      (trial?.following && (trial.state==='reported' || trial.state==='available')) || trial?.localService?.phase==='queued'))
+    if (live) schedule(activeDelay)
+    else schedule(!working ? tracking ? 12000 : idleDelay : unchanged ? Math.min(delay.value*2, idleDelay) : activeDelay)
     // Saving a finding already returned the authoritative task snapshot.
-    if (source==='command' || (source==='poll' && changed)) void refreshBoard()
+    if (source==='poll' && changed) void refreshBoard()
   }
   async function load(context: Context, source: 'poll' | 'finding' = 'poll') {
     poll.stop()
@@ -87,8 +95,8 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
     if (!context || expired.value || pending.value || reading.value) return
     await load(context)
   }
-  // A finding changes the task revision behind a confirmation. Discard
-  // any earlier poll and refresh the counts and tokens before returning.
+  // Stage changes and findings invalidate the projection behind a confirmation.
+  // Ignore a late poll even when the spec and board identity haven't changed.
   async function refreshFinding() {
     const context = current()
     if (!context || expired.value || pending.value) return
@@ -113,11 +121,16 @@ export function useBoardProgress(current: () => Context | undefined, refreshBoar
       const result = await submitProgress({ ...context, ...operation })
       if (generation !== ticket) return false
       accept(result, 'command')
+      if (operation.trial?.kind === 'confirm' || operation.trial?.kind === 'start') await refreshBoard()
+      else if (operation.action !== 'trial') void refreshBoard()
+      if (generation !== ticket) return false
       return true
     } catch (error) {
       if (generation !== ticket) return false
       const uncertain = !(error instanceof ApiError) || !error.status || error.status === 408 || error.status >= 500 || error.context.uncertain
-      notice.value = errorMessage(error) + (uncertain ? ' · 回执未核实，请在「执行记录」核对原记录，避免重复发起。' : '')
+      const recovery = operation.action === 'measure' || operation.action === 'trial'
+        ? '请查看最新结果，避免重复提交。' : '请在「执行记录」核对原记录，避免重复发起。'
+      notice.value = errorMessage(error) + (uncertain ? ' · 回执未核实，' + recovery : '')
       if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) view.value = undefined
       else await load(context)
       return false

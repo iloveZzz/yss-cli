@@ -1,5 +1,7 @@
 export { contractReview } from './application/project-contract.js'
 export { projectProof, proofIndex, proofFiles, observationIssue } from './application/project-proof.js'
+export { manualScope, saveMeasurement, verifyServiceReading, type MeasurementPlan } from './application/manual-measurement.js'
+export { peerWorkspaceIssue } from './application/project-contract.js'
 export { SpecSyncService } from './application/spec-sync.js'
 export { repositoryApproval } from './application/repository-approval.js'
 export { registrationChange, changeRegistrations } from './application/spec-registration.js'
@@ -93,6 +95,8 @@ export {
   expandClauseReferences,
   normalizeClauseText,
   parseSpecClauses,
+  splitTableRow,
+  type TableRows,
   type AcSourceKind,
   type FrSourceKind,
   type ParsedAcClause,
@@ -113,4 +117,4 @@ export { ReviewReferences } from './application/review-references.js'
 export { readClauses } from './application/reader-clauses.js'
 export { localReader, defaultClauses, readPrimaryEvidence, deliveryFiles, deliveryDirectory, hasProjectProof, projectRecord, readDecisionSource } from './application/spec-reader.js'
 export { documentTitle } from './domain/spec-governance-helpers.js'
-export { readerMetadata, specMetadata, retireLocalRecords } from './application/spec-reader.js'
+export { readerMetadata, readSourceMetadata, specMetadata, retireLocalRecords } from './application/spec-reader.js'

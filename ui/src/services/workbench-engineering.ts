@@ -14,8 +14,11 @@ export interface EngineeringOperation {
   fields: EngineeringField[]
 }
 export interface EngineeringCatalog {
+  workbench?: { version: string; source: EngineeringSource }
+  processSource?: EngineeringSource
   operations: EngineeringOperation[]
   scaffold: {
+    source?: EngineeringSource
     architectures?: string[]
     productHome?: boolean
     intoEmpty?: boolean
@@ -35,6 +38,11 @@ export interface EngineeringCatalog {
   }
   bundleDigest: string
   processVersion: string
+}
+export interface EngineeringSource {
+  commit?: string | null
+  state?: string
+  snapshot?: string | null
 }
 export interface EngineeringRequest {
   operation: string
@@ -57,6 +65,11 @@ export interface EngineeringPreview {
 }
 export interface EngineeringInspection {
   root: string
+  latestJobId?: string | null
+  inspectAfterJob?: boolean
+  processSource?: EngineeringSource
+  bundleDigest?: string
+  source?: EngineeringSource
   doctor: unknown
   doctorError?: string
   skills: unknown

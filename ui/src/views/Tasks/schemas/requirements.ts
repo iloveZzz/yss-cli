@@ -6,7 +6,16 @@ import { isActive } from './delivery'
 // A filter is a display and action scope. It cannot change a requirement's verdict.
 function verdict(rows: Row[], blocked: boolean) {
   if (rows.some(r => r.outcome === '未通过' || r.run?.precheckHold)) return '未通过'
-  if (rows.some(r => r.run && isActive(r.run) || manualWork(r)?.stage === '进行中')) return '验收中'
+  if (rows.some(r => r.run && isActive(r.run))) return '验收中'
+  const stages = new Set(rows.map(r => manualWork(r)?.stage))
+  if (stages.has('等待中') && !stages.has('进行中')) return '等待中'
+  if (!blocked && rows.some(r => r.trial==='ready') && rows.every(r => r.trial==='ready' || r.outcome==='已通过')) return '待体验'
+  if (stages.has('待确认') && !stages.has('进行中')) return '待确认'
+  if (rows.some(r => r.recheck === 'changed')) return '待复验'
+  if (rows.some(r => r.recheck === 'unavailable')) return '待核实'
+  if (!blocked && rows.some(r => r.measured) && rows.every(r => r.measured || r.outcome === '已通过')) return '实测待核对'
+  if (stages.has('进行中')) return '验收中'
+  if (rows.some(r => r.reviewAvailable)) return '待采信'
   const human = rows.filter(r => r.experience || r.run && experienceRole(r.run))
   if (human.length) return human.every(r => r.experience?.recorded || r.run?.experienceRecorded) ? '已记反馈' : '待体验'
   if (!blocked && rows.length && rows.every(r => r.outcome === '已通过')) return '已通过'
@@ -21,7 +30,7 @@ type Group = {
   state: ReturnType<typeof verdict> | ''
 }
 
-export const requirementStates = ['待验收', '验收中', '未通过', '待体验', '已记反馈', '已通过'] as const
+export const requirementStates = ['待验收', '验收中', '等待中', '待确认', '待复验', '待核实', '实测待核对', '待采信', '未通过', '待体验', '已记反馈', '已通过'] as const
 
 export function requirementFilters(groups: Group[], selected: string) {
   return requirementStates.flatMap(state => {

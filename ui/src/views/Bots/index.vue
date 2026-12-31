@@ -4354,6 +4354,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :allow-retry="channelRoster.canManage && !active && !hasReceipt && canChange && !isInvalidatedSession"
                   @refresh="state.open(conv.id)" />
                 <BotRoundCard :job="job" :failure-version="avatarFresh ? failures.get(job.id) : undefined" @failure-seen="markFailureSeen" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
+                  :inspect-trace="route.query.record === 'trace' && !!route.query.board && route.query.conversation === conv.id && route.query.round === job.id"
                   @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady && active?.id === job.id"
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
                   :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession || dshHistoryOnly"

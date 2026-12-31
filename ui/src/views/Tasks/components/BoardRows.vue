@@ -3,6 +3,7 @@
 let previousView: { identity: string; restore: string } | undefined
 </script>
 <script setup lang="ts">
+import ExecutionLink from './ExecutionLink.vue'
 import { projectWiki } from '@/router/project-navigation'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { computed, ref, reactive, watch, nextTick } from 'vue'
@@ -75,7 +76,7 @@ const resultGroup = ref('')
 const resultClause = ref('')
 function forwardProgress(intent:ProgressIntent) {
   // Keep the current requirement mounted when its first run enables the edition overview.
-  if (workspace.value && intent.action==='auto') browsing.value=true
+  if (workspace.value && (intent.action==='auto' || intent.action==='recheck')) browsing.value=true
   emit('progress',intent)
 }
 async function showRequirements(id?:string) {
@@ -288,7 +289,7 @@ function takeOver(ids:string[]) {
 }
 const edition = computed(() => props.delivery ? editionActions(validRows.value, props.delivery) : undefined)
 const hasOverview = computed(() => !!(props.local && props.delivery && props.reader && validRows.value.length &&
-  (edition.value?.runs.length || (!props.delivery.reviews?.length && supplements(props.reader,validRows.value).size))))
+  (edition.value?.runs.length || (!props.delivery.rechecks?.length && !props.delivery.reviews?.length && supplements(props.reader,validRows.value).size))))
 const overview = computed(() => hasOverview.value && !browsing.value && !selected.value.length)
 const focused = computed(() => tab.value==='scope' && !overview.value)
 const visibleRetained = computed(() => {
@@ -772,8 +773,9 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
               >
             </div>
             <span
-              >{{ t.blocked || t.next }}<small v-if="t.parent && f.mode !== '层级'">上级 #{{ rowNumber(t.parent) }}</small></span
-            >
+              >{{ t.blocked || t.next }}<small v-if="t.parent && f.mode !== '层级'">上级 #{{ rowNumber(t.parent) }}</small>
+              <ExecutionLink :task="t" />
+            </span>
             <button class="accent" @click="emit('open', t.id, t.scope?.clauses.length ? 'clauses' : undefined)">
               {{
                 t.scope?.clauses.length === 1
@@ -847,7 +849,12 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 .board-body { container-type:inline-size; display:flex; flex-direction:column; min-width:0; gap:12px; }
 .edition { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 14px; padding:3px 0; overflow-wrap:anywhere; }
 .edition-source { min-width:0; max-width:100%; }
-.edition-title { gap:3px 10px; }
+.edition-title { gap:3px 10px; min-width:0; }
+@container (width >= 820px) {
+  .edition-source { display:flex; align-items:center; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; }
+  .edition-title { flex:1 1 360px; }
+  .edition-source :deep(.context[data-state=open]) { flex:1 1 100%; }
+}
 .back-overview, .prior button { display:inline-flex; align-items:center; gap:6px; font-size:13px; min-height:30px; width:fit-content; cursor:pointer; color:var(--acb-accent); }
 .back-overview svg,.prior svg { width:15px; height:15px; }
 .prior { color:var(--acb-muted); font-size:12px; overflow-wrap:anywhere; }
@@ -860,7 +867,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 .spec-heading h2 { padding:5px 0 5px 32px; font-size:18px; line-height:22px; font-weight:600; }
 .spec-heading :deep(.single-select-trigger[data-slot=select-trigger]) {
   /* Keep the anchor stable while the previous menu is closing. */
-  width:28rem;
+  width:clamp(28rem,46vw,44rem);
   justify-content:flex-start;
   max-width:100%;
   height:32px;

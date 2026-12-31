@@ -51,9 +51,16 @@ export async function runHomeCommand(
   authorize: () => Promise<void>,
   options: { onStarted?: () => void, timeoutMs?: number, sandboxMode?: 'off' | 'required',
     testRunner?: boolean; excludeRoots?:string[]; cleanup?:boolean; loopback?:boolean
-    collect?: (directory:string)=>void } = {},
+    collect?: (directory:string)=>void
+    /** Read-only local rechecks have no project writes or network, even on loopback. */
+    observationOnly?:boolean
+    /** Only for Workbench-created service fixtures in a disposable copy. */
+    serviceFixture?: {
+      env:Record<string,string>; readOnly:string[]; ports:number[]; server?:boolean
+    } } = {},
 ) {
-  const useSandbox = options.sandboxMode === 'required'
+  const service=options.serviceFixture
+  const useSandbox = !!service || options.observationOnly || options.sandboxMode === 'required'
   if (useSandbox && !homeCommandAvailable('required')) {
     throw new WorkbenchError('NOT_READY', '当前宿主缺少特别指定的 Home 命令沙箱隔离能力。', 503)
   }
@@ -84,7 +91,15 @@ export async function runHomeCommand(
     const fixture = capture && scratch && options.testRunner && executable==='node' && prepareTrialCapture(scratch,capture)
     // Vitest replaces execArgv on its workers. Pass the fixture directly to
     // those workers, never through an inherited NODE_OPTIONS value.
-    const invocation = !fixture ? command : command[1]==='node_modules/vitest/vitest.mjs'
+    // The macOS /usr/bin/java selector can choose another installed JDK.
+    // Pin only the same locally verified JDK granted to this isolated probe.
+    const java=service?.env.JAVA_HOME
+    const pinnedJava=options.observationOnly && executable==='java' && java &&
+      /^\/Library\/Java\/JavaVirtualMachines\/[\w.+-]+\/Contents\/Home$/.test(java) &&
+      service.readOnly.includes(java) && realpathSync(java)===java ? join(java,'bin','java') : undefined
+    const invocation = pinnedJava ? [pinnedJava,...command.slice(1)]
+      : (options.observationOnly || service) && executable==='node' ? [executableNode,...command.slice(1)]
+      : !fixture ? command : command[1]==='node_modules/vitest/vitest.mjs'
       ? [...command,'--execArgv=--require='+fixture]
       : [executable,'--require',fixture,...command.slice(1)]
     // For a standalone observation, deny access to every other member at
@@ -95,16 +110,27 @@ export async function runHomeCommand(
       ? [
           '-D', 'ROOT=' + root, '-D', 'SCRATCH=' + scratch!, '-D', 'NODE=' + executableNode,
           '-D', 'REPO_CONTEXT=' + join(root, 'CONTEXT.md'), '-D', 'REPO_FACTS=' + join(root, 'docs/project-facts.md'),
+          ...(service?.readOnly.map((p,i)=>['-D','RUNTIME'+i+'='+p]).flat() ?? []),
           '-p', [
-            '(version 1)', '(deny default)', '(import "system.sb")', '(allow process-fork process-exec*)',
+            '(version 1)', options.observationOnly || service ? '(deny default (with errno ENOENT))' : '(deny default)',
+            '(import "system.sb")', '(allow process-fork process-exec*)',
             '(allow signal (target same-sandbox))', '(allow sysctl-read)', '(allow file-read-metadata)',
             '(allow mach-lookup)',
             '(deny mach-lookup (global-name-prefix "com.apple.security.") (global-name "com.apple.SecurityServer") (global-name "com.apple.coreservices.launchservicesd"))',
             '(deny network*)',
-            '(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))',
-            ...(install && !argv.includes('--offline') ? ['(allow network-outbound (remote tcp "*:443") (remote udp "*:53"))'] : []),
-            '(allow network-bind (local tcp "localhost:*") (local udp "localhost:*"))',
-            '(allow network-inbound (local tcp "localhost:*") (local udp "localhost:*"))',
+            ...(service ? [
+              ...service.readOnly.map((_,i)=>'(allow file-read* file-map-executable (subpath (param "RUNTIME'+i+'")))'),
+              ...service.ports.map(port=>'(allow network-outbound (remote tcp "localhost:'+port+'"))'),
+              ...(service.server ? [
+                '(allow network-bind (local tcp "localhost:*"))',
+                '(allow network-inbound (local tcp "localhost:*"))',
+              ] : []),
+            ] : !options.observationOnly ? [
+              '(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))',
+              ...(install && !argv.includes('--offline') ? ['(allow network-outbound (remote tcp "*:443") (remote udp "*:53"))'] : []),
+              '(allow network-bind (local tcp "localhost:*") (local udp "localhost:*"))',
+              '(allow network-inbound (local tcp "localhost:*") (local udp "localhost:*"))',
+            ] : []),
             '(allow file-read* file-map-executable ' + runtimeRoots.map(path => '(subpath "' + path + '")').join(' ') + ')',
             '(allow file-read* file-map-executable (literal (param "NODE")))',
             '(allow file-read* file-write* file-map-executable (subpath (param "ROOT")) (subpath (param "SCRATCH")))',
@@ -113,6 +139,10 @@ export async function runHomeCommand(
             '(deny file-link)',
             '(deny file-read* file-write* (regex #"/[.](grok|claude|cursor)(/|$)") (require-all (subpath (param "ROOT")) (regex #"/[.]env([./]|$)")) (regex #"/[^/]+[.](pem|key|p12|pfx)$") (regex #"/([.]npmrc|[.]netrc|[.]mcp[.]json|[.]gitmodules)$"))',
             '(deny file-write* (regex #"/[.]git(/|$)") (literal (param "REPO_CONTEXT")) (literal (param "REPO_FACTS")))',
+            ...(options.observationOnly ? [
+              '(deny file-write* (subpath (param "ROOT")))',
+              '(deny file-read* (require-all (subpath (param "ROOT")) (regex #"/[.](git|yss|ssh|gnupg|aws|config)(/|$)")))',
+            ] : []),
           ].join('\n'),
           executableNode, '-e', supervisedCommand, '--', ...invocation,
         ]
@@ -142,6 +172,7 @@ export async function runHomeCommand(
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_TERMINAL_PROMPT: '0',
           CI: '1',
+          ...(service?.env ?? {}),
         }
       : {
           ...(options.testRunner

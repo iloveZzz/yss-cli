@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { getRoot, projectFile, readLocal } from '../../../../kernel/app-paths.js'
 import { sha256 } from '../../../../protocol.js'
 import { evidenceStages, unobserved, excludedClauses, type SpecEvidence, type SpecReader } from '../../../../protocol/spec-reader.js'
-import { documentTitle, readClauses, readPrimaryEvidence, readerMetadata } from '../../../spec-governance/index.js'
+import { documentTitle, readClauses, readPrimaryEvidence, readSourceMetadata } from '../../../spec-governance/index.js'
 import { fingerprint, id, type Account, type Configuration, type Grant, type Locator } from '../../domain/team-protocol.js'
 import type { LegacyEvidence } from './legacy-evidence.js'
 
@@ -157,9 +157,7 @@ export function teamReader(spec: TeamSpec, project: Project, access: Access): Sp
         }
         readPrimaryEvidence(reader)
       }
-      try {
-        if (/<!--\s*yss-spec/.test(body) && !readerMetadata(body)) throw new Error()
-      } catch { reader.notices.push('规格元数据无法完整读取，正文仍可阅读。') }
+      readSourceMetadata(reader, body)
     } catch { reader.notices.push('主规格原文暂不可读。') }
   }
   const legacyIds = new Set<string>()

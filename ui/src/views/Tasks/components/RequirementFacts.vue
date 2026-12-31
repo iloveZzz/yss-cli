@@ -15,8 +15,9 @@ const hints = computed(() => props.blocked ? [] : designHints(props.rows))
 </script>
 <template>
   <Collapsible class="requirement-facts">
-    <CollapsibleTrigger class="fact-summary"><ChevronRight aria-hidden="true" />{{ [adoption, facts.work, facts.signoff, facts.targets.length ? '查看交付终点' : facts.endpoint].filter(Boolean).join(' · ') }}</CollapsibleTrigger>
+    <CollapsibleTrigger class="fact-summary"><ChevronRight aria-hidden="true" />依据与关联工作{{ facts.tasks.length ? ' · ' + facts.tasks.length + ' 项任务' : '' }}{{ reader.adoption?.kind === 'partial' ? ' · 部分采用' : '' }}</CollapsibleTrigger>
     <CollapsibleContent>
+    <p>{{ [adoption, facts.work, facts.signoff, !facts.targets.length && facts.endpoint].filter(Boolean).join(' · ') }}</p>
     <p v-if="reader.adoption?.kind === 'partial' && reader.adoption.omitted">原采用范围另有 {{ reader.adoption.omitted }} 条不在当前稿中，请核对原决定。</p>
     <p v-if="facts.targets.length">{{ facts.endpoint }}</p>
     <p v-else>验收按本版全部条件统计。交付、合入或指定环境是否达标，需核实对应版本的原件。</p>

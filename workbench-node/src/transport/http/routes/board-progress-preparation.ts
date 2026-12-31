@@ -6,7 +6,7 @@ import { activeManualWork, type BoardCommand, type Work } from '../../../protoco
 import { observationIndex } from '../../../protocol/spec-reader.js'
 import { reviewState, type ReviewSpace } from './board-progress-review.js'
 import { load, localContext, now, save } from './acceptance-board-source.js'
-import { scopeRows, type Board, type Services, type Session } from './board-progress-model.js'
+import { hash, scopeRows, type Board, type Services, type Session } from './board-progress-model.js'
 
 type Key = Pick<Session, 'identity' | 'spec' | 'version'>
 type Entry = NonNullable<Board['preparations']>[number]
@@ -43,23 +43,41 @@ function inventory(ctx: Services, key: Key, allowed: Set<string>, board: Board, 
     const task = result.task && board.tasks.find(t => t.id === result.task)
     const channel = task && task.projects.every(p => allowed.has(p)) ? task.channel : undefined
     const hint = result.action === 'resume' && task ? reviews.previews.get(clause) : undefined
-    return { clause, ...result, channel, preview: hint, observations: counts.get(clause)?.size ?? 0,
+    const delta = reviews.rechecks.get(clause)
+    const verification=reviews.trials.get(clause)?.view
+    const trial=verification?.state
+    const scenario=verification?.scenario??space?.scenarios?.get(clause)?.view
+    return { clause, ...result, channel, preview: hint, trial, scenario, observations: counts.get(clause)?.size ?? 0,
+      recheck: delta ? delta.unavailable.length ? 'unavailable' :
+        trial === 'reported' || trial === 'failed' || !trial && delta.checks.some(c => c.clause === clause && c.failure) ? 'failed' : 'changed' : undefined,
       reviewAvailable: candidate && !candidate.row.needsRetest || undefined,
       reviewIssue: candidate?.row.needsRetest ? '已指定单独补验，尚未派发。' : candidate ? undefined : reviews.issues.get(clause) }
   }
   return { inspect, view, local, reviews }
 }
 
-type Summary = Pick<ProgressView, 'defaultClauses' | 'inspection' | 'preparation' | 'otherPreparations' | 'reviews'>
+type Summary = Pick<ProgressView, 'defaultClauses' | 'inspection' | 'preparation' | 'otherPreparations' | 'reviews' | 'rechecks'>
 
 export function preparationView(ctx: Services, key: Key, allowed: Set<string>, space?: ReviewSpace): Summary {
   const board = load(ctx, key.identity)
   const { inspect, view, local, reviews } = inventory(ctx, key, allowed, board, space, true)
   const ids = new Set(view.acs.filter(c => !removedBoardClause(c)).map(c => c.id))
   const result: Summary = { reviews: reviews.groups.length ? reviews.groups : undefined, inspection: Array.from(ids, inspect), defaultClauses: defaultClauses(view, ctx.workbench) }
+  if (reviews.rechecks.size) result.rechecks = [...new Set(reviews.rechecks.values())]
   const ongoing = openPriorClauses(local, board, key.spec, key.version)
-  for (const item of result.inspection ?? [])
-    if (item.action === 'create' && ongoing.has(item.clause)) item.priorOpen = true
+  for (const item of result.inspection ?? []) {
+    if (item.action!=='create') continue
+    if (ongoing.has(item.clause)) {item.priorOpen=true;continue}
+    const scenario=space?.scenarios?.get(item.clause)
+    if (!space || !scenario?.project || !scenario.recipe || item.run || item.recheck || item.reviewAvailable ||
+        item.reviewIssue || item.reviewedAt || item.observations || local.actor!=='local' ||
+        board.reviews?.some(r=>r.spec===key.spec && r.version===key.version && r.clause===item.clause)) continue
+    const projects=[scenario.project,...scenario.peers??[]]
+    if (projects.every(id=>space.snapshots.has(id) && allowed.has(id)))
+      item.scenarioToken=hash(['start',key.identity,key.spec,key.version,item.clause,space.home?.revision,
+        current(board,key)?.revision,scenario.recipe,scenario.service?.stamp,...scenario.binding?[scenario.binding.runtime]:[],
+        projects.map(id=>[id,space.checkouts.get(id)?.key,space.snapshots.get(id)?.stamp])])
+  }
   // Only project current, still readable work. Other ledgers' ACs and notes
   // are loaded after the user intentionally switches to that edition.
   result.otherPreparations = board.preparations?.flatMap(p => {

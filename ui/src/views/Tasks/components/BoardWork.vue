@@ -21,14 +21,19 @@ import { BoardReply, BoardStatus, actionable, canManage, hasPendingRequest, deci
 import BoardMember from './BoardMember.vue'
 import ProjectEvidence from './ProjectEvidence.vue'
 import WorkEvidencePreview from './WorkEvidencePreview.vue'
+import TaskStageEditor from './TaskStageEditor.vue'
+import ExecutionLink from './ExecutionLink.vue'
+import RecheckPanel from './RecheckPanel.vue'
+import { canDelegate, finishForReview, readyToReview, recheckScope, splitRechecks } from '../schemas/recheck'
+import { readyPreview } from '../schemas/evidence-preview'
 import { canFillGap, observationSummary, precheckNotes, progressLabel } from '../schemas/acceptance'
 import { currentReceipt, takeover, type ProgressIntent } from '../schemas/delivery'
-import type { Inspection, ProgressRun, ProjectReview, ReviewChoice } from '@yss/protocol/board-progress'
-import { person, executor, choices, fromEvidence } from '../schemas/board'
-import { localProofSource, previewableSelf } from '@yss/protocol/acceptance-board'
+import type { ProgressView, ProgressRun, ProjectReview, ReviewChoice } from '@yss/protocol/board-progress'
+import { person, executor, fromEvidence } from '../schemas/board'
+import { localProofSource, previewableSelf, resumeBeforeFinish } from '@yss/protocol/acceptance-board'
 const props = defineProps<{
   reviewLoading?: boolean
-  previewPage?: { inspection?: Inspection[]; reading: boolean; unavailable: boolean }
+  previewPage?: Pick<ProgressView, 'inspection' | 'rechecks' | 'receiver'> & { reading: boolean; unavailable: boolean }
   selected:string[]; runs?: ProgressRun[]; reviews?: ProjectReview[]; canAdvance:boolean; missingReceiver?:boolean; progressDrafts: Map<string, ProgressDraft>; drafts: Map<string, IntakeSession>; board: BoardSnapshot; task: Work; busy: boolean; team: string; targetRequest: string; replies: Record<string, { answer: string; reason: string }> }>()
 const emit = defineEmits<{
   progress:[intent:ProgressIntent]
@@ -172,15 +177,19 @@ const quickFinish = computed(() => t.value.stage === '进行中' && !unfinishedC
   (t.value.personal || t.value.executor === 'human') && !t.value.attempts.length)
 const canFinish = computed(() => {
   const task = t.value
-  if ((managed.value && !task.delivery?.every(d => d.partial && d.status === 'passed')) || task.completion || (task.personal && task.stage === '等待中') || task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
+  if (task.completion || resumeBeforeFinish(task) || task.blocked || activeAttempt.value || hasPendingRequest(task)) return false
+  if (managed.value && (!task.delivery?.every(d => d.partial && d.status === 'passed' && d.evidence.length) ||
+      !task.scope?.clauses.every(id => task.delivery?.some(d => d.version === task.scope?.version && d.clause === id)))) return false
   return !task.needsAcceptance ||
-    (task.stage === '待确认' && !!task.signoffs?.length && confirmedCount.value === task.signoffs.length)
+    (!unfinishedChildren.value && task.stage === '待确认' && !!task.signoffs?.length && confirmedCount.value === task.signoffs.length)
 })
 const statusOptions = computed(() => {
-  if (pendingBot.value) return ['取消', '未达成']
+  if (t.value.deliveryHistory || delivering.value || ended.value || !manage.value) return []
+  if (pendingBot.value || hasPendingRequest(t.value) || t.value.blocked) return ['取消', '未达成']
   const active = activeAttempt.value
-  if (active) return attemptHalted(active.status) ? ['取消'] : ['等待中', '取消']
-  return ['进行中', '等待中', '待确认', ...(canFinish.value ? ['成功'] : []), '取消', '未达成']
+  if (active) return attemptHalted(active.status) || t.value.stage === '等待中' ? ['取消'] : ['等待中', '取消']
+  if (resumeBeforeFinish(t.value)) return ['进行中', '取消', '未达成']
+  return ['进行中', '等待中', '待确认', ...(canFinish.value ? ['成功'] : []), '未达成', '取消'].filter(stage => stage !== t.value.stage)
 })
 const supplement = ref('')
 const uncovered = ref('')
@@ -193,6 +202,8 @@ watch([canAttach, eligibleChannels, bindChannel], ([allowed, channels, selected]
 
 const corrections = ref<Record<string, string>>({})
 const reviewAction = ref('')
+const editing = ref(props.targetRequest === 'delivery')
+const editButton = ref<InstanceType<typeof Button>>()
 const scopeKey = computed(() => JSON.stringify([t.value.projects, t.value.scope?.spec, t.value.scope?.path,
   t.value.scope?.version, t.value.scope?.basis, t.value.blocked, t.value.comparison]))
 const savedDraft = computed(() => manage.value ? props.progressDrafts.get(t.value.id) : undefined)
@@ -202,31 +213,37 @@ function discardProgress() {
   props.progressDrafts.delete(t.value.id)
   reason.value = ''
   reviewAction.value = ''
+  editing.value = false
+  void nextTick(() => editButton.value?.$el?.focus())
 }
 function restoreProgress() {
   const draft = savedDraft.value
   if (!draft || ended.value || !manage.value) return
-  reviewAction.value = outdated.value ? '' : draft.reviewAction
+  const changed = outdated.value
+  reviewAction.value = changed ? '' : draft.reviewAction
   reason.value = draft.reason
+  if (changed) props.progressDrafts.set(t.value.id, { ...draft, reviewAction:'', revision:t.value.revision, scope:scopeKey.value })
+  editing.value = true
 }
 if (!outdated.value) restoreProgress()
 // Keep other unsubmitted inputs on the nested return stack only.
 const adding = ref(false)
-const delivery = ref<HTMLDetailsElement>()
+const delivery = ref<HTMLElement>()
 const handoffPanel = ref<HTMLDetailsElement>()
 const basis = ref<HTMLDetailsElement>()
 const history = ref<HTMLDetailsElement>()
 const childButton = ref<HTMLElement>()
 const pending = computed(() => t.value.decisions.find(d => actionable(t.value,d,props.board)))
-const offerBot = computed(() => props.canAdvance && manage.value && !isPrivatePlan(t.value) &&
+const offerBot = computed(() => props.canAdvance && manage.value && !isPrivatePlan(t.value) && !recheck.value &&
+  !availableCount.value && !resumeBeforeFinish(t.value) &&
   !ended.value && !t.value.deliveryHistory && unassigned.value.length > 0 && !t.value.blocked && !activeAttempt.value && !pending.value &&
   !t.value.needsAcceptance && !t.value.completion && !t.value.parent && !t.value.dispatchRequest)
 const primaryAction = computed(() => {
   if (delivering.value || t.value.deliveryHistory || ended.value || !manage.value || activeAttempt.value || t.value.blocked || hasPendingRequest(t.value)) return ''
   if (pendingBot.value || (!t.value.personal && !t.value.executor && t.value.stage === '待开始')) return ''
-  if (t.value.stage === '等待中') return heldFinding.value ? '仅解除任务等待' : '解除等待'
+  if (t.value.stage === '等待中') return heldFinding.value ? '仅解除任务等待' : '继续处理'
   if (t.value.stage === '待开始') return t.value.personal ? '开始跟进' : '开始处理'
-  return t.value.stage === '待确认' ? '查看并更新进度' : '更新进度'
+  return '更改状态'
 })
 function focusPending() {
   if (!pending.value) return
@@ -237,14 +254,29 @@ function focusPending() {
 }
 function reveal(panel?: HTMLDetailsElement) {
   if (!panel) return
+  const parent = panel.parentElement?.closest('details')
+  if (parent) parent.open = true
   panel.open = true
   panel.querySelector('summary')?.focus({ preventScroll: true })
   panel.scrollIntoView({ block: 'nearest' })
 }
-function updateStage(stage: string) {
-  reviewAction.value = stage
-  reveal(delivery.value)
-  delivery.value?.querySelector('textarea')?.focus()
+function editStatus(stage = '') {
+  if (!savedDraft.value) reviewAction.value = stage
+  editing.value = true
+  void nextTick(() => {
+    delivery.value?.scrollIntoView({block:'nearest'})
+    const panel = delivery.value
+    const choice = panel?.querySelector<HTMLInputElement>('input:checked') ?? panel?.querySelector('input')
+    choice?.focus({ preventScroll:true })
+  })
+}
+function nextStage() {
+  if (t.value.stage === '等待中' || t.value.stage === '待开始') {
+    if (!savedDraft.value && !heldFinding.value && (t.value.personal || previewing.value))
+      return run({kind:'stage',stage:'进行中',reason:primaryAction.value})
+    return editStatus('进行中')
+  }
+  editStatus()
 }
 function addChild() {
   if (!t.value.personal || !mayRead.value) return emit('child')
@@ -314,6 +346,31 @@ const mayRead = computed(() => !!source.value?.version && source.value.specId ==
 const previewing = computed(() => !props.team && manage.value && mayRead.value && !stale.value &&
   previewableSelf(t.value) && t.value.owner === props.board.actor && t.value.creator === props.board.actor)
 const reviewing = computed(() => !!mayRead.value && reviewGroups.value.length > 0)
+const recheck = computed(() => (previewing.value || reviewing.value) && props.canAdvance && source.value && !stale.value ?
+  recheckScope(source.value, props.previewPage, [t.value], new Set(t.value.scope?.clauses)) : undefined)
+const previousOnly = computed(() => !!recheck.value && !!reviewChecks.value.length &&
+  reviewChecks.value.every(c => c.issue && recheck.value?.seen.has(c.clause)))
+const availableCount = computed(() => previewing.value ? (props.previewPage?.inspection ?? []).filter(i => {
+  return readyPreview(t.value, i)
+}).length : 0)
+const canCloseReview = computed(() => previewing.value && canFinish.value && !savedDraft.value &&
+  !recheck.value && readyToReview(t.value, props.board, props.previewPage))
+const trialFlow = computed(() => !!recheck.value?.ids.length && recheck.value.ids.length===t.value.scope?.clauses.length &&
+  recheck.value.affected.every(g=>g.checks.every(c=>c.trial && !(c.trial.state==='blocked' && c.capture))) &&
+  t.value.stage!=='等待中' && !savedDraft.value)
+const canWaitForResults = computed(() => !trialFlow.value && !!recheck.value?.ids.length && t.value.stage === '进行中' &&
+  previewing.value && !savedDraft.value && !hasPendingRequest(t.value))
+const solo = computed(() => !props.team && !managed.value && t.value.responsibility === '本人处理' &&
+  t.value.executor === 'human' && !t.value.personal && !t.value.attempts.length && !t.value.needsAcceptance)
+const openHandoff = ref(props.targetRequest === 'handoff')
+function showHandoff() {
+  openHandoff.value = true
+  void nextTick(() => reveal(handoffPanel.value))
+}
+watch(() => props.targetRequest, target => {
+  if (target === 'delivery') editing.value = true
+  if (target === 'handoff') openHandoff.value = true
+})
 watch(reviewing, () => { if (props.targetRequest === 'review') void locateRequest() })
 const canResumeSelf = computed(() => !managed.value && ended.value && manage.value && !activeAttempt.value &&
   !hasPendingRequest(t.value) && !t.value.blocked && (t.value.canResumeSelf ||
@@ -431,7 +488,7 @@ function sendReview() {
       </dl>
     </header>
     <small v-if="t.deliveryHistory" class="work-history">历史只读核查 · 不占用当前条款，不计为验收通过。</small>
-    <BoardStatus v-else :task="t" :next-shown-below="earlierWait || currentDelivery?.some(item => item.notes.some(note=>note.text===t.next))">
+    <BoardStatus v-else :task="t" :next-shown-below="trialFlow || earlierWait || currentDelivery?.some(item => item.notes.some(note=>note.text===t.next))">
       <details v-if="earlierWait"><summary>查看原等待说明</summary><p class="whitespace-pre-line">{{t.next}}</p></details>
       <small v-if="!managed && !t.personal && !t.attempts.length && t.executor!=='human'">尚未启动 Bot</small>
       <small v-if="t.completion">本轮完成条件 · {{t.completion==='candidate'?'候选核验通过':'核验通过并收到写回回执'}}</small>
@@ -440,11 +497,20 @@ function sendReview() {
       <small v-if="t.remoteOrigin && t.creator === board.actor">执行与转问请回到原工作台</small>
       <small v-if="t.hidden">已撤回共享</small>
     </BoardStatus>
-    <WorkEvidencePreview v-if="previewing && source" :key="t.id" :task="t" :reader="source"
-      :page="previewPage" @refresh="emit('refreshPreview')" />
-    <details v-if="reviewing && source" class="work-review" data-request="review" :open="targetRequest === 'review'">
-      <summary>核对工程实测<small>{{ reviewGroups.reduce((n,g)=>n+g.operations.length,0) }} 组操作 · 已采信 {{ reviewedCount }}/{{ t.scope?.clauses.length }} 条</small></summary>
-      <ProjectEvidence :key="t.id" :groups="reviewGroups" :reader="source"
+    <ExecutionLink v-if="!editing && (!recheck || !splitRechecks(recheck).trials.length)" :task="t" />
+    <RecheckPanel v-if="recheck && source && !editing" :scope="recheck" :reader="source" in-task
+      :data-request="previousOnly ? 'review' : undefined" tabindex="-1" :busy="busy || stale"
+      :with-assistant="canDelegate(recheck, previewPage?.receiver)"
+      @refresh="emit('progress',{action:'checkResults',clauses:$event})"
+      @verify="emit('progress',{action:'recheck',clauses:$event})" />
+    <WorkEvidencePreview v-if="previewing && source && !editing && recheck?.seen.size !== t.scope?.clauses.length" :key="t.id"
+      :task="t" :reader="source" :excluded="recheck?.seen" :page="previewPage" @refresh="emit('refreshPreview')" />
+    <details v-if="reviewing && source" class="work-review" :data-request="previousOnly ? undefined : 'review'"
+      :open="!previousOnly && (targetRequest === 'review' || reviewChecks.some(c => !c.issue && !c.reviewedAt))">
+      <summary>{{ previousOnly ? '上次实测' : '核对工程实测' }}
+        <small>{{ previousOnly ? reviewChecks.length + ' 条 · 仅供对照' : '已采信 ' + reviewedCount + '/' + t.scope?.clauses.length + ' 条' }}</small>
+      </summary>
+      <ProjectEvidence :key="t.id" :groups="reviewGroups" :reader="source" :recheck="recheck?.seen"
         :busy="busy || stale" @source="(id,clause,fact) => emit('source',id,clause,fact)" @review="emit('review',$event)" />
     </details>
     <section v-if="managed" class="acb-box">
@@ -471,49 +537,63 @@ function sendReview() {
     <div v-if="stale" role="alert">工作已更新。<Button variant="outline" @click="emit('reload')">刷新</Button></div>
     <fieldset :disabled="busy || stale">
       <div class="acb-line work-primary">
-        <Button v-if="offerBot && missingReceiver" variant="outline" @click="emit('progress',{action:'channel'})">
-          <Bot />配置验收频道
-        </Button>
-        <Button v-else-if="offerBot && unassigned.length" @click="emit('progress',takeover(unassigned,selected))">
+        <Button v-if="offerBot && !missingReceiver && unassigned.length" @click="emit('progress',takeover(unassigned,selected))">
           <Bot />{{ managed ? '验收剩余 '+unassigned.length+' 条' : '交给助手验收' }}
         </Button>
-        <Button v-if="!pending && manage && !ended && !t.personal && !t.executor && !t.blocked && !activeAttempt" :variant="offerBot ? 'outline' : 'default'" @click="reveal(handoffPanel)">配置助手或人工接管</Button>
+        <Button v-if="!pending && manage && !ended && !t.personal && !t.executor && !t.blocked && !activeAttempt"
+          :variant="offerBot ? 'outline' : 'default'" @click="showHandoff">配置助手或人工接管</Button>
         <Button v-if="pending" @click="focusPending">{{ pending.review ? '查看成果并验收' : '直接答复' }}</Button>
-        <Button v-if="primaryAction" :variant="offerBot && !missingReceiver ? 'outline' : 'default'" @click="updateStage(t.stage === '待确认' ? '待确认' : '进行中')">{{ primaryAction }}</Button>
-        <Button v-if="primaryAction && t.stage==='进行中' && (t.personal || t.executor==='human') && !savedDraft"
-          variant="outline" @click="updateStage('等待中')">等待</Button>
-        <Button v-if="primaryAction && canFinish && (t.stage === '进行中' || t.stage === '待确认')" variant="outline" @click="quickFinish && !savedDraft ? run({kind:'stage',stage:'已结束',result:'成功',reason:'本人确认完成'}) : updateStage('成功')">完成</Button>
-        <Button v-if="canResumeSelf && !reviewing"
-          @click="run({ kind: 'resumeSelf' })">由我继续</Button>
-      <Button v-else-if="!reviewing && !managed && ended && manage" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })"
-        >续办原目标</Button
-      >
-        <Button v-if="!reviewing && manage && t.scope?.clauses.length && mayRead" variant="outline" @click="emit('brief')">
-          <FileText aria-hidden="true" />准备 Bot 草稿
-        </Button>
-        <div v-if="manage && !ended && !t.hidden" class="acb-line work-reminder">
-          <Button variant="ghost" @click="run({kind:'remind',done:t.personal || t.hasReminder ? !t.reminderDone : false})">{{
-            t.personal || t.hasReminder ? t.reminderDone ? '恢复提醒' : '处理提醒' : '提醒我'
-          }}</Button><small>仅自己可见 · 不改进度</small>
-        </div>
-        <DropdownMenu v-if="t.scope || t.log.length || t.attempts.length || (t.personal && manage)" :modal="false">
+        <Button v-if="canWaitForResults && !editing" variant="outline"
+          @click="run({kind:'stage',stage:'等待中',reason:'等待当前版本的 '+recheck!.ids.length+' 条复验结果'})">等待复验</Button>
+        <Button v-if="canCloseReview && !editing"
+          @click="run(finishForReview)">完成任务并核对 {{availableCount}} 条实测</Button>
+        <Button v-if="primaryAction && !editing && !outdated && !trialFlow" ref="editButton"
+          :variant="recheck || canCloseReview || (offerBot && !missingReceiver) ? 'outline' : 'default'" @click="nextStage">{{ primaryAction }}</Button>
+        <Button v-if="primaryAction && !editing && !solo && !canCloseReview && canFinish && (t.stage === '进行中' || t.stage === '待确认')"
+          variant="outline" @click="quickFinish && !savedDraft ? run({kind:'stage',stage:'已结束',result:'成功',reason:'本人确认完成'}) : editStatus('成功')">完成任务</Button>
+        <Button v-if="canResumeSelf && !reviewing && !reviewLoading && !solo && !recheck" @click="run({ kind: 'resumeSelf' })">由我继续</Button>
+        <Button v-else-if="!reviewing && !managed && ended && manage && !solo && !reviewLoading" :disabled="!!activeAttempt || !!t.blocked || hasPendingRequest(t)" variant="outline" @click="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })">续办原目标</Button>
+        <DropdownMenu v-if="!editing && (t.scope || t.log.length || t.attempts.length || manage)" :modal="false">
           <DropdownMenuTrigger aria-label="更多操作" data-return-id="more" class="work-more rounded-md hover:bg-muted"><Ellipsis /></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem v-if="reviewing && canResumeSelf" :disabled="busy || stale"
+            <DropdownMenuItem v-if="statusOptions.length && !editing && (trialFlow || primaryAction!=='更改状态') && !outdated"
+              :disabled="busy || stale" @select="editStatus()">更改状态</DropdownMenuItem>
+            <DropdownMenuItem v-if="(reviewing || solo) && canResumeSelf" :disabled="busy || stale"
               @select="run({ kind: 'resumeSelf' })">由我继续原任务</DropdownMenuItem>
-            <DropdownMenuItem v-else-if="reviewing && !managed && ended && manage"
+            <DropdownMenuItem v-else-if="(reviewing || solo) && !managed && ended && manage"
               :disabled="busy || stale || !!activeAttempt || !!t.blocked || hasPendingRequest(t)"
               @select="run({ kind: 'stage', stage: '待开始', reason: '明确续办原目标' })">续办原目标</DropdownMenuItem>
-            <DropdownMenuItem v-if="reviewing && t.scope?.clauses.length" :disabled="busy || stale"
-              @select="emit('brief')">准备 Bot 草稿</DropdownMenuItem>
+            <DropdownMenuItem v-if="manage && !ended && !t.hidden" :disabled="busy || stale"
+              @select="run({kind:'remind',done:t.personal || t.hasReminder ? !t.reminderDone : false})">
+              {{ t.personal || t.hasReminder ? t.reminderDone ? '恢复提醒' : '处理提醒' : '提醒我' }}
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="manage && t.scope?.clauses.length && mayRead" :disabled="busy || stale"
+              @select="emit('brief')"><FileText aria-hidden="true" />准备 Bot 草稿</DropdownMenuItem>
+            <DropdownMenuItem v-if="(offerBot || recheck) && missingReceiver" :disabled="busy || stale"
+              @select="emit('progress',{action:'channel'})">配置验收频道</DropdownMenuItem>
+            <DropdownMenuItem v-if="solo && !ended && manage" :disabled="busy || stale"
+              @select="showHandoff">配置与派发</DropdownMenuItem>
+            <DropdownMenuItem v-if="solo && !ended && manage" :disabled="busy || stale"
+              @select="addChild">添加子任务</DropdownMenuItem>
             <DropdownMenuItem v-if="manage && t.personal && !delivering" @select="emit('move')">调整上级</DropdownMenuItem>
             <DropdownMenuItem v-if="manage && t.scope && !ended && !t.personal && !delivering" @select="emit('rebind')">更正范围</DropdownMenuItem>
             <DropdownMenuItem v-if="t.scope" @select="reveal(basis)">查看规格依据</DropdownMenuItem>
-            <DropdownMenuItem v-if="t.log.length || t.attempts.length" @select="reveal(history)">查看工作记录</DropdownMenuItem>
+            <DropdownMenuItem v-if="(!solo || !t.scope) && (t.log.length || t.attempts.length)" @select="reveal(history)">查看工作记录</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <details><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p class="preserve">{{ t.product }}</p></details>
+      <div v-if="outdated && savedDraft" class="acb-box">
+        <b>任务或版本已变化，请核对上次未提交的说明</b>
+        <p class="preserve">{{ savedDraft.reason }}</p>
+        <Button v-if="!ended && !stale && !t.blocked" variant="outline" @click="restoreProgress(); editStatus()">沿用说明，重新选择状态</Button>
+        <Button variant="ghost" @click="discardProgress">放弃草稿</Button>
+      </div>
+      <div v-else-if="editing && statusOptions.length" ref="delivery" data-request="delivery" tabindex="-1">
+        <TaskStageEditor v-model:target="reviewAction" v-model:reason="reason" :task="t" :options="statusOptions"
+          :has-draft="!!savedDraft" :available="availableCount" :recheck="recheck?.ids.length"
+          :blocked="recheck ? recheck.seen.size - recheck.ids.length : 0" @submit="run" @discard="discardProgress" />
+      </div>
+      <details v-if="!solo || !t.scope"><summary>{{ isPrivatePlan(t) ? '计划说明' : '预期成果' }}</summary><p class="preserve">{{ t.product }}</p></details>
       <details v-if="canChangeOwner">
         <summary>更换负责人</summary>
         <div class="acb-box">
@@ -535,46 +615,11 @@ function sendReview() {
         <small v-if="!matchingTarget || !t.canDispatch">原话题、助手或授权不可用，请重新核对。</small>
         <Button :disabled="!matchingTarget || !t.canDispatch" @click="emit('dispatch')">确认发送并只读执行</Button>
       </div>
-      <div v-if="savedDraft" class="acb-box">
-        <template v-if="outdated">
-          <b>任务或版本已变化，请核对上次未提交的说明</b>
-          <p class="preserve">{{ savedDraft.reason }}</p>
-          <Button v-if="!ended && !stale && !t.blocked" variant="outline" @click="restoreProgress(); reveal(delivery)">沿用说明，重新选择状态</Button>
-        </template>
-        <small v-else>进度草稿仅在本次会话保留，尚未提交。</small>
-        <Button variant="ghost" @click="discardProgress">放弃进度草稿</Button>
-      </div>
-        <details v-if="manage && !ended && !delivering" ref="delivery" data-request="delivery" tabindex="-1" :open="targetRequest === 'delivery' || (!!savedDraft && !outdated)">
-          <summary>{{ pendingBot ? '取消或标为未达成' : t.personal ? '更新状态与下一步' : '交付与状态' }}</summary>
-          <div class="acb-box">
-            <SingleSelect
-              v-model="reviewAction"
-              aria-label="目标状态"
-              placeholder="选择状态"
-              :options="choices(statusOptions)"
-            />
-            <small v-if="t.personal && t.stage === '等待中'">解除等待后才能完成。</small>
-            <Textarea v-model="reason" :disabled="outdated" aria-label="状态说明"
-              :placeholder="reviewAction === '等待中' ? '填写等待原因，说明还需要什么' :
-                reviewAction === '成功' ? '填写交接成果' : t.stage === '等待中' && reviewAction === '进行中' ? '说明等待如何解除' : '填写下一步或结束原因'" />
-            <Button
-              :disabled="outdated || !reason.trim() || !statusOptions.includes(reviewAction)"
-              @click="
-                run(
-                  ['进行中', '等待中', '待确认'].includes(reviewAction)
-                    ? { kind: 'stage', stage: reviewAction as '进行中' | '等待中' | '待确认', reason }
-                    : { kind: 'stage', stage: '已结束', result: reviewAction as '成功' | '取消' | '未达成', reason },
-                )
-              "
-              >确认更新</Button
-            >
-          </div>
-        </details>
 
       <div v-if="manage && t.needsAcceptance && t.scope" class="acb-box">
         <template v-if="t.signoffs">
           <b>业务签收 · {{ t.blocked ? '当前范围待核实' : confirmedCount + ' / ' + t.signoffs.length }}</b>
-          <small v-if="!ended && canFinish">签收已齐，可在「交付与状态」中确认成功。</small>
+          <small v-if="!ended && canFinish">签收已齐，可确认完成任务。</small>
           <small v-else-if="!ended && t.signoffs.length > 1">同一条款须使用同一受测组合，变更后需复核。</small>
           <div v-for="item in t.signoffs" :key="branchKey(item)" class="acb-line">
             <span :class="{accent:t.confirmed?.includes(branchKey(item))}">{{ t.confirmed?.includes(branchKey(item)) ? '已签收' : '待核实' }}</span>
@@ -636,7 +681,7 @@ function sendReview() {
         </div>
       </div>
       <template v-if="manage && !ended">
-        <details v-if="!t.personal && !delivering" ref="handoffPanel" :data-request="showDispatch ? undefined : 'handoff'" tabindex="-1" :open="!t.executor || (!!t.completion && t.stage==='待开始') || (!showDispatch && targetRequest === 'handoff')">
+        <details v-if="!t.personal && !delivering && (!solo || openHandoff)" ref="handoffPanel" :data-request="showDispatch ? undefined : 'handoff'" tabindex="-1" :open="!t.executor || (!!t.completion && t.stage==='待开始') || (!showDispatch && targetRequest === 'handoff')">
           <summary>配置与派发</summary>
           <div class="acb-box">
             <template v-if="canAttach">
@@ -734,7 +779,7 @@ function sendReview() {
         <BoardIntake v-if="adding && t.personal && mayRead" inline mode="建个人计划" :team="team" :board="board" :reader="source"
           :busy="busy || stale" :parent="t" :selected="[]" :drafts="drafts" :origin="t.id"
           @cancel="closeChild" @adjust="emit('child')" @create="(a,k) => emit('create',a,k)" />
-        <button v-else ref="childButton" class="acb-line accent self-start work-child" @click="addChild"><Plus />添加子任务</button>
+        <button v-else-if="!solo" ref="childButton" class="acb-line accent self-start work-child" @click="addChild"><Plus />添加子任务</button>
       </template>
       <small v-if="unfinishedChildren && !ended" class="child-notice">
         {{ unfinishedChildren }} 项子任务尚未结束
@@ -751,65 +796,77 @@ function sendReview() {
             </button>
           </div>
         </details>
-        <details v-if="t.scope.clauses.length" data-request="clauses" tabindex="-1" :open="targetRequest==='clauses' || (t.personal && t.scope.clauses.length <= 3)">
-          <summary>关联验收<small>{{ t.scope.clauses.length }} 条</small></summary>
-        <button v-for="id in t.scope.clauses" :key="id" :data-return-id="'clause:' + id" class="acb-jump" @click="emit('clause', id)">
-          <span class="grow"><small>{{ id }}</small>{{ mayRead ? source?.acs.find((c) => c.id === id)?.title || '条款待核实' : '原版本待核实' }}</span><ChevronRight />
-        </button>
-        </details>
-        <details v-if="proofs.length || t.excerpts?.length || (manage && !t.personal && observations.length)" :open="proofs.length === 1">
-          <summary>证据与成果<small>{{ proofs.length || t.excerpts?.length ? (proofs.length + (t.excerpts?.length ?? 0)) + ' 条' :
-            observations.some(o=>o.linkable) ? '可关联' : (observations.every(o => o.measured) ? '参考实测 ' : '参考记录 ')+observations.length+' 条' }}</small></summary>
-          <div v-for="p in proofs" :key="p.id" class="acb-box">
-            <b>{{ p.kind }} · {{ p.scenario }} · {{ p.actor }}</b
-            >{{ p.combination }}
-            <p>{{ p.action }} · {{ p.observation }}</p>
-            <small>{{ localTime(p.at) }} · {{ p.limits || '仅限记录范围' }}</small>
-            <button v-if="mayRead" class="accent" @click="emit('source', t.scope.spec, p.clauses[0], p.id)">在 Playbook 查证</button>
-          </div>
-          <p v-for="excerpt in t.excerpts" :key="excerpt.id">
-            {{ excerpt.kind }} · {{ excerpt.combination }} · {{ excerpt.observation }} · 仅限共享摘要
-          </p>
-
-          <template v-if="manage && !t.personal">
-            <div v-for="{proof:p,linkable,measured} in observations" :key="p.id">
-              <button v-if="linkable" class="acb-jump" @click="run({kind:'evidence',proof:p})">
-                关联 {{ p.scenario }} · {{ p.observation }}
-              </button>
-              <template v-else>
-                <button class="acb-jump" @click="emit('source',t.scope.spec,p.clauses[0],p.id)">{{ measured ? '查看实测' : '查看原记录' }} · {{p.scenario}}</button>
-                <small v-if="measured">仅供查阅，未计入本次实测通过。</small>
-              </template>
+        <component :is="solo ? 'details' : 'div'" :class="solo ? 'work-material' : 'work-sections'"
+          :open="solo && targetRequest==='clauses'">
+          <summary v-if="solo">任务资料<small>预期成果、验收条件与依据</small></summary>
+          <details v-if="solo"><summary>预期成果</summary><p class="preserve">{{ t.product }}</p></details>
+          <details v-if="t.scope.clauses.length" data-request="clauses" tabindex="-1" :open="targetRequest==='clauses' || (t.personal && t.scope.clauses.length <= 3)">
+            <summary>关联验收<small>{{ t.scope.clauses.length }} 条</small></summary>
+          <button v-for="id in t.scope.clauses" :key="id" :data-return-id="'clause:' + id" class="acb-jump" @click="emit('clause', id)">
+            <span class="grow"><small>{{ id }}</small>{{ mayRead ? source?.acs.find((c) => c.id === id)?.title || '条款待核实' : '原版本待核实' }}</span><ChevronRight />
+          </button>
+          </details>
+          <details v-if="proofs.length || t.excerpts?.length || (manage && !t.personal && observations.length)" :open="proofs.length === 1">
+            <summary>证据与成果<small>{{ proofs.length || t.excerpts?.length ? (proofs.length + (t.excerpts?.length ?? 0)) + ' 条' :
+              observations.some(o=>o.linkable) ? '可关联' : (observations.every(o => o.measured) ? '参考实测 ' : '参考记录 ')+observations.length+' 条' }}</small></summary>
+            <div v-for="p in proofs" :key="p.id" class="acb-box">
+              <b>{{ p.kind }} · {{ p.scenario }} · {{ p.actor }}</b
+              >{{ p.combination }}
+              <p>{{ p.action }} · {{ p.observation }}</p>
+              <small>{{ localTime(p.at) }} · {{ p.limits || '仅限记录范围' }}</small>
+              <button v-if="mayRead" class="accent" @click="emit('source', t.scope.spec, p.clauses[0], p.id)">在 Playbook 查证</button>
             </div>
-          </template>
-        </details>
-        <small v-else-if="!reviewGroups.length" class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' :
-          currentDelivery?.some(item=>item.notes.length) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>
-        <details v-if="manage && !t.personal && team && (!ended || t.result === '成功')"
-          data-request="signoff" tabindex="-1" :open="targetRequest==='signoff' && !missing">
-          <summary>送验指定分支</summary>
-          <div class="acb-box">
-            <small v-if="!eligible.length">缺少本版实测通过记录，请先核实证据。</small>
-            <SingleSelect
-              v-model="branch"
-              aria-label="实测分支"
-              placeholder="选择实测分支"
-              :options="eligible.map((p) => ({ value: p.key, label: p.scenario + ' · ' + p.clauses.join('、') + ' · ' + p.combination }))"
-            />
-            <SingleSelect v-model="reviewer" aria-label="业务验收人" placeholder="指定业务验收人" :options="reviewers" />
-            <Input v-model="uncovered" aria-label="未覆盖项" placeholder="未覆盖项" />
-            <Textarea v-model="supplement" aria-label="增补材料" placeholder="增补材料" />
-            <Button :disabled="!target || !uncovered.trim() || !reviewer || !!t.blocked" @click="sendReview">请验收此分支</Button>
-          </div>
-        </details>
-        <details ref="basis" class="work-basis">
-          <summary>规格依据<small :title="t.scope.path">{{ t.scope.path.split('/').at(-1) }}</small></summary>
-          <p>{{ t.scope.path }}</p>
-          <code>{{ t.scope.version }}</code>
-          <small v-for="c in t.scope.lines" :key="c.id">{{ c.id }} · 第 {{ c.line }} 行 {{ c.frRefs?.join('、') }}</small>
-          <button v-if="mayRead" class="accent" @click="emit('source', t.scope.spec, t.scope.primary)">阅读原文</button>
+            <p v-for="excerpt in t.excerpts" :key="excerpt.id">
+              {{ excerpt.kind }} · {{ excerpt.combination }} · {{ excerpt.observation }} · 仅限共享摘要
+            </p>
 
-        </details>
+            <template v-if="manage && !t.personal">
+              <div v-for="{proof:p,linkable,measured} in observations" :key="p.id">
+                <button v-if="linkable" class="acb-jump" @click="run({kind:'evidence',proof:p})">
+                  关联 {{ p.scenario }} · {{ p.observation }}
+                </button>
+                <template v-else>
+                  <button class="acb-jump" @click="emit('source',t.scope.spec,p.clauses[0],p.id)">{{ measured ? '查看实测' : '查看原记录' }} · {{p.scenario}}</button>
+                  <small v-if="measured">仅供查阅，未计入本次实测通过。</small>
+                </template>
+              </div>
+            </template>
+          </details>
+          <small v-else-if="!reviewGroups.length" class="acb-material">{{ problem || (!source ? '正在核实原件…' : !mayRead ? '原版材料暂不可核实' :
+            currentDelivery?.some(item=>item.notes.length) ? '已有预验收记录，尚未关联规格证据。' : '暂无关联证据') }}</small>
+          <details v-if="manage && !t.personal && team && (!ended || t.result === '成功')"
+            data-request="signoff" tabindex="-1" :open="targetRequest==='signoff' && !missing">
+            <summary>送验指定分支</summary>
+            <div class="acb-box">
+              <small v-if="!eligible.length">缺少本版实测通过记录，请先核实证据。</small>
+              <SingleSelect
+                v-model="branch"
+                aria-label="实测分支"
+                placeholder="选择实测分支"
+                :options="eligible.map((p) => ({ value: p.key, label: p.scenario + ' · ' + p.clauses.join('、') + ' · ' + p.combination }))"
+              />
+              <SingleSelect v-model="reviewer" aria-label="业务验收人" placeholder="指定业务验收人" :options="reviewers" />
+              <Input v-model="uncovered" aria-label="未覆盖项" placeholder="未覆盖项" />
+              <Textarea v-model="supplement" aria-label="增补材料" placeholder="增补材料" />
+              <Button :disabled="!target || !uncovered.trim() || !reviewer || !!t.blocked" @click="sendReview">请验收此分支</Button>
+            </div>
+          </details>
+          <details ref="basis" class="work-basis">
+            <summary>规格依据<small :title="t.scope.path">{{ t.scope.path.split('/').at(-1) }}</small></summary>
+            <p>{{ t.scope.path }}</p>
+            <code>{{ t.scope.version }}</code>
+            <small v-for="c in t.scope.lines" :key="c.id">{{ c.id }} · 第 {{ c.line }} 行 {{ c.frRefs?.join('、') }}</small>
+            <button v-if="mayRead" class="accent" @click="emit('source', t.scope.spec, t.scope.primary)">阅读原文</button>
+
+          </details>
+          <details v-if="solo && t.log.length">
+            <summary>工作记录<small>{{ t.log.length }} 条</small></summary>
+            <p v-if="t.delivered && (!ended || t.result !== '成功')">上轮工程交付 · {{ localTime(t.delivered) }}</p>
+            <ol aria-label="工作记录">
+              <WorkLogEntry v-for="(log, i) in t.log" :key="log.at + ':' + i" :entry="log" />
+            </ol>
+          </details>
+        </component>
       </template>
       <div v-if="last?.conversation && !last.cleared" class="acb-line">
         <button class="accent" @click="emit('bot', 'chat', last)"><Bot /> {{ last.actor }} · 原话题</button>
@@ -852,7 +909,7 @@ function sendReview() {
         >{{ t.hidden ? '恢复共享' : '撤回共享' }}</Button
       >
     </fieldset>
-    <details ref="history" v-if="t.attempts.length || t.log.length" class="work-log">
+    <details ref="history" v-if="t.attempts.length || t.log.length && (!solo || !t.scope)" class="work-log">
       <summary>
         {{ t.attempts.length ? '技能与执行记录' : '工作记录' }}
         <small>{{ t.attempts.length ? t.attempts.length + ' 次尝试 · ' : '' }}{{ t.log.length }} 条</small>
@@ -880,6 +937,11 @@ function sendReview() {
 </template>
 
 <style scoped>
+/* Keep task transitions and previously recorded results out of the form
+   while entering evidence. Their own drafts and disclosure state survive. */
+.work-detail:has(> .recheck.recording) > :is(.evidence-preview, .work-review, fieldset, .work-log) { display:none; }
+.work-sections { display:contents; }
+.work-material > details { padding-inline-start:12px; }
 .work-heading { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .work-heading :deep(h3) { text-wrap: balance; }
 .work-heading small { display: flex; gap: 6px; }
@@ -892,10 +954,9 @@ function sendReview() {
 .work-primary { margin-block: 2px 4px; }
 .work-primary > button[data-slot=button] { min-height: 32px; padding-inline: 11px; gap: 6px; font-size: 13px; }
 .work-primary:empty { display: none; }
-.work-reminder { gap: 4px; }
 .work-more { display: grid; place-items: center; margin-inline-start: auto; min-width: 32px; min-height: 32px; }
 .work-child { min-height: 32px; gap: 6px; }
-.work-detail > fieldset > details > summary, .work-log > summary, .work-review > summary {
+.work-detail > fieldset > details > summary, .work-sections > details > summary, .work-log > summary, .work-review > summary {
   min-height: 40px;
   font-size: 14px;
   font-weight: 550;
@@ -912,6 +973,6 @@ function sendReview() {
 @media (width < 720px), (pointer: coarse) {
   .work-more { min-width: 44px; }
   .work-more, .work-primary > button[data-slot=button],
-  .work-detail > fieldset > details > summary, .work-log > summary, .work-review > summary { min-height: 44px; }
+  .work-detail > fieldset > details > summary, .work-sections > details > summary, .work-log > summary, .work-review > summary { min-height: 44px; }
 }
 </style>

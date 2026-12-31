@@ -401,10 +401,24 @@ export interface BotSkill extends BotSkillChoice {
   bindingIds?: string[]
   referenceDigests?: Record<string,string>
   assetDigests?: Record<string,string>
+  supportFiles?: Record<string, string | null>
   id: string; name: string; description: string; source: string; available: boolean; reason: string | null
   projectId?: string | null
   manualOnly?: boolean
   suppressedByWorkbench?: boolean
+}
+export function skillSourceStatus(row: BotSkill) {
+  if (!row.assigned) return '已停用'
+  if (row.status && row.status !== 'ready')
+    return {
+      changed: '版本变化',
+      conflict: '来源冲突',
+      migration: '待迁移',
+      missing: '来源缺失',
+      unassigned: '待指定',
+      restricted: '受限',
+    }[row.status]
+  return row.projectId ? '工程版本' : row.id.startsWith('bundle:') ? 'CLI 内置' : '导入副本'
 }
 export interface BotOptions {
   revision: number; memoryEnabled: boolean; memoryCandidatesEnabled?: boolean; recentWorkEnabled?: boolean; memories: BotMemory[]; permission: BotPermission; defaultSandbox?: boolean; includeGlobalSkills?: boolean; includeBundleSkills?: boolean

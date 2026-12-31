@@ -1,5 +1,7 @@
-import type { Inspection, ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
+import type { Inspection, TrialSelection, ProgressRequest, ProgressConfig, ProgressPhase, ProgressRun, ProgressScope, ProgressView } from '@yss/protocol/board-progress'
 import type { Work } from '@/services/acceptance-board'
+import { activeManualWork } from '@yss/protocol/acceptance-board'
+import { readyPreview } from './evidence-preview'
 import {activeRun as isActive, canContinue, currentRuns as latestRuns, exitingRun as exiting} from '@/features/acceptance-board'
 export {isActive,latestRuns,exiting}
 import { removed, type progress } from './board'
@@ -67,19 +69,24 @@ export function resultRow(row: ClauseRow, run?: ProgressRun, fact?: Inspection) 
     item.stage !== '自动写回' && item.stage !== '独立验收')
   // A finished assignment, a candidate receipt or a single observation is never full coverage.
   const experience = row.valid && !run ? fact?.experience : undefined
+  const trial = row.valid && !run && fact?.recheck ? fact.trial : undefined
   const reviewed = row.valid && !run && !experience && fact?.action === 'done' && !!fact.reviewedAt
   const experienceLabel = experience?.recorded ? '已记反馈' : '待体验'
   const outcome = !row.valid ? row.status : experience ? experienceLabel : run?.phase === 'passed' || reviewed ? '已通过'
-    : run?.phase === 'failed' || observed?.result === 'failed' ? '未通过'
+    : trial === 'ready' ? '待体验'
+    : run?.phase === 'failed' || observed?.result === 'failed' || (!run && fact?.recheck === 'failed') || trial==='failed' || trial==='reported' ? '未通过'
       : run?.phase === 'blocked' || (!run && work.some(w => w.blocked)) ? '受阻' : '未验证'
-  const manual = work.find(w => w.stage !== '已结束' && (w.responsibility === '本人处理' || w.executor === 'human'))
+  const manual = work.find(activeManualWork)
+  const measured = row.valid && !run && readyPreview(manual, fact)
   const history = work.find(w => w.stage !== '已结束') || work[0]
   const step = run ? phaseName(run) : !row.valid ? removed(c) ? '本期不执行' : '请核对条款'
     : experience ? experienceLabel
-    : reviewed ? '工程实测已采信' : manual ? '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
+    : reviewed ? '工程实测已采信' : manual ? manual.stage !== '进行中' ? manual.stage : measured ? '实测待核对' : '本人处理中' : !history ? '待核查' : history.stage === '已结束' ? '工作已结束'
       : history.stage === '待开始' ? '待开始' : history.stage
   const reason = experience ? fact?.reason ?? step : reviewed ? '已核对本版工程实测，签收状态不变。' : run ? run.reason : (!row.valid ? c.summary : history?.blocked || history?.next) || ''
-  return { ...row, run, outcome, step, reason, reviewed, experience }
+  const recheck = row.valid && !run && !reviewed && !experience ? fact?.recheck : undefined
+  const reviewAvailable = !!(row.valid && !run && !reviewed && !experience && fact?.reviewAvailable)
+  return { ...row, run, outcome, step, reason, reviewed, experience, recheck, trial, reviewAvailable, measured }
 }
 export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = [], inspection?: ProgressView['inspection']) {
   const byClause = latestRuns(runs)
@@ -89,7 +96,9 @@ export function outcomeRows(rows: ClauseRow[], runs: ProgressRun[] = [], inspect
 export function linkedWork(run: ProgressRun, tasks: Work[]) {
   return tasks.find(w => w.id === run.task && !w.hidden && !w.unsynced)
 }
-export type ProgressOperation = Omit<ProgressRequest,'identity'|'version'|'spec'>
+export type ProgressOperation = Omit<ProgressRequest,'identity'|'version'|'spec'|'action'|'measurement'|'trial'> & {
+  action: Exclude<ProgressRequest['action'], 'measure'|'trial'>
+}
 export type ProgressPanel = {
   expanded?: Record<string, boolean>
   scope: ProgressScope
@@ -122,6 +131,10 @@ export function takeover(ids:string[], selected:string[]): ProgressIntent {
 }
 
 export type ProgressIntent =
+  | { action:'scenarios'; requirement:string; checks:TrialSelection[] }
+  | { action:'finishReview'; task:string; revision:number }
+  | { action:'checkResults'; clauses:string[] }
+  | { action:'recheck'; clauses:string[]; requirement?:string }
   | { action:'channel' }
   | { action:'self'; clauses:string[]; requirement?:string; resume?:string; single?:boolean }
   | { action:'retain'; scope:ProgressScope; single?:boolean }

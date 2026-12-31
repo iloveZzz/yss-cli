@@ -5,6 +5,12 @@
 .switch-kind button { display:flex; flex:1; gap:6px; align-items:center; justify-content:center; height:30px; color:var(--workbench-secondary); font-weight:540; border-radius:6px }
 .switch-kind button[aria-pressed=true] { color:var(--accent-ink); background:var(--workbench-surface); box-shadow:0 1px 4px #102c5718 }
 .switch-kind svg { width:15px }
+.clause-filters { display:flex; flex-wrap:wrap; gap:4px; font-size:12px }
+.clause-filters button { min-height:26px; padding:2px 6px; border-radius:6px; color:var(--workbench-secondary); border:1px solid var(--line) }
+.clause-filters button[aria-pressed=true] { color:var(--accent-ink); border-color:currentColor; background:var(--tint); font-weight:600 }
+@media (width < 720px), (pointer:coarse) {
+  .clause-filters button,.switch-kind button { min-height:44px }
+}
 .clause-title { display:flex; align-items:center; gap:16px; flex-wrap:wrap }
 .clause-title h2 { margin:6px 0 0 }
 .clause-field + .clause-field { margin-top:21px }

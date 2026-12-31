@@ -44,7 +44,9 @@ type Origin = {
   repo: string
 }
 type LocalBoard = BoardState & {
-  reviews?: import('./board-progress-review.js').ReviewReceipt[]
+  localTrials?: import('./board-progress-review-model.js').TrialRecord[]
+  verifiedCases?: Record<string,NonNullable<import('../../../contexts/execution-sandbox/index.js').ScenarioRecipe['program']>>
+  reviews?: import('./board-progress-review-model.js').ReviewReceipt[]
   preparations?: (import("../../../protocol/board-progress.js").Preparation & {spec: string; version: string})[]
   productDefaults?: import("./board-progress-preferences.js").ProductPreference[]
   progress?: import("./board-progress-model.js").Book[]

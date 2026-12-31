@@ -3,7 +3,7 @@ import { confirmed, currentProof, fullySigned, settle, validateScope } from './b
 export { pending, permitted, type BoardContext } from './board-context.js'
 import { linkReferencedProducts } from './board-adoption.js'
 export { command } from './board-command.js'
-import { awaitingBotStart, attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, isAdoptionProduct, supersedes } from '../../../protocol/acceptance-board.js'
+import { awaitingBotStart, attemptFinished, attemptHalted, repairCount, reviewConflict, branchKey, isAdoptionProduct, supersedes, previewableSelf, resumeBeforeFinish } from '../../../protocol/acceptance-board.js'
 import type { BoardCommand, BoardState, Decision, Scope, Work } from '../../../protocol/acceptance-board.js'
 import { bind, conditionsChanged, currentScope, impact, precheckFinding, subset } from './board-scope.js'
 import { available, claimScope, isDeliveryHistory, overlapReason, owned } from './board-ownership.js'
@@ -451,13 +451,15 @@ export function applyBoard(ctx: BoardContext, state: BoardState, cmd: BoardComma
         label = a.clause + (a.category === 'counterexample' ? ' · 预验收反例 · ' : ' · 补充实测 · ') + a.observation
         break
       case 'stage':
+        if (a.stage === t.stage && previewableSelf(t) && t.manualActor === actor)
+          conflict('任务已经是「' + t.stage + '」，请选择其他状态。')
         if (a.result === '成功' && !canFinishManually(ctx, t))
           conflict('仍有未通过的验收条款，请先完成复验。')
         if (awaitingBotStart(t) && a.result !== '取消' && a.result !== '未达成')
           conflict('Bot 还未开始执行。请先确认派发，或在配置与派发中选择人工接管。')
         if (a.result === '成功' && t.completion && (!ctx.verifiedJob || ctx.verifiedJob !== t.attempts.at(-1)?.job))
           conflict('还未取得本轮约定的核验凭证。')
-        if (t.personal && t.stage === '等待中' && a.result === '成功') conflict('请先解除等待，再确认完成。')
+        if (resumeBeforeFinish(t) && a.result === '成功') conflict('请先解除等待，再确认完成。')
         if (active(t) && a.result !== '取消' && (a.stage !== '等待中' || t.attempts.some(r =>
             attemptHalted(r.status) && !attemptFinished(r.status)))) conflict('原执行尚未核清退出。')
         if ((ended && a.stage !== '待开始') || (a.stage === '已结束') !== !!a.result) conflict('请核实结束原因或明确续办。')

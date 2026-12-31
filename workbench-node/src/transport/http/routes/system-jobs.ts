@@ -4,6 +4,7 @@ import { recordStop } from '../mobile-operations.js'
 import type { Express } from 'express'
 import { z } from 'zod'
 import type { EngineeringService } from '../../../kernel/storage/engineering-worker.js'
+import { buildIdentity } from '../../../kernel/runtime/local-settings.js'
 import { jobCursor } from '../../../kernel/storage/local-activities.js'
 import { identifier, opaqueId, WorkbenchError } from '../../../protocol.js'
 import { workbenchHomeSummaryQuery } from '../../../protocol/workbench-home.js'
@@ -86,7 +87,10 @@ export function registerSystemAndJobRoutes(app: Express, ctx: SystemRoutesContex
     response.json(job)
   })
 
-  app.get('/api/engineering/catalog', ctx.localRead((_request, signal) => engineering.catalog(signal)))
+  app.get('/api/engineering/catalog', ctx.localRead(async (_request, signal) => ({
+    ...await engineering.catalog(signal),
+    workbench: { version: ctx.buildVersion, source: buildIdentity() },
+  })))
   app.post('/api/engineering/inspect', ctx.localRead((request, signal) =>
     engineering.inspect(engineeringInspection.parse(request.body).root, signal)))
   app.post('/api/engineering/preview', ctx.localRead((request, signal) =>

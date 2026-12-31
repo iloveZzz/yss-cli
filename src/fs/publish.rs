@@ -3,6 +3,7 @@ use crate::{
     cancel::Cancellation,
     error::{ErrorCode, Result, YssError},
     model::{RelPath, RenderedTree},
+    progress::{Phase, report},
 };
 use serde::Serialize;
 use std::{collections::BTreeSet, path::Path};
@@ -69,24 +70,30 @@ pub fn publish_new_tree(
                 directories.insert(RelPath::new(parent)?);
             }
         }
+        let total = directories.len() + tree.files.len();
+        report(Phase::Write, 0, total);
         for dir in &directories {
             cancel.check()?;
             let path = staging.join(dir.as_str())?;
             let identity = root.create_dir(&path)?;
             owned.push((path, FileSnapshot::Directory { identity }));
+            report(Phase::Write, owned.len(), total);
         }
         for (path, file) in &tree.files {
             cancel.check()?;
             let path = staging.join(path.as_str())?;
             let snapshot = root.create_file(&path, &file.bytes, file.mode)?;
             owned.push((path, snapshot));
+            report(Phase::Write, owned.len(), total);
         }
-        for (path, expected) in &owned {
+        report(Phase::Verify, 0, total);
+        for (index, (path, expected)) in owned.iter().enumerate() {
             if &root.inspect(path)? != expected {
                 return Err(
                     YssError::new(ErrorCode::ConcurrentChange, "暂存文件在发布前改变").at(path),
                 );
             }
+            report(Phase::Verify, index + 1, total);
         }
         cancel.check()?;
         if root.inspect(&staging)?
@@ -115,6 +122,7 @@ pub fn publish_new_tree(
             error.path = Some(target.display().to_string());
             return describe(error, "published", "not-needed");
         }
+        report(Phase::Rollback, 0, 0);
         let mut cleanup_errors = Vec::new();
         for (path, expected) in owned.iter().rev() {
             if let Err(e) = root.remove(path, expected) {

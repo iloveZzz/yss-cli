@@ -15,7 +15,7 @@ import { detectInstalledProjectApps, openDirectoryInApp, registerProjectDirector
 import { createDesktopEmbeddedBrowserHost, parseSessionPort, registerEmbeddedBrowserWindowIpc } from './entrypoints/desktop/embedded-browser/desktop-ipc.js'
 import { ProbeFailure, probeDesktop, assertSameInstance } from './entrypoints/desktop/connection-check.js'
 import { WindowConnection, showDiagnostic, confirmRetry, confirmCompatibility } from './entrypoints/desktop/window-connection.js'
-import { registerExtensionIpc } from './entrypoints/desktop/extension-ipc.js'
+import { registerLocalSessionIpc } from './entrypoints/desktop/local-session-ipc.js'
 import { openService } from './entrypoints/desktop/launch-service.js'
 import { DesktopServiceManager, serviceCommand, type ManagedConnection } from './entrypoints/desktop/service-manager.js'
 import { publishPrivateFile, readLocal } from './kernel/app-paths.js'
@@ -338,13 +338,8 @@ async function showWindow(session: SessionInfo, route?: string) {
   created.webContents.ipc.handle('yss:desktop-open-cua-permission-guide', openCuaGuide)
   const isWorkbenchFrame = (frame: Electron.WebFrameMain | null) =>
     !!frame && isAuthorizedFrame(frame) && /^\/(?:index\.html)?$/.test(new URL(frame.url).pathname)
-  registerExtensionIpc(created, async frame => {
-    if (!current || !isWorkbenchFrame(frame) || connecting || quitting || quitPrompt || current.service?.mode === 'stopped')
-      throw new Error('请从本机桌面窗口管理扩展。')
-    const session = await reconnectSelected(current)
-    if (!isWorkbenchFrame(frame) || connecting || quitting || quitPrompt) throw new Error('工作台连接变化，请重新核对。')
-    return session
-  })
+  registerLocalSessionIpc(created, isWorkbenchFrame,
+    () => connecting || quitting || quitPrompt ? undefined : current, reconnectSelected)
   bindPanelMotionSource(created, isWorkbenchFrame)
   created.webContents.ipc.on('yss:connection-action', (event, action: unknown) => {
     if (!isWorkbenchFrame(event.senderFrame) || created !== window || quitting || connecting || quitPrompt) return

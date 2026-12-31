@@ -74,7 +74,8 @@ export function readClauses(text: string): Pick<SpecReader, 'frs' | 'acs' | 'iss
   for (const warning of parsed.warnings) {
     if (!warning.line || warning.kind === 'nonTableAc') continue
     const message = warning.kind === 'duplicateAc' ? warning.clauseId + ' 同号场景，保留首条定义。' : warning.message
-    issue(warning.kind, warning.line, message, warning.clauseId, warning.kind === 'duplicateFr' ? 'fr' : 'ac')
+    const demand = warning.kind === 'duplicateFr' || warning.kind === 'malformedFr'
+    issue(warning.kind, warning.line, message, warning.clauseId, demand ? 'fr' : 'ac')
   }
   const aliases = new Map<string, string>()
   for (const { id, line } of [...parsed.frs, ...parsed.acs]) {

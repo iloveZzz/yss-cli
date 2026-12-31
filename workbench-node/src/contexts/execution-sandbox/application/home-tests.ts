@@ -35,11 +35,13 @@ const local = async (root:string, file:string) => {
   const actual = await realpath(join(root,'node_modules',file)).catch(() => '')
   return !!actual && !relative(root,actual).startsWith('..') && await regular(actual)
 }
+export const hasLocalVitest = (root:string) => local(root,'vitest/vitest.mjs')
 const fileName = /^[a-zA-Z0-9_][\w./-]+$/
 const blocked = /(?:^|[/.-])(?:deploy|publish|production|destructive|migration|release|e2e|smoke|external|remote|performance|stress)(?:[/.-]|$)/i
 
 type Target = {id:string; title:string}
 const testFile = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|Test[s]?\.java)$/
+export const nativeEntry = (file:string) => testFile.test(file) && fileName.test(file) && !blocked.test(file) && safePath(file)
 const references = (text:string) => testClauseIds(text) ?? []
 
 // Only direct, statically named tests can suggest a different clause. A
@@ -64,13 +66,13 @@ function hints(text:string, targets:Target[]) {
 // test filters, URLs or shell text from a model or from a board request.
 export async function nativeTestCatalog(root:string, files:string[], targets:Target[]) {
   const plans: NativePlan[] = []
-  const entries = files.filter(f => fileName.test(f) && !blocked.test(f) && safePath(f)).sort()
+  const entries = files.filter(nativeEntry).sort()
   const node:string[] = [], vitest:string[] = []
   const localServers = new Set<string>()
   const captures = new Set<string>()
   const related = new Map<string,ReturnType<typeof hints>>()
   const java = new Map<string,string[]>()
-  const hasVitest = await local(root,'vitest/vitest.mjs')
+  const hasVitest = await hasLocalVitest(root)
   const hasMaven = await regular(join(root,'mvnw')) && await regular(join(root,'pom.xml'))
   for (const f of entries) {
     if (!testFile.test(f)) continue
@@ -211,7 +213,7 @@ export function selectTestFiles(plan:NativePlan, positions:string[], automatic =
   return { ...plan, argv:batch.argv, files }
 }
 
-async function readCases(root:string, plan:NativePlan, output:string) {
+export async function readCases(root:string, plan:NativePlan, output:string) {
   const rows:TestObservation[] = []
   let skipped=0
   const partial = new Set<string>()

@@ -55,11 +55,12 @@ const mutation = z.object({
   expectedRevision: z.int().nonnegative(), expectedTarget: z.string().nullish(),
   requestId: identifier, action: z.record(z.string(), z.unknown()),
 }).strict()
+const sourceResource = resource.extend({ target: z.string().refine(value => !!value.trim()) })
 const metadata = z.object({
   schemaVersion: z.literal(1),
   scope: z.string(),
   contentStatus: z.enum(['draft', 'ready']).optional(),
-  resources: z.array(resource).max(100).optional(),
+  resources: z.array(sourceResource).max(100).optional(),
   questions: z.array(contentQuestion).max(100)
     .refine(items => new Set(items.map(item => item.id)).size === items.length).optional(),
 })
@@ -72,10 +73,13 @@ export function specMetadata(text: string) {
 // A few historical documents used "research" for a supplementary report. Keep
 // that compatibility limited to reading. Registration and approval stay strict.
 const readingMetadata = metadata.extend({
-  resources: z.array(resource.or(resource.extend({ kind: z.literal('research') })
-    .transform(row => ({ ...row, kind: 'supplement' as const })))).max(100).optional(),
+  resources: z.array(sourceResource.extend({
+    kind: z.preprocess(value => value === 'research' ? 'supplement' : value, resource.shape.kind),
+  })).max(100).optional(),
 })
 export function readerMetadata(text: string): ReturnType<typeof specMetadata> {
+  // Never pick the first of several competing sets of attachments.
+  if ((text.match(/<!--\s*yss-spec\b/g)?.length ?? 0) > 1) return
   const block = text.match(metadataBlock)
   return block ? readingMetadata.parse(parseJson(block[1])) : undefined
 }

@@ -7,16 +7,18 @@ import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from '@/components/ui/table'
-import { computed, onMounted, reactive, shallowRef, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, shallowRef, useId, watch } from 'vue'
 import InlineOperationStatus from './InlineOperationStatus.vue'
+import EngineeringVersions from './EngineeringVersions.vue'
+import { maintenanceChanges, recipeEvidence } from '@/lib/engineering-status'
 import { useRoute } from 'vue-router'
 import { Button } from '@/components/ui/button'
 import { FieldLabel } from '@/components/ui/field'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import SingleSelect from '@/components/SingleSelect.vue'
-import { errorFeedback, type ErrorFeedback } from '@/services/workbench'
-import { objectValue, readableValue, type JsonObject } from '@/services/workbench-platform'
+import { ApiError, errorFeedback, type ErrorFeedback } from '@/services/workbench'
+import { objectValue, readableValue, terminalJob, type JobRecord, type JsonObject } from '@/services/workbench-platform'
 import {
   getEngineeringCatalog,
   inspectEngineering,
@@ -28,7 +30,11 @@ import {
   type EngineeringRequest
 } from '@/services/workbench-engineering'
 const props = defineProps<{ rootPath?: string }>()
+const EngineeringAssistantSources = defineAsyncComponent(() => import('./EngineeringAssistantSources.vue'))
 const operationId = shallowRef('')
+const running = shallowRef(false)
+const conflicts = shallowRef<string[]>([])
+const comparing = shallowRef(false)
 const id = useId()
 const route = useRoute()
 const catalog = shallowRef<EngineeringCatalog>()
@@ -84,7 +90,7 @@ const request = computed<EngineeringRequest>(() => ({
   variables: selected.value?.fields.some((field) => field.name === 'variables')
     ? Object.fromEntries(Object.entries(variables).filter(([, value]) => value.trim()))
     : {},
-  skills: skills.value
+  skills: (operation.value === 'skillsEnsure' ? skills.value : '')
     .split(/[,\n]/)
     .map((item) => item.trim())
     .filter(Boolean),
@@ -119,9 +125,15 @@ let requestRevision = 0
 watch(request, () => {
   requestRevision++
   previewSource.value = ''
+  conflicts.value = []
   error.value = undefined
 }, { flush: 'sync' })
-watch(() => values.root, () => { inspection.value = undefined }, { flush: 'sync' })
+watch(() => values.root, () => {
+  inspection.value = undefined
+  preview.value = undefined
+  operationId.value = ''
+  running.value = false
+}, { flush: 'sync' })
 watch(operation, (id, previous) => {
   if (id === 'sync') values.installation = 'installedScope'
   else if (previous === 'sync') values.installation = 'project'
@@ -158,49 +170,80 @@ async function loadCatalog() {
 }
 onMounted(loadCatalog)
 async function inspect() {
-  if (busy.value) return
+  if (busy.value || running.value) return
   action.value = 'inspect'
   error.value = undefined
   try {
     const root = values.root ?? ''
     const result = await inspectEngineering(root)
-    if (root === values.root) inspection.value = result
+    if (root === values.root) {
+      if (result.latestJobId) operationId.value = result.latestJobId
+      running.value = !!result.latestJobId && !!result.inspectAfterJob
+      inspection.value = running.value ? undefined : result
+      if (preview.value && result.bundleDigest && preview.value.bundleDigest !== result.bundleDigest) previewSource.value = ''
+    }
   } catch (cause) {
     error.value = errorFeedback(cause)
   } finally {
     action.value = undefined
   }
 }
-async function prepare() {
-  if (busy.value) return
+async function prepare(compare = false) {
+  if (busy.value || running.value) return
+  if (compare) {
+    operation.value = 'sync'
+    values.installation = 'installedScope'
+  }
+  const input = compare ? { ...request.value, variables: {} } : request.value
+  const revision = requestRevision
   previewSource.value = ''
+  conflicts.value = []
   changeLimit.value = 20
   action.value = 'prepare'
   error.value = undefined
   try {
-    const revision = requestRevision
-    const encoded = JSON.stringify(request.value)
-    preview.value = await previewEngineering(request.value)
-    if (revision === requestRevision) previewSource.value = encoded
+    const encoded = JSON.stringify(input)
+    const result = await previewEngineering(input)
+    if (revision !== requestRevision) return
+    preview.value = result
+    comparing.value = compare && encoded !== JSON.stringify(request.value)
+    previewSource.value = encoded
   } catch (cause) {
+    if (revision !== requestRevision) return
+    preview.value = undefined
+    if (cause instanceof ApiError && typeof cause.context.paths === 'string')
+      conflicts.value = cause.context.paths.split('\n').filter(Boolean)
     error.value = errorFeedback(cause)
   } finally {
     action.value = undefined
   }
 }
 async function execute() {
-  if (!preview.value || !previewCurrent.value || busy.value) return
+  if (!preview.value || !previewCurrent.value || noSyncChanges.value || busy.value || running.value) return
+  const target = values.root
   action.value = 'execute'
   error.value = undefined
   try {
     const job = await executeEngineering(preview.value.id)
+    if (values.root !== target) return
     previewSource.value = ''
     operationId.value = job.id
+    running.value = true
+    inspection.value = undefined
   } catch (cause) {
     previewSource.value = ''
     error.value = errorFeedback(cause)
   } finally {
     action.value = undefined
+  }
+}
+function jobState(job: JobRecord) {
+  if (job.id !== operationId.value) return
+  const finished = running.value && terminalJob(job.status)
+  running.value = !terminalJob(job.status)
+  if (finished) {
+    preview.value = undefined
+    if (!busy.value && values.root) void inspect()
   }
 }
 function options(value: unknown): string[] {
@@ -274,7 +317,7 @@ const operationOptions = computed(
   () => catalog.value?.operations.map((item) => ({ value: item.id, label: item.label })) ?? []
 )
 const recipeOptions = computed(() =>
-  recipes.value.map((item) => ({ value: item.id, label: `${item.id} · ${item.evidenceStatus}` }))
+  recipes.value.map((item) => ({ value: item.id, label: item.id + ' · ' + recipeEvidence(item.evidenceStatus) }))
 )
 const currentRecipe = computed(() => recipes.value.find((item) => item.id === recipe.value))
 const report = computed(() => objectValue(preview.value?.report))
@@ -287,6 +330,9 @@ const changes = computed(() => {
     : []
 })
 const visibleChanges = computed(() => changes.value.slice(0, changeLimit.value))
+const noSyncChanges = computed(() => preview.value?.request.operation === 'sync' &&
+  report.value.status === 'unchanged' && !report.value.transaction && !changes.value.length)
+const affected = computed(() => maintenanceChanges(changes.value))
 const preserved = computed(() =>
   Array.isArray(report.value.preserved) ? report.value.preserved : []
 )
@@ -373,13 +419,24 @@ function fieldOptions(value: unknown) {
           YSS {{ catalog.processVersion }} · Bundle {{ catalog.bundleDigest.slice(0, 12) }}
         </p>
       </div>
-      <Button type="button" variant="outline" :disabled="busy || !values.root" @click="inspect">
+      <Button type="button" variant="outline" :disabled="busy || running || !values.root" @click="inspect">
         <LoadingIndicator :active="action === 'inspect'" />
         {{ action === 'inspect' ? '读取中…' : '读取工程状态' }}
       </Button>
     </div>
-    <InlineOperationStatus v-if="operationId" :id="operationId" />
+    <InlineOperationStatus v-if="operationId" :key="operationId" :id="operationId" @state="jobState">
+      <template #title="{ job }">
+        {{ catalog?.operations.find(item => item.id === job.title.split(' · ')[0])?.label ?? '工程维护' }}
+      </template>
+    </InlineOperationStatus>
     <WorkbenchErrorAlert v-if="error" :feedback="error" />
+    <Collapsible v-if="conflicts.length" :default-open="true">
+      <CollapsibleTrigger>查看冲突路径（{{ conflicts.length }}）</CollapsibleTrigger>
+      <CollapsibleContent>
+        <p>已保留本地内容。请核对本地修改和随包更新，再重新预览。</p>
+        <ul><li v-for="path in conflicts" :key="path" class="path-text">{{ path }}</li></ul>
+      </CollapsibleContent>
+    </Collapsible>
     <WorkbenchErrorAlert v-if="catalogError" :feedback="catalogError">
       <Button class="self-start" type="button" variant="outline" :disabled="catalogLoading" @click="loadCatalog">
         重试读取可用操作
@@ -395,7 +452,7 @@ function fieldOptions(value: unknown) {
       v-if="catalog"
       class="form-stack"
       aria-label="工程维护"
-      @submit.prevent="prepare"
+      @submit.prevent="prepare()"
       @invalid.capture="revealInvalid"
     >
       <fieldset :disabled="busy" class="plain-fieldset form-stack">
@@ -473,6 +530,7 @@ function fieldOptions(value: unknown) {
             <p v-if="currentRecipe" class="muted">
               Spring Boot {{ currentRecipe.platform.springBootVersion }} · Java
               {{ currentRecipe.platform.javaVersion }} · YSS {{ currentRecipe.bom.version }}
+              · {{ recipeEvidence(currentRecipe.evidenceStatus) }}，生成后仍需验证本工程。
             </p>
             <p v-for="blocker in currentRecipe?.blockers ?? []" :key="blocker" class="warning-text">
               {{ blocker }}
@@ -569,18 +627,22 @@ function fieldOptions(value: unknown) {
           </fieldset>
         </template>
         <div class="form-actions">
-          <Button type="submit" :disabled="busy">
+          <Button type="submit" :disabled="busy || running">
             <LoadingIndicator :active="action === 'prepare'" />
-            {{ action === 'prepare' ? '正在核对…' : '查看执行内容' }}
+            {{ running ? '当前工程作业进行中' : action === 'prepare' ? '正在核对…' : '查看执行内容' }}
           </Button>
         </div>
       </fieldset>
     </form>
-    <section v-if="inspection" class="result-details inspection" aria-label="工程状态" :aria-busy="action === 'inspect'">
+    <section v-if="inspection && !running" class="result-details inspection" aria-label="工程状态" :aria-busy="action === 'inspect'">
       <div class="section-heading">
         <h3>工程状态</h3>
         <span class="path-text">{{ inspection.root }}</span>
       </div>
+      <EngineeringVersions v-if="catalog && installation.profile" :catalog="catalog" :inspection="inspection"
+        :busy="busy || running" @compare="prepare(true)" />
+      <EngineeringAssistantSources v-if="installation.profile" :inspection="inspection"
+        :changes="previewCurrent && preview?.request.operation === 'sync' ? affected.skills : []" />
       <Table class="spec-table facts-table">
         <TableCaption class="sr-only">
           安装身份与文件诊断摘要
@@ -702,11 +764,27 @@ function fieldOptions(value: unknown) {
             </TableRow>
           </TableBody>
         </Table>
-        <p v-if="changes.length || preserved.length" class="change-summary">
+        <p v-if="noSyncChanges && previewCurrent" role="status">本次同步没有待写入项。</p>
+        <p v-if="changes.length || preserved.length" class="change-summary" role="status">
           {{ changes.length }} 项文件变更<span v-if="preserved.length">
             · 保留 {{ preserved.length }} 项本地内容</span
           >
         </p>
+        <Collapsible v-if="affected.skills.length" :key="preview.id" :default-open="affected.skills.length <= 6">
+          <CollapsibleTrigger>涉及 {{ affected.skills.length }} 项技能（各平台副本合并显示）</CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul class="readable-list">
+              <li v-for="skill in affected.skills" :key="skill.name">{{ skill.name }} · {{ skill.materials }}</li>
+            </ul>
+            <p class="muted">同步后可在助手的技能设置核对绑定来源。模板与脚本需另查工程文件。</p>
+          </CollapsibleContent>
+        </Collapsible>
+        <Collapsible v-if="affected.skills.length && affected.files.length">
+          <CollapsibleTrigger>其他工程文件（{{ affected.files.length }}）</CollapsibleTrigger>
+          <CollapsibleContent><ul>
+            <li v-for="path in affected.files" :key="path" class="path-text">{{ path }}</li>
+          </ul></CollapsibleContent>
+        </Collapsible>
         <p v-for="warning in warnings" :key="warning" class="warning-text">{{ warning }}</p>
         <div v-if="changes.length" class="scroll-frame" style="--scroll-edge-top: 36px;">
           <div
@@ -780,9 +858,11 @@ function fieldOptions(value: unknown) {
             <pre>{{ readableValue(preview.report) }}</pre>
           </CollapsibleContent>
         </Collapsible>
-        <Alert v-if="!previewCurrent && action !== 'prepare'" class="notice warning">请按当前参数和工程状态重新查看执行内容。</Alert>
+        <Alert v-if="!previewCurrent && action !== 'prepare'" class="notice warning">
+          {{ comparing ? '差异预览沿用了实装变量，未应用表单中的修改。执行前请核对表单，再查看执行内容。' : '请按当前参数和工程状态重新查看执行内容。' }}
+        </Alert>
         <div class="form-actions">
-          <Button type="button" :disabled="busy || !previewCurrent" @click="execute">
+          <Button v-if="!noSyncChanges" type="button" :disabled="busy || running || !previewCurrent" @click="execute">
             <LoadingIndicator :active="action === 'execute'" />
             {{ action === 'execute' ? '正在发起…' : selected?.mutating ? '执行此操作' : '执行读取' }}
           </Button>
@@ -839,14 +919,16 @@ function fieldOptions(value: unknown) {
   max-height: 420px;
 }
 .change-table :deep(table) {
-  min-width: 440px;
+  min-width: 0;
+  table-layout: fixed;
 }
 .change-table :deep(td:first-child) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.change-table :deep(td:last-child) {
-  white-space: nowrap;
+.change-table :deep(:is(th, td):last-child) {
+  white-space: normal;
+  overflow-wrap: anywhere;
   width: 100px;
 }
 .change-table :deep(thead) {
@@ -872,6 +954,12 @@ function fieldOptions(value: unknown) {
   border-top: 1px solid var(--yss-colors-border);
 }
 @media (width < 720px) {
+  .change-table :deep(:is(th, td)) {
+    padding-inline: 8px;
+  }
+  .change-table :deep(:is(th, td):last-child) {
+    width: 64px;
+  }
   .facts-table :deep(th) {
     width: 100px;
   }

@@ -45,6 +45,10 @@
 .file-heading { display: flex; justify-content: space-between; margin-top: 12px; padding-bottom: 6px; border-bottom: 1px solid var(--acb-line); }
 
 .operation + .operation { margin-top: 14px; }
+.operation + .operation.compact { margin-top: 0; border-top: 1px solid var(--acb-line); }
+.operation.compact .check { padding: 6px 0; }
+.compact .comparison { gap: 4px 12px; line-height: 1.55; font-size: 13px; }
+.compact .trace { margin-top: 2px; }
 .environment > summary {
   justify-content: space-between;
   flex-wrap: wrap;
@@ -88,8 +92,9 @@
 .check-head button[data-slot=button] { min-height: 30px; padding-inline: 8px; font-size: 12px; font-weight: 500; color: var(--acb-muted); }
 .check-head button[data-slot=button]:hover { color: var(--acb-ink); }
 .accepted { color: var(--acb-accent); font-size: 12px; }
-.warning, .review-issue, .prior-count { color: var(--review-warn); font-size: 12px; }
-.review-issue, .prior { padding: 8px 12px; background: color-mix(in srgb, var(--review-warn) 7%, var(--acb-paper)); border-radius: 6px; }
+.check-head button.accept-one[data-slot=button] { color:var(--acb-accent); border-color:color-mix(in srgb, var(--acb-accent) 40%, var(--acb-line)); }
+.warning, .prior-count { color: var(--review-warn); font-size: 12px; }
+.prior { padding: 8px 12px; background: color-mix(in srgb, var(--review-warn) 7%, var(--acb-paper)); border-radius: 6px; }
 .check > p { margin-bottom: 8px; }
 .comparison {
   display: grid;

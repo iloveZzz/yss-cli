@@ -216,12 +216,26 @@ export function activeManualWork(task: Work) {
   return !task.deliveryHistory && task.stage !== '已结束' &&
     (task.responsibility === '本人处理' || task.executor === 'human')
 }
+// A paused personal check resumes explicitly. Automated runs have their own
+// wait and completion policy and must not use this transition.
+export function resumeBeforeFinish(task: Work) {
+  return task.stage === '等待中' && (task.personal || (!task.shared && task.responsibility === '本人处理' &&
+    task.executor === 'human' && !task.delivery?.length && !task.attempts.length && !task.needsAcceptance))
+}
 // The server also checks permissions, manual actor and the live assignment.
 export function previewableSelf(task: Work) {
-  return task.stage === '进行中' && task.responsibility === '本人处理' && task.executor === 'human' &&
+  return (task.stage === '进行中' || task.stage === '等待中' || task.stage === '待确认') &&
+    task.responsibility === '本人处理' && task.executor === 'human' &&
     !task.hidden && !task.personal && !task.shared && !task.unsynced && !task.remoteOrigin && !task.originLink &&
     !task.blocked && !task.needsAcceptance && !task.signoffs && !task.parent && !task.completion &&
     !task.deliveryHistory && !task.delivery?.length && !task.attempts.length && !!task.scope?.clauses.length
+}
+// Starting a Bot delivery on an open self-assignment transfers its evidence
+// handling to the run ledger. Do not strand unselected manual checks there.
+// For a closed assignment a new run has its own task, one per selected AC.
+export function canRecheckWithBot(task: Work, requested: ReadonlySet<string>) {
+  return reviewedBySelf(task) || (task.stage === '进行中' && previewableSelf(task) &&
+    task.scope!.clauses.every(id => requested.has(id)))
 }
 export function reviewedBySelf(task: Work) {
   return !task.deliveryHistory && task.responsibility === '本人处理' &&

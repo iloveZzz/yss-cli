@@ -51,7 +51,7 @@ const props = defineProps<{ job: BotRound; unreadEventId?: number; failureVersio
   sourceMessage?: { roundId: string; messageId: number }; focusQuestion?: string; needsReview?: boolean; allowRemoval?: boolean;
   hasInlineRequest?: boolean; unsupportedContinuation?: boolean; channelAction?: string; channelActionDisabled?: boolean;
   prepareAction?: string; canBranch?: boolean; branchBusy?: boolean; canChangeRetryModel?: boolean;
-  isLatestRound?: boolean; showNext?: boolean; nextTitle?: string;
+  isLatestRound?: boolean; showNext?: boolean; nextTitle?: string; inspectTrace?: boolean;
   stalled?: boolean; isFollowing?: () => boolean;
   canFillAssistantUi?: boolean;
   appendAssistantUi?: (text: string) => Promise<boolean>;
@@ -840,6 +840,11 @@ function showTrace() {
   traceRequested.value = true
   traceOpen.value = true
 }
+// The acceptance view links to this exact round. Reuse its read-only
+// trace presentation without dispatching any action to the Bot.
+watch(() => props.inspectTrace, inspect => {
+  if (inspect) showTrace()
+}, { immediate: true })
 let traceTrigger: HTMLElement | undefined
 async function openTrace() {
   traceTrigger = document.activeElement instanceof HTMLElement && card.value?.contains(document.activeElement)

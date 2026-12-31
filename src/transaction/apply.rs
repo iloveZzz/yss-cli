@@ -9,6 +9,7 @@ use crate::{
     error::{ErrorCode, Result, YssError},
     fs::{self, FileSnapshot, Root, empty::EmptyTarget},
     model::{FileDescriptor, MAX_ASSET, RelPath, RenderedTree, Sha256},
+    progress::{Phase, report},
 };
 use std::{
     cell::Cell,
@@ -279,7 +280,8 @@ pub(super) fn apply_operations(
         for name in ["objects", "candidates", "backups", "restores"] {
             loaded.own_dir(root, &base.join(name)?)?;
         }
-        for (hash, bytes) in &objects {
+        report(Phase::Prepare, 0, objects.len());
+        for (index, (hash, bytes)) in objects.iter().enumerate() {
             cancel.check()?;
             let path = journal::object(&id, hash)?;
             let written = loaded.own_file(root, &path, bytes, 0o600)?;
@@ -289,6 +291,7 @@ pub(super) fn apply_operations(
             {
                 return Err(required("准备对象写入不完整"));
             }
+            report(Phase::Prepare, index + 1, objects.len());
         }
         cancel.check()?;
         loaded.append(
@@ -312,6 +315,7 @@ pub(super) fn apply_operations(
         )?;
         let count = loaded.plan.as_ref().unwrap().records.len();
         recheck_progress(root, &loaded, 0, reserved.is_some(), scaffold)?;
+        report(Phase::Write, 0, count);
         for index in 0..count {
             cancel.check()?;
             validate()?;
@@ -320,7 +324,9 @@ pub(super) fn apply_operations(
                 recheck_progress(root, &loaded, index, reserved.is_some(), scaffold)?;
             }
             apply_record(root, &mut loaded, index, cancel, reserved.is_some())?;
+            report(Phase::Write, index + 1, count);
         }
+        report(Phase::Verify, 0, count);
         recheck_progress(root, &loaded, count, reserved.is_some(), scaffold)?;
         cancel.check()?;
         validate()?;
@@ -336,6 +342,7 @@ pub(super) fn apply_operations(
         return failed(root, &id, error);
     }
     let count = loaded.plan.as_ref().unwrap().records.len();
+    report(Phase::Cleanup, 0, 0);
     let clean = journal::cleanup(root, &mut loaded).unwrap_or(false);
     Ok(TransactionReport {
         id: Some(id),
@@ -346,6 +353,7 @@ pub(super) fn apply_operations(
     })
 }
 fn failed(root: &Root, id: &str, error: YssError) -> Result<TransactionReport> {
+    report(Phase::Rollback, 0, 0);
     match super::recover::rollback(root, id, &Cancellation::new()) {
         Ok(report) if report.status == "committed" => {
             let mut error = error;
@@ -513,6 +521,9 @@ fn recheck_progress(
             return Err(
                 YssError::new(ErrorCode::ConcurrentChange, "事务执行期间文件改变").at(&record.path),
             );
+        }
+        if done == plan.records.len() {
+            report(Phase::Verify, index + 1, done);
         }
     }
     if let Some(target) = scaffold {
