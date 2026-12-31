@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-YSS CLI `4.7.0` 使用 Rust 构建，内嵌 [Template 5.34.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.34.0) 的提交 `74f24d66`。本版仅发布 macOS ARM64 归档。Windows x64 请使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。新建 Backend 的默认候选配方采用 YSS `4.0.0-SNAPSHOT`、Boot `4.2.1` 和 Java `17`，支持显式版本选择。候选配方的组件快照需按目标环境核对，运行 `yss scaffold catalog --json` 可查看验证范围。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
+YSS CLI `4.8.0` 使用 Rust 构建，内嵌 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0) 的提交 `0c334487`。本版仅发布 macOS ARM64 归档。Windows x64 请使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。新建 Backend 的默认候选配方采用 YSS `4.0.0-SNAPSHOT`、Boot `4.2.1` 和 Java `17`，支持显式版本选择。候选配方的组件快照需按目标环境核对，运行 `yss scaffold catalog --json` 可查看验证范围。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
 
 CLI 编译和运行无需 Vue、Node.js、Electron、工作台归档或 SQLite。工作台由 [YSS Desktop](desktop-build.md) 独立提供。CLI 模板包含 Vue 脚手架源码，生成项目的依赖按目标工程安装。
 
@@ -24,8 +24,8 @@ cargo build --locked --release --bin yss --target aarch64-apple-darwin
 编译时将[仓库许可证](../LICENSE)计入源码摘要并嵌入程序。可用 `yss license` 核对全文。发行归档保持原有的两个文件，兼容已安装的升级器。
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.7.0 --target aarch64-apple-darwin --out /absolute/dist/yss_4.7.0_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_4.7.0_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.8.0 --target aarch64-apple-darwin --out /absolute/dist/yss_4.8.0_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_4.8.0_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
@@ -79,7 +79,7 @@ Windows 使用日志登记的候选、旧程序保留路径和发布步骤；当
 
 CI 镜像锁定 `rust:1.99.1-trixie@sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137`，摘要已从 registry 核验。保留固定 GitLab CA、`/api/v4/job` Job Token 身份核验；模板从 GitHub 固定公开仓库按完整提交读取；不向 CI 注入 PAT。
 
-GitHub 构建默认使用 Template 提交 `74f24d667b2364f587b9c57a1ddae560947651d0`。`docs/template-release.json` 记录正式版标签 `v5.34.0`，该标签与构建记录中的模板提交一致。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
+GitHub 构建默认使用 Template 提交 `0c334487cfd198493b67daf869615aa22f7e1ac2`。`docs/template-release.json` 记录正式版标签 `v5.35.0`，该标签与构建记录中的模板提交一致。GitLab 默认使用同一提交，也可通过 `YSS_TEMPLATE_COMMIT` 覆盖。两者均核对实际检出提交，构建产物记录实际模板来源。
 
 GitHub 的 main 推送按路径触发独立工作流。按 headSha 查找匹配产物，分别核对 SHA256SUMS 和构建来源。模板重新固定时同步核对两套 CI、模板标签及对应提交，未提交的模板改动仅能用于本地候选。
 
