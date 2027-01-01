@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { WorkbenchError } from '../../../protocol.js'
@@ -46,7 +47,7 @@ export function reviewSnapshotAccess(
 ) {
   let blockedReason: string | null = null
   const restoredDelegation = snapshotDelegation(snapOpts?.delegation, curOpts.delegation, targetId, catalog, warnings, riskWarnings)
-  const delegationChanged = restoredDelegation && JSON.stringify(restoredDelegation) !== JSON.stringify(curOpts.delegation)
+  const delegationChanged = restoredDelegation && !isDeepStrictEqual(restoredDelegation, curOpts.delegation)
   if (delegationChanged && !actor.canChangeAssistantControls) {
     blockedReason = '该快照会更改委派策略，请在本机桌面或本机浏览器核对。'
   }
@@ -54,7 +55,7 @@ export function reviewSnapshotAccess(
     if (snapOpts.guiControl) {
       const saved = parseBotAssistantOptions({ guiControl: snapOpts.guiControl }).guiControl
       const active = curOpts.guiControl
-      if (JSON.stringify(saved) !== JSON.stringify(active) && !actor.canChangeAssistantControls) {
+      if (!isDeepStrictEqual(saved, active) && !actor.canChangeAssistantControls) {
         blockedReason = '该快照会更改桌面与浏览器控制，请在本机桌面或本机浏览器核对。'
       }
       if (guiControlLevelRank(saved.maxLevel) > guiControlLevelRank(active.maxLevel)) {

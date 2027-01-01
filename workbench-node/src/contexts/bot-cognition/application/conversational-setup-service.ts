@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { channelPermission } from '../../../protocol/contracts/bot-access.js'
 import { recordInheritedDrop } from './task-access.js'
 import { scenarioHomeRegistration } from './admin/scenario-home-registration.js'
@@ -2113,7 +2114,7 @@ export class BotConversationalSetupService {
         const snapOpts = preview.snapshot.snapshot.options
         const curGui = curOpts.guiControl ?? defaultAssistantGuiControlConfig()
         const snapGui = snapOpts.guiControl ? parseBotAssistantOptions({ guiControl: snapOpts.guiControl }).guiControl : curGui
-        const guiChanged = JSON.stringify(snapGui) !== JSON.stringify(curGui)
+        const guiChanged = !isDeepStrictEqual(snapGui, curGui)
         if (guiChanged) {
           if (!actor.canChangeAssistantControls) {
             throw new WorkbenchError(
