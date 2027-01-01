@@ -88,8 +88,25 @@ fn detect(root: &Root) -> Result<(Option<ToolReceipt>, FileSnapshot)> {
     }
     Ok((Some(receipt), checked.snapshot))
 }
-pub(super) fn preflight(path: &Path, explicit: bool, target: &str) -> Result<Preflight> {
-    let path = fs::absolute(path)?;
+fn default_root(target: &str) -> Result<PathBuf> {
+    // On macOS current_exe can name the launch symlink. Resolve the file before
+    // taking its parent, so a receipt beside the link cannot select another CLI.
+    let mut executable = std::env::current_exe()?.canonicalize()?;
+    if !executable.ends_with(release::binary_name(target)?) {
+        return Err(conflict(
+            "当前程序不是受管的 CLI 入口，请显式指定 --tool-root",
+        ));
+    }
+    executable.pop();
+    Ok(executable)
+}
+pub(super) fn preflight(tool_root: Option<&Path>, build: &BuildInfo) -> Result<Preflight> {
+    let target = build.target.as_str();
+    let explicit = tool_root.is_some();
+    let path = match tool_root {
+        Some(path) => fs::absolute(path)?,
+        None => default_root(target)?,
+    };
     for ancestor in path.ancestors() {
         for marker in [".git", ".gitmodules"] {
             match std::fs::symlink_metadata(ancestor.join(marker)) {
@@ -135,6 +152,11 @@ pub(super) fn preflight(path: &Path, explicit: bool, target: &str) -> Result<Pre
             return Err(YssError::new(
                 ErrorCode::UnsupportedPlatform,
                 "已有安装 target 与当前程序不同",
+            ));
+        }
+        if !explicit && receipt.build != *build {
+            return Err(conflict(
+                "当前程序与实际工具目录的安装收据不一致，请核对安装路径",
             ));
         }
         for (name, descriptor) in &receipt.payload {

@@ -156,7 +156,8 @@ catalog 的 recipe 返回 `verificationScope`，旧记录缺少范围时为 `{}`
 在线升级默认使用 GitHub 正式发行；`--source gitlab` 可显式选择固定的 GitLab 来源。GitLab 需要配置 `YSS_GITLAB_CA_FILE` 和有读取权限的 `YSS_GITLAB_TOKEN`，失败后不会自动切换来源。以下尖括号内容需替换为实际值：
 
 ```text
-yss upgrade --to <正式版本> --tool-root <工具目录> --dry-run
+yss upgrade --dry-run --json
+yss upgrade --to <正式版本> --dry-run
 yss upgrade --artifact <发行归档> --sha256 <归档摘要> --tool-root <工具目录> --dry-run
 yss doctor --root <项目或工具目录>
 yss recover --root <项目或工具目录> --dry-run
@@ -166,14 +167,16 @@ yss recover --root <项目或工具目录> --dry-run
 | --- | --- |
 | `upgrade --source github\|gitlab` | 在线来源，默认 `github`；不能与 `--artifact` 同用 |
 | `upgrade --to <版本>` | 指定正式版本；在线省略时查询来源的 latest 发行并校验是否为正式版本，不符合时须显式指定版本；离线时如果指定则须与归档版本一致 |
-| `upgrade --tool-root <目录>` | CLI 工具目录；省略时使用当前程序所在目录，该目录须已有 Rust 安装收据；首次安装须显式指定新目录或已有空目录 |
+| `upgrade --tool-root <目录>` | 显式指定时使用该目录。省略时解析当前可执行文件的符号链接，使用实际程序所在的受管目录。初装须显式指定新目录或已有空目录 |
 | `upgrade --artifact <归档>` | 本地发行归档；须与 `--sha256` 一起提供 |
 | `upgrade --sha256 <摘要>` | 本地归档的 64 位小写 SHA-256 |
 | `upgrade --dry-run` | 在线查询发行信息或离线校验归档，不安装程序 |
 | `doctor --root <目录>` | 检查项目或工具安装及本地差异；默认当前目录 |
 | `recover --root <目录> --dry-run` | 预览项目或工具的事务恢复；默认当前目录，去掉 `--dry-run` 执行 |
 
-工具目录不能位于 Git 工作树内，也不能兼作项目目录。首次安装应使用已核验的新程序和发行归档，明确指定新目录或已有空目录作为工具目录；旧 Go 安装与 Rust 格式不兼容。升级 CLI 后，项目只有另行执行 `sync` 才会使用新程序内嵌的资源。
+通过符号链接启动当前源码构建的程序时，可用 `yss upgrade --dry-run --json` 核对 `result.root`。在线和离线升级都在真实安装目录校验收据、更新程序，保留入口链接。使用 4.8.1 正式包从符号链接升级时，仍需传入 `--tool-root <实际工具目录>`。
+
+工具目录不能位于 Git 工作树内，也不能兼作项目目录。首次安装应使用已核验的新程序和发行归档，明确指定新目录或已有空目录作为工具目录。旧 Go 安装与 Rust 格式不兼容。升级 CLI 后，项目只有另行执行 `sync` 才会使用新程序内嵌的资源。
 
 项目的 `doctor --json` 对照安装收据和当前文件，返回 `result.installation`、`result.differences` 和 `result.transactions.pending`。`installation` 为 `null` 表示没有项目安装收据，`status: ok` 表示诊断命令执行成功。要判断当前 Bundle 会更新哪些文件，使用 `sync --dry-run`。
 

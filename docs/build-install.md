@@ -42,7 +42,9 @@ shasum -a 256 /absolute/dist/yss_4.8.1_aarch64-apple-darwin.tar.gz
 /absolute/new-tool/yss doctor --root /absolute/new-tool --json
 ```
 
-工具目录不能位于 Git 工作树内，不能兼作项目；初装仅新目录或空目录。默认工具根为实际运行程序所在目录，必须已有 `.yss/tool.json` Rust 收据。现有 Go 工具目录只读拒绝，不修改旧程序或旧收据。确认新目录后，按用户的安装授权配置 PATH 或入口链接。
+工具目录不能位于 Git 工作树内，不能兼作项目。初装仅允许显式指定新目录或空目录。现有 Go 工具目录只读拒绝，不修改旧程序或旧收据。确认新目录后，按用户的安装授权配置 PATH 或入口链接。
+
+省略 `--tool-root` 时，当前源码先解析正在运行的可执行文件及其路径上的符号链接，再从实际程序所在目录读取 `.yss/tool.json`。例如 `~/.local/bin/yss` 链接到 `~/.local/share/yss-managed-cli/yss` 时，`yss upgrade --dry-run --json` 的 `result.root` 应指向 `~/.local/share/yss-managed-cli` 的绝对路径。实际升级保留链接。若真实目录缺少收据或程序与收据不符，升级停止，不会改用链接所在目录。显式传入的工具根仍须是符合原有路径限制的物理路径。
 
 已有 Rust 安装可离线更新或运行 `yss upgrade --to <正式SemVer> --tool-root <目录>`。不允许降级；同版本且同归档、程序完整时 unchanged；同版本来源不同或受管程序已修改会拒绝。`--to` 只接受稳定版本，可带 v；本地开发包可省略 `--to`。预览不会创建目标、锁、事务材料、缓存或执行计划。
 

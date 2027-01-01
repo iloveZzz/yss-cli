@@ -61,12 +61,7 @@ pub fn prepare(
         .as_deref()
         .map(|v| release::version(v, true))
         .transpose()?;
-    let root = request.tool_root.clone().map(Ok).unwrap_or_else(|| {
-        std::env::current_exe()
-            .map(|p| p.parent().map_or_else(PathBuf::new, PathBuf::from))
-            .map_err(YssError::from)
-    })?;
-    let state = installation::preflight(&root, request.tool_root.is_some(), &build.target)?;
+    let state = installation::preflight(request.tool_root.as_deref(), build)?;
     let (artifact, sha) = match (&request.artifact, &request.sha256) {
         (Some(a), Some(s)) => (a, s),
         (None, None) => {

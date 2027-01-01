@@ -74,7 +74,7 @@ pub enum Command {
     Recover(RecoverArgs),
     #[command(
         about = "在线或离线安装、升级 Rust CLI",
-        after_help = "示例（替换尖括号内的值）：\n  yss upgrade --to <版本> --tool-root <工具目录> --dry-run\n  yss upgrade --artifact <归档> --sha256 <摘要> --tool-root <工具目录> --dry-run\n\n程序升级与项目同步分别执行；在线预览仍会访问发行信息。仅安装或升级 CLI 不初始化工程 Git、远程或 Issue tracker；完整工程接入参见 setup-yss-harness 的 references/project-onboarding.md。"
+        after_help = "示例（替换尖括号内的值）\n  yss upgrade --dry-run\n  yss upgrade --to <版本> --dry-run\n  yss upgrade --artifact <归档> --sha256 <摘要> --tool-root <工具目录> --dry-run\n\n通过符号链接启动时，默认升级链接指向的受管程序，保留入口链接。\n程序升级与项目同步分别执行；在线预览仍会访问发行信息。仅安装或升级 CLI 不初始化工程 Git、远程或 Issue tracker；完整工程接入参见 setup-yss-harness 的 references/project-onboarding.md。"
     )]
     Upgrade(UpgradeArgs),
     #[command(about = "显示版本与构建来源")]
@@ -870,7 +870,7 @@ pub struct UpgradeArgs {
     pub to: Option<String>,
     #[arg(
         long,
-        help = "CLI 工具目录；省略时须有 Rust 安装收据，初装须显式指定新目录或空目录"
+        help = "默认使用实际程序所在的受管目录。显式指定时优先使用该目录，初装须指定新目录或空目录"
     )]
     pub tool_root: Option<PathBuf>,
     #[arg(long, requires = "sha256", help = "离线发行归档；须同时提供 --sha256")]
