@@ -112,6 +112,9 @@ pub struct TransactionReport {
     pub operations: usize,
     pub cleanup: String,
     pub dry_run: bool,
+    /// Detached, fully reversed initial installations and their committed retries.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub retained_rollbacks: BTreeMap<String, String>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +129,8 @@ pub struct TransactionStatus {
     pub transactions: Vec<TransactionSummary>,
     pub pending: Vec<String>,
     pub retained_history: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub retained_rollbacks: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cleanup_pending: Vec<String>,
 }
@@ -141,8 +146,9 @@ fn status_root(root: &Root) -> Result<TransactionStatus> {
         return Ok(TransactionStatus::default());
     }
     let mut status = TransactionStatus::default();
+    let mut history = journal::InstallHistory::default();
     for id in root.list(Some(&path))? {
-        match journal::inspect(root, &id)? {
+        match journal::inspect(root, &id, &mut history)? {
             journal::Inspection::RetainedHistory(summary) => {
                 status.retained_history.push(id);
                 status.transactions.push(summary);
@@ -164,6 +170,7 @@ fn status_root(root: &Root) -> Result<TransactionStatus> {
     if status.pending.len() > 1 {
         return Err(required("存在多个未完成事务；拒绝自动修改"));
     }
+    status.retained_rollbacks = history.resolve(root)?;
     Ok(status)
 }
 

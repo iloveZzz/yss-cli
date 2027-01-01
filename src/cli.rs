@@ -64,12 +64,12 @@ pub enum Command {
     Scaffold(ScaffoldCommand),
     #[command(
         about = "只读检查项目或 CLI 的安装、本地差异与事务状态",
-        after_help = "示例\n  yss doctor --root ./my-project --json\n  yss doctor --root ./yss-tools --json\n\n--root 指向项目根目录或 CLI 工具目录，省略时检查当前目录。--profile 用于校验已有项目安装的类型。\n查看 result.installation 的安装记录、result.differences 的本地文件差异，以及 result.transactions.pending 的未完成事务。待清理的事务列在 result.transactions.cleanupPending。\n项目的 result.installation 为 null 表示没有项目安装收据。使用 yss sync --dry-run 预览当前 CLI 内嵌资源对项目的更新。"
+        after_help = "示例\n  yss doctor --root ./my-project --json\n  yss doctor --root ./yss-tools --json\n\n--root 指向项目根目录或 CLI 工具目录，省略时检查当前目录。--profile 用于校验已有项目安装的类型。\n查看 result.installation 的安装记录、result.differences 的本地文件差异，以及 result.transactions.pending 的未完成事务。待清理的事务列在 result.transactions.cleanupPending。\n迁移后只读保留的事务列在 retainedHistory。若有已核实的安装回滚，retainedRollbacks 将回滚 ID 映射到同计划的成功提交 ID。\n项目的 result.installation 为 null 表示没有项目安装收据。使用 yss sync --dry-run 预览当前 CLI 内嵌资源对项目的更新。"
     )]
     Doctor(RootArgs),
     #[command(
-        about = "恢复未完成事务或重试已提交事务的清理",
-        after_help = "示例\n  yss doctor --root ./my-project --json\n  yss recover --root ./my-project --dry-run\n  yss recover --root ./my-project\n\n有未完成事务时，--dry-run 检查回滚条件并预览操作数，去掉该参数执行回滚。\n没有未完成事务且仍有待清理材料时，实际运行会重试清理。已提交的文件变更继续生效。"
+        about = "核对迁移历史、恢复未完成事务或重试安全清理",
+        after_help = "示例\n  yss doctor --root ./my-project --json\n  yss recover --root ./my-project --dry-run --json\n  yss recover --root ./my-project\n\n有未完成事务时，--dry-run 检查回滚条件并预览操作数，去掉该参数执行回滚。\n没有未完成事务且仍有待清理材料时，实际运行会重试清理。已提交的文件变更继续生效。\n迁移后，完整回滚且已有同计划成功提交的纯新增项目安装只读保留。retainedRollbacks 列出对应 ID，仅有这类历史时返回 unchanged。\n身份变化的未完成事务、缺少证明或仍有残留时拒绝恢复。请保留原锁、收据和事务目录。"
     )]
     Recover(RecoverArgs),
     #[command(

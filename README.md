@@ -22,7 +22,7 @@ yss skills list --root ./my-project
 yss sync --root ./my-project --dry-run
 ```
 
-初始化、已有项目接入、技能、脚手架、升级及参数示例见[命令与输出](docs/cli-help.md)。写命令直接执行；`--dry-run` 只预览，不创建根目录、锁、缓存或保存计划。未知文件不接管，即使内容相同；受管文件本地修改与来源修改冲突时整次拒绝。事务中断后先 `recover`，已提交事务只重试安全清理。
+初始化、已有项目接入、技能、脚手架、升级及参数示例见[命令与输出](docs/cli-help.md)。写命令直接执行，`--dry-run` 只预览，不创建根目录、锁、缓存或保存计划。未知文件不接管，即使内容相同。受管文件本地修改与来源修改冲突时整次拒绝。事务中断后先用 `recover --dry-run` 核对，已提交事务只重试安全清理。复制过项目时，可按[迁移后的历史核对说明](docs/cli-help.md#迁移后核对历史)区分只读记录和待恢复事务。
 
 ```text
 cargo run --locked --bin yss-bundle -- --source-root /absolute/template --out assets/bundle.tar.gz

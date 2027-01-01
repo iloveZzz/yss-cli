@@ -8,6 +8,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod history;
+pub(super) use history::InstallHistory;
+
+pub(super) const PRIVATE_DIRECTORIES: [&str; 4] = ["objects", "candidates", "backups", "restores"];
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Identity {
@@ -34,6 +39,29 @@ pub(super) struct Plan {
     pub business_files: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub command_writeback: bool,
+}
+impl Plan {
+    pub(super) fn private_paths(&self) -> Result<(BTreeSet<RelPath>, BTreeSet<RelPath>)> {
+        let base = base(&self.id)?;
+        let mut files = BTreeSet::new();
+        let mut directories = BTreeSet::new();
+        for name in PRIVATE_DIRECTORIES {
+            directories.insert(base.join(name)?);
+        }
+        for hash in self.objects.keys() {
+            files.insert(object(&self.id, hash)?);
+        }
+        for (index, record) in self.records.iter().enumerate() {
+            if record.after == Desired::Directory {
+                directories.insert(candidate(&self.id, index)?);
+            } else {
+                files.insert(candidate(&self.id, index)?);
+            }
+            files.insert(backup(&self.id, index)?);
+            files.insert(restore(&self.id, index)?);
+        }
+        Ok((files, directories))
+    }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,7 +150,7 @@ pub(super) enum Inspection {
     RetainedHistory(TransactionSummary),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct RecordSnapshot {
     directory: FileSnapshot,
     entries: Vec<String>,
@@ -253,24 +281,20 @@ fn ensure_current_binding(root: &Root, loaded: &Loaded) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn inspect(root: &Root, id: &str) -> Result<Inspection> {
+pub(super) fn inspect(root: &Root, id: &str, history: &mut InstallHistory) -> Result<Inspection> {
     let (loaded, snapshot) = read_record(root, id)?;
     let bound = is_current_binding(root, &loaded)?;
     if !bound {
-        if loaded.phase != TransactionPhase::Committed {
-            return Err(required("身份不匹配的事务尚未提交").at(base(id)?));
+        if !loaded.phase.terminal() {
+            return Err(required("身份不匹配的事务尚未终结")
+                .at(base(id)?)
+                .context("hint", "请在原目录完成恢复，保留锁、日志与私有材料。"));
         }
-        for path in loaded
-            .identity
-            .private_files
-            .iter()
-            .chain(loaded.identity.private_directories.iter())
-        {
-            if root.inspect(path)? != FileSnapshot::Missing {
-                return Err(required("身份不匹配的事务仍有私有材料").at(path));
-            }
+        if let Some(path) = remaining_private(root, &loaded)? {
+            return Err(required("身份不匹配的事务仍有私有材料").at(path));
         }
     }
+    history.observe(&loaded, &snapshot, bound)?;
     check_snapshot(root, id, &snapshot)?;
     if bound {
         Ok(Inspection::Bound(Box::new(loaded)))
@@ -748,17 +772,40 @@ pub(super) fn validate_private(root: &Root, loaded: &Loaded) -> Result<()> {
     Ok(())
 }
 pub(super) fn needs_cleanup(root: &Root, loaded: &Loaded) -> Result<bool> {
+    Ok(remaining_private(root, loaded)?.is_some())
+}
+
+fn remaining_private<'a>(root: &Root, loaded: &'a Loaded) -> Result<Option<&'a RelPath>> {
+    // An absent registered directory proves all its children absent. A large
+    // completed install has thousands of private slots but only four parents.
+    let base = base(&loaded.identity.id)?;
+    let mut absent = Vec::new();
+    for name in PRIVATE_DIRECTORIES {
+        let dir = base.join(name)?;
+        if let Some(path) = loaded.identity.private_directories.get(&dir) {
+            if root.inspect(path)? != FileSnapshot::Missing {
+                return Ok(Some(path));
+            }
+            absent.push(format!("{dir}/"));
+        }
+    }
     for path in loaded
         .identity
         .private_files
         .iter()
         .chain(&loaded.identity.private_directories)
     {
+        if absent
+            .iter()
+            .any(|prefix| path.as_str().starts_with(prefix))
+        {
+            continue;
+        }
         if root.inspect(path)? != FileSnapshot::Missing {
-            return Ok(true);
+            return Ok(Some(path));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(super) fn cleanup(root: &Root, loaded: &mut Loaded) -> Result<bool> {

@@ -177,9 +177,29 @@ yss recover --root <项目或工具目录> --dry-run
 
 项目的 `doctor --json` 对照安装收据和当前文件，返回 `result.installation`、`result.differences` 和 `result.transactions.pending`。`installation` 为 `null` 表示没有项目安装收据，`status: ok` 表示诊断命令执行成功。要判断当前 Bundle 会更新哪些文件，使用 `sync --dry-run`。
 
-先用 `doctor` 核对待恢复事务，再用 `recover --dry-run` 查看拟恢复的操作。`recover` 处理未提交事务，对已提交事务只重试安全清理。中断后用户若又修改了相关文件，按实际冲突诊断处理并保留现场。
+先用 `doctor` 核对待恢复事务，再用 `recover --dry-run` 查看拟恢复的操作。有一笔可恢复的未完成事务时，预览返回 `would-rollback`。确认目标后执行 `recover`。没有未完成事务时，实际运行只重试 `cleanupPending` 中的安全清理。中断后若用户改动了相关文件，按冲突提示保留现场。
 
-3.6.0 支持保留目录身份变化后的已提交历史：事务元数据须完整有效，私有材料须全部清理。`doctor` 的事务状态新增 `retainedHistory` ID 数组，历史仍列在 `transactions`，不进入 `pending`；没有历史时输出 `[]`。仅有这类历史时，`recover` 返回 unchanged，不创建锁、不写日志、不清理原材料。身份不匹配的未完成或 rolled-back 事务、有残留或损坏的记录仍拒绝处理。
+### 迁移后核对历史
+
+复制项目可能改变根目录或事务目录的文件系统身份。自 3.6.0 起，CLI 可只读保留元数据完整、无私有残留的已提交事务。当前源码还支持一类已回滚的历史安装。4.8.0 正式包尚不支持这一扩展，可用 `yss recover --help` 确认当前程序是否列出 `retainedRollbacks`。
+
+```text
+yss doctor --root ./my-project --json
+yss recover --root ./my-project --dry-run --json
+yss sync --root ./my-project --dry-run --json
+```
+
+| 观察结果 | 处理方式 |
+|---|---|
+| `doctor` 的 `result.transactions.retainedHistory` 含事务 ID | 仍可在 `transactions` 查看原始阶段。历史不进入 `pending`，也不会被回放或清理 |
+| `doctor` 的 `result.transactions.retainedRollbacks` 或 `recover` 的 `result.retainedRollbacks` 有记录 | 键是完整回滚的纯新增项目安装 ID，值是同一原根、同一计划的成功提交 ID。无配对时省略此字段 |
+| 只有只读历史，`recover` 返回 `unchanged`、`id: null`、`operations: 0` | 可直接查看同步预览。预览和实际恢复都不创建锁、不移动记录、不写日志，也不重装技能 |
+| 同时有绑定当前目录的未完成事务 | 按 `recover --dry-run` 返回的实际事务 ID 处理。只读历史的配对 ID 不作为本次回滚目标 |
+| 身份已变化且事务未完成、缺少完整配对证据或私有材料仍在 | 停止操作，在原目录或备份核对锁、收据、日志和私有材料。不得删除控制文件或修改事务身份来消除错误 |
+
+配对要求两份计划的原根身份、操作顺序、文件描述、只读输入和内容清单一致。已发布的写入必须逐项逆序还原。准备时取消或最后一个候选尚未发布时，必须能核实私有材料的归属和完整清理记录。替换、删除、工具升级、脚手架和业务文件事务不适用这一回滚规则。项目后续可以有新的收据和本地定制，`sync` 仍独立检查所有权和冲突。详见[事务恢复行为](build-install.md#事务恢复行为)。
+
+### 版本与项目同步
 
 4.8.0 内嵌 Template 5.35.0。规格模板补充共享条件及变更范围的写法，离线扫描核对来源标签与资源数量。使用联调技能组装实测原件前，请按该技能的 references/project-proof.md 核对时间、实例、路由及实际业务读回。同步已有工程时，`sync` 沿用原有安装范围和显式选项，按新版清单补齐选装依赖与引用。先用 `sync --dry-run` 核对变化，保留自定义文件。仅执行 `upgrade` 不更新项目。
 

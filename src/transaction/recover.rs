@@ -78,6 +78,7 @@ fn preview(root: &Root, status: &TransactionStatus) -> Result<TransactionReport>
         operations,
         cleanup: "unchanged".into(),
         dry_run: true,
+        retained_rollbacks: status.retained_rollbacks.clone(),
     })
 }
 
@@ -129,14 +130,14 @@ fn recover_inner(
     }
     cancel.check()?;
     if let Some(id) = &report.id {
-        return rollback(&lock.root, id, cancel);
+        let mut result = rollback(&lock.root, id, cancel)?;
+        result.retained_rollbacks = current.retained_rollbacks;
+        return Ok(result);
     }
     let mut complete = true;
-    for summary in current.transactions {
-        if current.retained_history.contains(&summary.id) {
-            continue;
-        }
-        let mut loaded = journal::load(&lock.root, &summary.id, false)?;
+    for id in current.cleanup_pending {
+        cancel.check()?;
+        let mut loaded = journal::load(&lock.root, &id, false)?;
         complete &= journal::cleanup(&lock.root, &mut loaded)?;
     }
     report.cleanup = if complete { "complete" } else { "pending" }.into();
@@ -271,6 +272,7 @@ pub(super) fn rollback(root: &Root, id: &str, cancel: &Cancellation) -> Result<T
             operations: count,
             cleanup: "unchanged".into(),
             dry_run: false,
+            retained_rollbacks: BTreeMap::new(),
         });
     }
     if loaded.phase == TransactionPhase::Preparing {
@@ -310,6 +312,7 @@ pub(super) fn rollback(root: &Root, id: &str, cancel: &Cancellation) -> Result<T
         operations: count,
         cleanup: if complete { "complete" } else { "pending" }.into(),
         dry_run: false,
+        retained_rollbacks: BTreeMap::new(),
     })
 }
 fn restore_record(root: &Root, loaded: &mut Loaded, index: usize) -> Result<()> {

@@ -241,23 +241,7 @@ pub(super) fn apply_operations(
     };
     #[cfg(not(windows))]
     let directory = root.create_dir(&base)?;
-    let mut private_files = BTreeSet::new();
-    let mut private_directories = BTreeSet::new();
-    for name in ["objects", "candidates", "backups", "restores"] {
-        private_directories.insert(base.join(name)?);
-    }
-    for hash in objects.keys() {
-        private_files.insert(journal::object(&id, hash)?);
-    }
-    for (index, record) in plan.records.iter().enumerate() {
-        if record.after == Desired::Directory {
-            private_directories.insert(journal::candidate(&id, index)?);
-        } else {
-            private_files.insert(journal::candidate(&id, index)?);
-        }
-        private_files.insert(journal::backup(&id, index)?);
-        private_files.insert(journal::restore(&id, index)?);
-    }
+    let (private_files, private_directories) = plan.private_paths()?;
     let identity = Identity {
         format: "yss.transaction".into(),
         format_version: 1,
@@ -277,7 +261,7 @@ pub(super) fn apply_operations(
         root.create_file(&base.join("plan.json")?, &plan_bytes, 0o600)?;
         root.create_file(&base.join("journal.jsonl")?, b"", 0o600)?;
         let mut loaded = journal::load(root, &id, false)?;
-        for name in ["objects", "candidates", "backups", "restores"] {
+        for name in journal::PRIVATE_DIRECTORIES {
             loaded.own_dir(root, &base.join(name)?)?;
         }
         report(Phase::Prepare, 0, objects.len());
@@ -350,6 +334,7 @@ pub(super) fn apply_operations(
         operations: count,
         cleanup: if clean { "complete" } else { "pending" }.into(),
         dry_run: false,
+        retained_rollbacks: BTreeMap::new(),
     })
 }
 fn failed(root: &Root, id: &str, error: YssError) -> Result<TransactionReport> {

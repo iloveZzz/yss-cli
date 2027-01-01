@@ -35,6 +35,7 @@ pub fn apply_files_checked(
             operations: 0,
             cleanup: "complete".into(),
             dry_run: false,
+            retained_rollbacks: BTreeMap::new(),
         });
     }
     super::apply::apply_operations(
