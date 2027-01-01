@@ -160,6 +160,9 @@ export function getConversationDelegations(conversationId: string, signal?: Abor
 
 export function listOverviewDelegations(
   query: {
+    taskId?: string
+    rootJobId?: string
+    rootConversationId?: string
     bucket?: DelegationFilterBucket
     callerAssistantId?: string
     calleeAssistantId?: string
@@ -171,6 +174,9 @@ export function listOverviewDelegations(
   signal?: AbortSignal,
 ) {
   const params = new URLSearchParams()
+  if (query.taskId) params.set('taskId', query.taskId)
+  if (query.rootJobId) params.set('rootJobId', query.rootJobId)
+  if (query.rootConversationId) params.set('rootConversationId', query.rootConversationId)
   if (query.bucket) params.set('bucket', query.bucket)
   if (query.callerAssistantId) params.set('callerAssistantId', query.callerAssistantId)
   if (query.calleeAssistantId) params.set('calleeAssistantId', query.calleeAssistantId)

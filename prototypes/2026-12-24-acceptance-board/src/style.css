@@ -4,6 +4,8 @@
 @import './prototype-theme.css';
 @import './theme.css';
 @import './appearance/motion.css';
+@source "../../../ui/src/components/ui/dialog";
+@source "../../../ui/src/components/workflow/TaskProcessDialog.vue";
 :root {
   --brand-font-size: 14px;
   --brand-line-height: 1.5;
@@ -33,9 +35,6 @@
 :focus-visible {
   outline: 2px solid #26395e;
   outline-offset: 1px;
-}
-button:active {
-  filter: brightness(0.96);
 }
 button[data-slot='checkbox'] {
   width: 16px;

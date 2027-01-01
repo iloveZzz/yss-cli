@@ -77,9 +77,11 @@ function knownActivity(ctx:Services,board:Board,task:Work,allowed:Set<string>,si
       const {attempt}=original(ctx,a.conversation,a.job,a.channel,'history')
       if (attempt.bot!==a.bot || !attempt.projects.every(p=>allowed.has(p))) continue
       const status='intercepted' in a && a.intercepted ? 'stopped' : botStatus(attempt.status)
-      rows.push({id:'bot-'+a.job,source:'Bot',status,bot:{conversation:a.conversation,job:a.job},
-        steps:[{at:attempt.at,label:attempt.actor+' · '+a.stage,
-          note:'intercepted' in a && a.intercepted?'派发前已停止，未启动模型':undefined}]})
+      const rule = status==='done' && 'structured' in a && a.structured
+      rows.push({id:'bot-'+a.job,source:rule?'规则核对':'Bot',status,bot:{conversation:a.conversation,job:a.job},
+        steps:[{at:attempt.at,label:rule?a.stage:attempt.actor+' · '+a.stage,
+          note:rule?'未启动助手，验收结论见本版依据。':
+            'intercepted' in a && a.intercepted?'派发前已停止，未启动模型':undefined}]})
     } catch { /* Removed, revoked or inaccessible conversations stay private. */ }
   }
   // Old tasks can have several rounds and free-form notes. Only include

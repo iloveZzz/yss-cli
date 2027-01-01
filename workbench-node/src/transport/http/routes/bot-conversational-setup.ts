@@ -16,8 +16,10 @@ function extractSetupActor(request: Request, ctx: BotsRoutesContext) {
   const allowedProjectIds = typeof allowedHeader === 'string' && allowedHeader.trim()
     ? new Set(allowedHeader.split(',').map(s => s.trim()).filter(Boolean))
     : null
+  const localOwner = !!view && ['owner', 'local'].includes(view.kind) && !view.specId && !view.jobId && !view.readOnly && !delegatedBy
   return {
-    canGrantPrototypePreview: !!view && ['owner', 'local'].includes(view.kind) && !view.specId && !view.jobId && !view.readOnly && !delegatedBy,
+    canGrantPrototypePreview: localOwner,
+    canChangeAssistantControls: localOwner,
     viewKind: view?.kind === 'mobile' ? 'local' : view?.kind,
     readOnly: Boolean(view?.readOnly),
     delegatedBy,

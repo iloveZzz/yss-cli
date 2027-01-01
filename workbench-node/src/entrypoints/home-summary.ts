@@ -252,8 +252,8 @@ export class HomeSummaryAggregator {
           projectName: task.targetProjectName ?? null,
           scope: task.targetProjectId ? 'project' : 'global',
           updatedAt: task.updatedAt,
-          actionLabel: '核对委派',
-          route: { path: '/bots', query: { overviewTab: 'delegations' } },
+          actionLabel: '核对协作',
+          route: { path: '/bots', query: { collaboration: task.id } },
         })
       }
     }
@@ -330,7 +330,7 @@ export class HomeSummaryAggregator {
       const route: HomeRouteTarget =
         task.status === 'waiting_human' && canOpen && task.calleeConversationId
           ? { path: '/bots', query: { conversation: task.calleeConversationId } }
-          : { path: '/bots', query: { overviewTab: 'delegations' } }
+          : { path: '/bots', query: { collaboration: task.id } }
       allAiAttention.push({
         id: `delegation:${task.id}`,
         sourceKind: 'delegation',
@@ -344,7 +344,7 @@ export class HomeSummaryAggregator {
         projectId: task.targetProjectId ?? null,
         projectName: task.targetProjectName ?? null,
         updatedAt: task.updatedAt,
-        actionLabel: task.status === 'waiting_human' ? '前往处理' : '核对委派',
+        actionLabel: task.status === 'waiting_human' ? '前往处理' : '核对协作',
         ...(node.attentionRevision ? { delegationRemoval: { taskId: task.id, revision: node.attentionRevision } } : {}),
         route,
       })
@@ -389,7 +389,7 @@ export class HomeSummaryAggregator {
         projectId: task.targetProjectId ?? null,
         projectName: task.targetProjectName ?? null,
         updatedAt: task.updatedAt,
-        route: { path: '/bots', query: { overviewTab: 'delegations' } },
+        route: { path: '/bots', query: { collaboration: task.id } },
       })
     }
 
@@ -571,8 +571,8 @@ export class HomeSummaryAggregator {
           attentionCount: worktreeSummary.attentionCount,
           items: worktreeSummary.items.map(wt => {
             const route: HomeRouteTarget = isDshReadOnly
-              ? { path: '/bots', query: { overviewTab: 'delegations' } }
-              : { path: '/bots', query: { overviewTab: 'delegations', worktrees: '1' } }
+              ? { path: '/bots', query: { collaboration: 'history' } }
+              : { path: '/bots', query: { worktrees: '1' } }
             return {
               ...wt,
               title: safeText(wt.title, isDsh),

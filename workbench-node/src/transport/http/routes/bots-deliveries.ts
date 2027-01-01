@@ -1,5 +1,6 @@
 import { authorizeMemoryEdit, memoryCommand } from './bot-memory-context.js'
 import { registerBotAvatarActivity } from './bot-avatar-activity.js'
+import { visibleDelegationAccess } from './bot-delegation.js'
 import { matterRights } from './bot-matters.js'
 import {mobileSelections} from '../mobile-marks.js'
 import { registerTurnGuidance } from './bot-queued-notes.js'
@@ -169,7 +170,16 @@ export function registerBotAndDeliveryRoutes(app: Express, ctx: BotsRoutesContex
   registerBotAvatarActivity(app, ctx)
   app.get('/api/bots/overview', ctx.localRead(async (request) => {
     const teamContext = await ctx.teamBridge.overviewContext()
-    return ctx.overview.snapshot(entry(request), teamContext)
+    const snapshot = ctx.overview.snapshot(entry(request), teamContext)
+    // Permission-scoped records must not mutate the shared overview cache.
+    if (request.query.collaborations !== '1') return snapshot
+    try {
+      const access = await visibleDelegationAccess(ctx, request)
+      if (access.kind === 'mobile') return snapshot
+      return { ...snapshot, collaborations: ctx.botDelegation.boardCollaborations(access) }
+    } catch {
+      return { ...snapshot, collaborationsUnavailable: true }
+    }
   }))
   app.post('/api/bots/reminders/dismiss', ctx.localRead(async (request) => {
     requireBotDetail(request)

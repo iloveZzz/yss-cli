@@ -19,8 +19,10 @@ import {
 import RelatedFolders from './RelatedFolders.vue'
 import BotMemoryTidyDrawer from './BotMemoryTidyDrawer.vue'
 
+import type { ControlDrafts } from '../hooks/useAssistantControlDraft'
+
 export type PreferenceSection = 'memory' | 'skills' | 'permission' | 'folders' | 'projectBinding'
-export interface PreferenceDraft {
+export interface PreferenceDraft extends ControlDrafts {
   projectId?: string
   projectBinding?: BotProjectBinding
   memory?: MemoryDraft

@@ -5,7 +5,7 @@ import { dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/serv
 import { getBotConversation, type BotCatalog, type BotConversationView } from '@/services/workbench-bots'
 import { terminalJob } from '@/services/workbench-platform'
 import { provideBotHistory } from './botHistory'
-import { readChannelRoster, type Roster } from './useChannelRoster'
+import { readChannelRoster, type Roster } from '@/services/channel-roster'
 import { readDirectRequests, supportsDirect } from './useDirectRequests'
 import type { DirectRequest } from '@yss/protocol/contracts/bot-direct.js'
 

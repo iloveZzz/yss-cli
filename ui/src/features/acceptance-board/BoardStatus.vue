@@ -2,7 +2,12 @@
 import { computed } from 'vue'
 import { AlertTriangle, CircleCheck, Clock3 } from '@lucide/vue'
 import { workStatus, type Work } from '@/services/acceptance-board'
-const props = defineProps<{ task: Work; nextShownBelow?: boolean }>()
+const props = defineProps<{ task: Work; ownerInSidebar?: boolean; nextShownBelow?: boolean; nextText?: string }>()
+const next = computed(() => {
+  const task = props.task
+  if (task.stage === '已结束') return task.next
+  return props.nextText ?? task.next.replace(/^local · (待答复|业务验收)$/, '我 · $1')
+})
 const issue = computed(() => {
   const t = props.task
   if (t.blocked) return t.blocked
@@ -24,9 +29,9 @@ const issue = computed(() => {
       <CircleCheck v-else-if="task.stage === '已结束' && task.result === '成功'" :size="16" />
       <Clock3 v-else :size="16" />
       <strong>任务{{ task.stage }}{{ task.stage === '已结束' ? ' · ' + workStatus(task) : '' }}</strong>
-      <small>负责人 · {{ task.owner === 'local' ? '我' : task.owner }}</small>
+      <small v-if="!ownerInSidebar">负责人 · {{ task.owner === 'local' ? '我' : task.owner }}</small>
     </div>
-    <p v-if="!nextShownBelow || issue || task.stage === '已结束'">{{ task.stage === '已结束' ? task.next : issue || task.next }}</p>
+    <p v-if="!nextShownBelow || issue || task.stage === '已结束'">{{ task.stage === '已结束' ? next : issue || next }}</p>
     <small v-if="task.stage === '已结束' && issue">{{ issue }}</small>
     <small v-if="task.unsynced">尚未同步，恢复连接后核对原请求</small>
     <slot />

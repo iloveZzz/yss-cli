@@ -24,7 +24,7 @@ const labels=['需要我处理','我正在做','我正在等待','已结束']
 const groups = computed(() => props.byAction?
   labels.map((label,index)=>({label,index,done:index===3, rows:props.items.filter(a=>a.group===index)})).filter(g=>g.rows.length):
   [false, true]
-    .map((done) => ({ label:done?'已处理':'待我处理', index:done?3:0,done, rows: props.items.filter((a) => a.done === done) }))
+    .map((done) => ({ label:done?'已处理':'待我决定', index:done?3:0,done, rows: props.items.filter((a) => a.done === done) }))
     .filter((g) => g.rows.length),
 )
 const icons: Record<string, typeof Settings2> = {

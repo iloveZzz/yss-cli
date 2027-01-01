@@ -210,18 +210,14 @@ function openReadyLightbox(index: number, event: MouseEvent) {
   border-color: var(--brand-color-error);
 }
 
-.composer-thumb-auth :deep(.auth-img-frame) {
-  width: 58px;
-  height: 58px;
+.composer-thumb-auth :deep(:is(.auth-media-wrap, .auth-media-trigger, .auth-media-img, .auth-media-skeleton)) {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
   border: none;
   border-radius: 0;
-}
-
-.composer-thumb-auth :deep(.auth-img-el) {
-  width: 58px;
-  height: 58px;
-  max-width: 58px !important;
-  max-height: 58px !important;
   object-fit: cover;
 }
 

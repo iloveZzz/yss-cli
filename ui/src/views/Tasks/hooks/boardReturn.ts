@@ -4,6 +4,7 @@ import type BoardWork from '../components/BoardWork.vue'
 import type { IntakeSession, IntakeView } from './useIntake'
 
 export type BoardFrame = {
+  expanded?: boolean
   task: string
   clause: string
   mode: string
@@ -25,6 +26,7 @@ export type ProgressDraft = {
 }
 
 type BoardReturn = {
+  view?: { identity: string; restore: string }
   progress?: Map<string, ProgressDraft>
   selected?: string[]
   readingVersion?: string
@@ -43,6 +45,7 @@ type BoardReturn = {
 let trip: {
   origin: string
   returnPath: string
+  destinationPath: string
   position: number
   link: string
   saved: BoardReturn
@@ -66,7 +69,7 @@ export async function visitFromBoard(router: Router, destination: RouteLocationR
     if (trip?.clear === clear) trip = undefined
   }
   trip = {
-    returnPath, origin: router.currentRoute.value.fullPath, position: window.history.state?.position, link, saved, clear,
+    returnPath, destinationPath: path, origin: router.currentRoute.value.fullPath, position: window.history.state?.position, link, saved, clear,
   }
   try {
     if (await router.push(destination)) clear()
@@ -80,7 +83,13 @@ export function takeBoardReturn(path: string, fullPath: string) {
   // The clause reader mounts another board for quick actions. Only the
   // originating page may consume its drawer stack and unsaved progress.
   if (!trip || path !== trip.returnPath) return
-  const { origin, position, link, saved } = trip
+  const { origin, position, destinationPath, link, saved } = trip
+  const entry = window.history.state
+  // A clause can open a filtered board while its reader is itself a return
+  // destination. The nested board must not consume the original selection.
+  if (path === '/tasks' && entry?.fromClause && entry.position > position &&
+      destinationPath.startsWith('/specs/') && typeof entry.back === 'string' &&
+      entry.back.split('?')[0] === destinationPath) return
   trip.clear()
   if (fullPath === link || (fullPath === origin && position === window.history.state?.position)) return saved
 }

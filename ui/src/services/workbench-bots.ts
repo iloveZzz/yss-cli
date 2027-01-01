@@ -1051,6 +1051,8 @@ export interface BotOverviewItem {
 }
 
 export interface BotOverviewSnapshot {
+  collaborations?: import('@yss/protocol/contracts/bot-delegation').BoardCollaboration[]
+  collaborationsUnavailable?: boolean
   dismissedLocalReminderIds?: string[]
   generatedAt: string
   revision: number
@@ -1103,7 +1105,7 @@ export interface BotOverviewSnapshot {
   projects: Array<{ id: string; name: string }>
 }
 
-export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview', { signal })
+export const getBotOverview = (signal?: AbortSignal) => apiRequest<BotOverviewSnapshot>('/api/bots/overview?collaborations=1', { signal })
 
 export const dismissBotReminders = (reminderIds: string[]) =>
   apiRequest<{ ok: true }>('/api/bots/reminders/dismiss', { body: { reminderIds } })
@@ -1920,6 +1922,9 @@ export interface BotConfigSnapshot {
     folderId: string | null
     settings: Record<string, unknown>
     options?: {
+      revision?: number
+      delegation?: AssistantDelegationPolicy
+      guiControl?: AssistantGuiControlConfig
       permission: BotPermission
       includeGlobalSkills: boolean
       includeBundleSkills?: boolean
@@ -1932,6 +1937,8 @@ export interface BotConfigSnapshot {
 export interface BotRollbackPreview {
   snapshot: BotConfigSnapshot
   currentVersion: number
+  currentOptionsRevision?: number
+  restoredDelegation?: AssistantDelegationPolicy
   blockedReason: string | null
   warnings: string[]
   riskWarnings: string[]
@@ -2063,7 +2070,7 @@ export const executeBotConfigRollback = (
   targetKind: 'assistants' | 'channels',
   id: string,
   snapshotId: string,
-  body: { expectedVersion: number; confirmWarnings: boolean; riskAcknowledged: boolean },
+  body: { expectedVersion: number; expectedOptionsRevision?: number; confirmWarnings: boolean; riskAcknowledged: boolean },
 ) =>
   apiRequest<{ targetKind: string; targetId: string; newVersion: number; warnings: string[]; requireNewChatHint: boolean }>(
     `/api/bots/${targetKind}/${encodeURIComponent(id)}/history/${encodeURIComponent(snapshotId)}/rollback`,

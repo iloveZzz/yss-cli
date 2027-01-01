@@ -3,6 +3,7 @@ import { stoppedRound } from '../../../protocol/contracts/bot-process.js'
 import { BotDirectoryRepository } from '../infrastructure/bot-cognition-repositories.js'
 import { hasCurrentFactSource } from '../infrastructure/bot-memory-facts.js'
 import { isBotAvatar, type BotAvatarChoice } from '../../../protocol/bot-avatar.js'
+import { boardReviewDisplay } from '../../../protocol/contracts/board-review-display.js'
 import { historicalJob, recordedJob, terminalJobStatus } from '../../../kernel/storage/history.js'
 import { sha256, WorkbenchError } from '../../../protocol.js'
 import type { ModelRow, WorkbenchStore } from '../../../store.js'
@@ -188,7 +189,8 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
       const status = asString(job.status)
       const recovery = terminalJobStatus(status) && needsRecovery(job)
       const requestId = asString(job.requestId) || null
-      const title = asString(bot.prompt).slice(0, 160) || asString(conversation.title) || '未命名任务'
+      const review = channel ? boardReviewDisplay(job) : undefined
+      const title = review?.title || asString(bot.prompt).slice(0, 160) || asString(conversation.title) || '未命名任务'
       const error = asString(asObject(job.error).message) || asString(job.error)
       const common = {
         id: `conv:${conversationId}:job:${jobId}`,
@@ -198,7 +200,7 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         botProfile: asString(bot.assistantProfile) || botOwner?.profile || null,
         ownerId, ownerName: channel || asString(conversation.title) || null,
         projectId, projectName: projectId ? projectNames.get(projectId)! : null,
-        host: hostLabel(job.agentHost ?? asObject(bot.runtime).host),
+        host: review?.note ? '工作台' : hostLabel(job.agentHost ?? asObject(bot.runtime).host),
         updatedAt, triage: null,
       }
       const target = { kind: 'conversation' as const, conversationId, roundId: jobId, jobId, requestId }
@@ -266,13 +268,13 @@ export class BotOverviewQuery implements BotOverviewReadPort<BotOverviewSnapshot
         })
       } else if (terminalJobStatus(status)) {
         const completed = status === 'completed' || status === 'succeeded'
-        const stateLabel = completed ? '已结束' : status === 'failed' ? '执行失败'
+        const stateLabel = review?.note ? '规则核对' : completed ? '已结束' : status === 'failed' ? '执行失败'
           : status === 'recoveryRequired' ? '待恢复' : ['canceled', 'cancelled', 'stopped'].includes(status) ? '已终止' : '已中断'
         const finishedAt = this.store.latestJobEvent(jobId, 'finished')?.createdAt || updatedAt
         items.push({
-          ...common, section: 'recent', stateCode: status, stateLabel, tone: completed ? 'success' : 'neutral',
-          description: asString(job.summary) || error, updatedAt: finishedAt, sortTime: finishedAt,
-          actionLabel: '查看原回报', target: { ...target, state: status },
+          ...common, section: 'recent', stateCode: status, stateLabel, tone: completed && !review?.note ? 'success' : 'neutral',
+          description: review?.note || asString(job.summary) || error, updatedAt: finishedAt, sortTime: finishedAt,
+          actionLabel: review?.note ? '查看原记录' : '查看原回报', target: { ...target, state: status },
         })
       }
     }

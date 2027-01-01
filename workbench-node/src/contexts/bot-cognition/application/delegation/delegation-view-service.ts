@@ -1,6 +1,7 @@
 import {
   DELEGATION_REPLY_PAGE_DEFAULT_CHARS,
   DELEGATION_REPLY_PAGE_MAX_CHARS,
+  type BoardCollaboration,
   type DelegationFilterBucket,
   type DelegationTaskRecord,
   type DelegationTreeNodeView,
@@ -210,17 +211,58 @@ export class DelegationViewService {
     }
   }
 
+  private dismissed(task: DelegationTaskRecord) {
+    const revision = this.ledger.attentionRevision(task)
+    return !!revision && (task.sourceTombstone || this.state.directoryRepo.has('botReminderDismissal', revision))
+  }
+
+  boardCollaborations(access: DelegationViewAccess): BoardCollaboration[] {
+    const cards: BoardCollaboration[] = []
+    let recent = 0
+    // allTasks is ordered by most recent change. Never cap pending or active work.
+    for (const raw of this.ledger.allTasks()) {
+      if (raw.sourceTombstone) continue
+      const bucket = computeDelegationFilterBucket(raw.status)
+      const section = bucket === 'active' ? 'running' :
+        raw.status === 'completed' || raw.status === 'canceled' ? 'recent' : 'attention'
+      if (section === 'recent' && recent >= 24) continue
+      const { visible, masked, task } = this.sanitizeTaskForView(raw, access)
+      if (!visible || masked || (section === 'attention' && this.dismissed(raw))) continue
+      if (section === 'recent') recent++
+      const node = this.decorateTreeNode(task, access)
+      cards.push({
+        id: task.id, traceId: task.traceId, section, status: task.status, title: task.title,
+        callerId: task.callerAssistantId, caller: task.callerAssistantNameSnapshot,
+        calleeId: task.calleeAssistantId, callee: task.calleeAssistantNameSnapshot,
+        projectId: task.targetProjectId, projectName: task.targetProjectName,
+        updatedAt: task.updatedAt, paused: !!task.paused,
+        note: (task.waitingReason || task.failureDetail || task.queuedReason || task.resultSummary || '').slice(0, 240),
+        canViewTrace: node.canViewTrace,
+        conversationId: node.canOpenConversation ? task.calleeConversationId : null,
+        jobId: node.canOpenConversation ? task.lastCalleeJobId : null,
+      })
+    }
+    return cards
+  }
+
   listOverview(query: DelegationOverviewQuery, access: DelegationViewAccess) {
     const bucket = query.bucket ?? 'all'
     const q = (query.q ?? '').trim().toLowerCase()
     const limit = Math.min(100, Math.max(1, query.limit ?? 30))
     const offset = Math.max(0, query.offset ?? 0)
 
-    const visible: DelegationTreeNodeView[] = []
+    // Count the same authorized search results as the list, before choosing a status.
+    const counts: Record<DelegationFilterBucket, number> = {
+      all: 0, active: 0, waiting_human: 0, failed_or_interrupted: 0, completed: 0,
+    }
+    const items: DelegationTreeNodeView[] = []
+    let total = 0
     for (const raw of this.ledger.allTasks()) {
       const s = this.sanitizeTaskForView(raw, access)
       if (!s.visible) continue
-      if (bucket !== 'all' && computeDelegationFilterBucket(s.task.status) !== bucket) continue
+      if (query.taskId && s.task.id !== query.taskId) continue
+      if (query.rootJobId && s.task.rootJobId !== query.rootJobId) continue
+      if (query.rootConversationId && s.task.rootConversationId !== query.rootConversationId) continue
       if (query.callerAssistantId && s.task.callerAssistantId !== query.callerAssistantId) continue
       if (query.calleeAssistantId && s.task.calleeAssistantId !== query.calleeAssistantId) continue
       if (query.traceId && s.task.traceId !== query.traceId) continue
@@ -228,29 +270,20 @@ export class DelegationViewService {
         const hay = `${s.task.title} ${s.task.callerAssistantNameSnapshot} ${s.task.calleeAssistantNameSnapshot} ${s.task.traceId} ${s.task.targetProjectName ?? ''}`.toLowerCase()
         if (!hay.includes(q)) continue
       }
-      visible.push({ ...this.decorateTreeNode(s.task, access, s.masked), children: [] })
-    }
-
-    // Compute counts across all visible tasks (ignoring bucket filter)
-    const counts: Record<DelegationFilterBucket, number> = {
-      all: 0,
-      active: 0,
-      waiting_human: 0,
-      failed_or_interrupted: 0,
-      completed: 0,
-    }
-    for (const raw of this.ledger.allTasks()) {
-      const s = this.sanitizeTaskForView(raw, access)
-      if (!s.visible) continue
+      const status = computeDelegationFilterBucket(s.task.status)
       counts.all += 1
-      counts[computeDelegationFilterBucket(s.task.status)] += 1
+      counts[status] += 1
+      if (bucket !== 'all' && status !== bucket) continue
+      if (total++ >= offset && items.length < limit) {
+        items.push({ ...this.decorateTreeNode(s.task, access, s.masked), children: [] })
+      }
     }
 
     return {
-      total: visible.length,
+      total,
       counts,
-      items: visible.slice(offset, offset + limit),
-      hasMore: offset + limit < visible.length,
+      items,
+      hasMore: offset + limit < total,
     }
   }
 

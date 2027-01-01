@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { boardReviewDisplay } from '@yss/protocol/contracts/board-review-display'
 import { layoutWidth, reduced as prefersReducedMotion } from '@/features/appearance'
 import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { useIntervalFn, useRafFn, useResizeObserver } from '@vueuse/core'
+import { useEventListener, useIntervalFn, useRafFn, useResizeObserver } from '@vueuse/core'
 import {
   Activity,
   AlertTriangle,
@@ -94,6 +95,7 @@ const fullscreen = shallowRef(false)
 const leftRatio = shallowRef(58)
 const resizingSplit = shallowRef(false)
 const drawerOpen = shallowRef(false)
+const statsOpen = shallowRef(false)
 const tokenPopoverOpen = shallowRef(false)
 
 // Filter & search state
@@ -186,7 +188,14 @@ function pausePlayback() {
   playbackFallback.pause()
 }
 
+// Returning to the workbench must not skip the steps played while hidden.
+useEventListener(window, 'blur', pausePlayback)
+useEventListener(document, 'visibilitychange', () => {
+  if (document.hidden) pausePlayback()
+})
+
 function resumePlayback() {
+  if (document.hidden) return
   lastPlaybackMs = performance.now()
   if (prefersReducedMotion.value) {
     playbackRaf.pause()
@@ -218,6 +227,7 @@ watch([open, () => props.trace?.terminal], ([visible, terminal]) => {
     zoomEnd.value = null
     fullscreen.value = false
     drawerOpen.value = false
+    statsOpen.value = false
     tokenPopoverOpen.value = false
     autoFollow.value = true
     hasUnseenLiveSteps.value = false
@@ -266,6 +276,13 @@ const context = computed(() => {
   if (!trace || !isFullView.value || trace.viewerAccess?.restricted || trace.job.id !== props.jobId ||
       trace.job.bot.conversationId !== props.conversationId) return
   return newestContext(trace.job, trace.contextStatus)
+})
+const localReview = computed(() => {
+  const trace = props.trace
+  if (!trace || trace.viewerAccess?.restricted || !isFullView.value || trace.job.id !== props.jobId ||
+      trace.job.bot.conversationId !== props.conversationId) return
+  const review = boardReviewDisplay(trace.job)
+  return review?.note ? review : undefined
 })
 const phase = computed(() => contextPhase(props.trace?.job, context.value))
 const contextUsageAtCursor = computed(() => {
@@ -469,7 +486,7 @@ useResizeObserver(stepsRef, () => {
 watch(listScrollRef, () => { followingFrom = undefined })
 watch(prefersReducedMotion, reduce => {
   if (reduce && followingFrom !== undefined && autoFollow.value) scrollToLiveBottom()
-  if (isPlaying.value) resumePlayback()
+  if (isPlaying.value) pausePlayback()
 })
 watch(autoFollow, enabled => { if (!enabled) interruptFollow() })
 
@@ -871,7 +888,8 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               <Activity :size="17" aria-hidden="true" />
               <span>执行追踪</span>
             </DialogTitle>
-            <span v-if="trace" class="bt-env-pill">{{ hostLabel }}<template v-if="trace.model"> · {{ trace.model.id }}</template></span>
+            <span v-if="localReview" class="bt-env-pill">本机规则核对</span>
+            <span v-else-if="trace" class="bt-env-pill">{{ hostLabel }}<template v-if="trace.model"> · {{ trace.model.id }}</template></span>
             <span v-if="accessModeLabel" class="bt-env-pill bt-env-pill-subtle">{{ accessModeLabel }}</span>
             <span v-if="sandboxModeLabel" class="bt-env-pill bt-env-pill-subtle">{{ sandboxModeLabel }}</span>
             <span v-if="trace?.partial" class="bt-env-pill bt-env-pill-warn">部分记录</span>
@@ -917,7 +935,7 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
             size="sm"
             :variant="inspectorTab === 'diagnosis' ? 'secondary' : 'outline'"
             :aria-pressed="inspectorTab === 'diagnosis'"
-            title="在右侧检查器打开智能诊断"
+            aria-label="智能诊断" title="在右侧检查器打开智能诊断"
             @click="toggleDiagnosisTab"
           >
             <Sparkles :size="14" aria-hidden="true" />
@@ -989,7 +1007,13 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
       <!-- MAIN TRACE WORKSPACE -->
       <template v-else>
         <!-- 2. ADAPTIVE KPI + SINGLE-LINE CONTEXT SUMMARY STRIP -->
-        <section class="bt-summary-strip" :aria-label="isFullView ? '本轮统计与上下文摘要' : '截至回放位置的统计与摘要'">
+        <button type="button" class="bt-stats-toggle" :aria-expanded="statsOpen" :aria-controls="`${id}-stats`"
+          @click="statsOpen = !statsOpen; tokenPopoverOpen = false">
+          {{ isFullView ? '本轮统计' : '回放统计' }}
+          <small>{{ formatTraceTime(at) }} · {{ rowsAtCursor.length }} 步 · {{ anomalyCount }} 异常</small>
+          <ChevronDown :size="15" aria-hidden="true" />
+        </button>
+        <section :id="`${id}-stats`" class="bt-summary-strip" :data-open="statsOpen" :aria-label="isFullView ? '本轮统计与上下文摘要' : '截至回放位置的统计与摘要'">
           <div class="bt-kpi-row tabular-nums">
             <!-- Total duration + deduplicated wall-clock micro bar -->
             <div class="bt-kpi-card">
@@ -1406,7 +1430,12 @@ const typeChips = computed<Array<{ key: TraceStepFilter; label: string; count: n
               </div>
 
               <div v-else class="bt-list-empty" role="status">
-                <p>本轮暂无步骤时间线，可在右侧查看已保存的上下文与只读检索记录。</p>
+                <template v-if="localReview">
+                  <strong>{{ localReview.title }}</strong>
+                  <p>版本 {{ localReview.version }} · 本机规则核对用时 {{ formatCompactDuration(duration) }}</p>
+                  <p>{{ localReview.note }}没有可回放的助手步骤。</p>
+                </template>
+                <p v-else>本轮暂无步骤时间线，可在统计与上下文中查看已保存的记录。</p>
               </div>
             </div>
 

@@ -13,7 +13,9 @@ export type BoardTrip = {
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter, onBeforeRouteUpdate, onBeforeRouteLeave } from 'vue-router'
-import { useBoard } from '@/features/acceptance-board'
+import { boardReviewDisplay } from '@yss/protocol/contracts/board-review-display'
+import { jobStatusLabels } from '@/services/workbench-platform'
+import { useBoard, useBoardRound, verifiedDelivery, taskBoardLocation, localTime } from '@/features/acceptance-board'
 import BoardPending from './BoardPending.vue'
 import { ArrowLeft, ArrowUpRight, BookOpen, ChevronDown, FolderTree, ClipboardList, X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -57,18 +59,89 @@ const dispatch = computed(
     route.query.conversation === props.conversation &&
     board.value?.channels.some((c) => c.id === props.owner && c.conversation === props.conversation),
 )
+// A conversation can hold many tasks. For links to a particular round,
+// wait for its exact source instead of momentarily showing the last task.
+const targetJob = computed(() => route.query.conversation === props.conversation && !dispatch.value &&
+  typeof route.query.round === 'string' ? route.query.round : '')
+const targetRound = computed(() => targetJob.value ? props.rounds.find(j => j.id === targetJob.value) : undefined)
+const targeted = (t: Work) => t.channel === props.owner && !!targetRound.value &&
+  t.attempts.some(a => a.job === targetJob.value && a.conversation === props.conversation &&
+    !a.cleared && a.bot === targetRound.value?.bot.assistantId)
+const source = computed(() => {
+  const bot = targetRound.value?.bot.assistantId
+  const b = board.value
+  if (team.value || !bot || !b || b.tasks.some(targeted) ||
+      !b.tasks.some(t => (!reference.value || t.id === reference.value) && t.channel === props.owner &&
+        t.executor === bot && !t.hidden && !t.unsynced && !t.remoteOrigin && !t.originLink &&
+        t.delivery?.some(d => !d.partial && d.channel === props.owner && d.bot === bot))) return
+  return { conversation: props.conversation, bot, job: targetJob.value, channel: props.owner }
+})
+const { round: linked, loading: linking, failed: linkFailed, reload: retrySource } = useBoardRound(source,
+  () => source.value && JSON.stringify([board.value?.identity, reference.value, targetRound.value?.updatedAt]))
+const inspection = computed(() => {
+  const row = linked.value
+  if (!row || !source.value || (reference.value && row.task.id !== reference.value)) return
+  const work = board.value?.tasks.find(t => t.id === row.task.id && t.channel === props.owner)
+  return verifiedDelivery(board.value, work, row) ? row : undefined
+})
 const tasks = computed(
   () =>
     board.value?.tasks.filter(
-      (t) => t.channel === props.owner && (belongs(t) || (t.id === reference.value && dispatch.value && !t.remoteOrigin)),
+      (t) => t.channel === props.owner && (belongs(t) || t.id === inspection.value?.task.id || (t.id === reference.value && dispatch.value && !t.remoteOrigin)),
     ) ?? [],
 )
 const choice = ref('')
-const task = computed(
-  () =>
-    tasks.value.find((t) => t.id === (choice.value || reference.value)) ??
-    (!choice.value && !reference.value ? tasks.value.at(-1) : undefined),
-)
+const task = computed(() => {
+  if (choice.value) return tasks.value.find(t => t.id === choice.value)
+  if (targetJob.value) {
+    const matches = tasks.value.filter(t => targeted(t) || t.id === inspection.value?.task.id)
+    const only = matches.length === 1 ? matches[0] : undefined
+    return !reference.value || only?.id === reference.value ? only : undefined
+  }
+  return reference.value ? tasks.value.find(t => t.id === reference.value) : tasks.value.at(-1)
+})
+const receipt = computed(() => inspection.value?.task.id === task.value?.id ? inspection.value : undefined)
+const receiptNote = computed(() => receipt.value && targetRound.value ? boardReviewDisplay(targetRound.value)?.note : undefined)
+const destination = computed(() => {
+  if (receipt.value) return { ...taskBoardLocation(receipt.value), state: { fromChannel: true, boardOwner: receipt.value.identity } }
+  return { path: '/tasks', query: { team: team.value || undefined, work: task.value?.id } }
+})
+// Remember only the address of the link on this history entry. Resolve it
+// against the current board and readable rounds, never a cached task object.
+const taskLink = ref<HTMLElement>()
+const restoreLink = ref('')
+let restoreRecord = false
+watch([taskLink, restoreLink], ([el, id]) => {
+  if (!el || !id) return
+  const active = document.activeElement
+  if (id === task.value?.id && (active === document.body || active?.tagName === 'MAIN' ||
+      active?.id === 'bot-round-' + targetJob.value)) {
+    el.querySelector('a')?.focus({ preventScroll: true })
+    if (restoreRecord && receipt.value) {
+      returnFocus = 'inspection-origin'
+      show('record')
+    }
+  }
+  restoreRecord = false
+  restoreLink.value = ''
+}, { flush: 'post' })
+function rememberTask(event: MouseEvent) {
+  const b = board.value
+  if (!b || !task.value || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  const channelTask = { path: route.fullPath, identity: b.identity, actor: b.actor,
+    conversation: props.conversation, owner: props.owner, id: task.value.id, explicit: !!choice.value, record: !!receipt.value && panel.value === 'record' }
+  window.history.replaceState({ ...window.history.state, channelTask }, '')
+}
+function restoreTask(b: NonNullable<typeof board.value>) {
+  const saved = window.history.state?.channelTask
+  if (!saved || saved.path !== route.fullPath || saved.conversation !== props.conversation || saved.owner !== props.owner) return false
+  window.history.replaceState({ ...window.history.state, channelTask: undefined }, '')
+  if (saved.identity !== b.identity || saved.actor !== b.actor || typeof saved.id !== 'string') return false
+  if (saved.explicit || !targetJob.value) choice.value = saved.id
+  restoreRecord = saved.record === true
+  restoreLink.value = saved.id
+  return true
+}
 const execution = computed(() =>
   board.value?.channels.find((c) => c.id === props.owner)?.members.find((m) => m.id === task.value?.executor),
 )
@@ -91,7 +164,11 @@ const attempts = computed(
 )
 const panel = ref('')
 const job = ref('')
-const selected = computed(() => (job.value ? attempts.value.find((a) => a.job === job.value) : attempts.value.at(-1)))
+const selected = computed(() => {
+  const key = job.value || (!choice.value && targetJob.value)
+  if (receipt.value) return undefined
+  return key ? attempts.value.find(a => a.job === key) : attempts.value.at(-1)
+})
 const round = computed(() => props.rounds.find(r => r.id === selected.value?.job && r.bot.assistantId === selected.value?.bot))
 const records = computed(() => {
   const rows = family.value.flatMap(w => w.proofs.map(p => ({ p, w })))
@@ -193,7 +270,9 @@ function show(mode: string) {
   panel.value = mode
 }
 let initial = true
-watch(board, (b, before) => {
+// A verified round can resolve after the board. Open a deep-linked record
+// once its exact task is available, even when the board itself did not change.
+watch([board, () => task.value?.id], ([b], [before]) => {
   if (!b || (before && before.identity !== b.identity)) {
     close(true)
     // A route change clears the old snapshot before the new one arrives. Retain
@@ -206,6 +285,7 @@ watch(board, (b, before) => {
     choice.value = ''
     if (!b) return
   }
+  if (initial && restoreTask(b)) initial = false
   const oldMembers = before?.members
   const previous = before?.tasks.find(w => w.id === task.value?.id)
   if (
@@ -249,7 +329,8 @@ watch(() => task.value?.completion && task.value.scope?.clauses[0], clause => {
 watch(
   [() => props.conversation, team, reference, () => route.query.inspect, () => route.query.round],
   () => {
-    choice.value = combination.value = message.value = ''
+    restoreRecord = false
+    restoreLink.value = choice.value = combination.value = message.value = ''
     close(true)
     initial = true
     repairAC.value = ''
@@ -317,6 +398,7 @@ function locateInput(input: string) {
 function choose(id: string) {
   if (!leave()) return
   close(true)
+  initial = false
   choice.value = id
   trip.value = undefined
   combination.value = message.value = ''
@@ -377,9 +459,9 @@ async function correct(finding: string, job: string, product: string, active: bo
   <div v-if="task" class="work-summary">
     <div class="summary-bar">
       <div class="summary-info">
-        <div class="summary-task">
-          <RouterLink :to="{ path: '/tasks', query: { team: team || undefined, work: task.id } }"
-            title="打开任务" :aria-label="'打开任务 #' + task.number + ' ' + task.title">
+        <div ref="taskLink" class="summary-task">
+          <RouterLink :to="destination"
+            @click.capture="rememberTask" title="打开任务" :aria-label="'打开任务 #' + task.number + ' ' + task.title">
             <FolderTree />
             <span v-if="tasks.length === 1" class="truncate">#{{ task.number }} {{ task.title }}</span>
           </RouterLink>
@@ -501,7 +583,13 @@ async function correct(finding: string, job: string, product: string, active: bo
           <span v-else>原轮次不可定位，保留可见成果。</span>
         </template>
         <template v-else-if="panel === 'record'">
-          <p v-if="!selected">指定轮次不可见、已清空或尚未执行。</p>
+          <section v-if="receipt?.verification && targetRound" class="inspection">
+            <h3>{{ receipt.verification.structured ? '本机规则核对' : receipt.verification.stage }} · {{ receipt.verification.clause }}</h3>
+            <p>{{ localTime(receipt.attempt.at) }} · {{ jobStatusLabels[targetRound.status] || targetRound.status }}</p>
+            <p v-if="receiptNote">{{ receiptNote }}</p>
+            <RouterLink :to="destination" data-detail="inspection-origin" @click.capture="rememberTask">查看原任务与验收依据<ArrowUpRight /></RouterLink>
+          </section>
+          <p v-else-if="!selected">指定轮次不可见、已清空或尚未执行。</p>
           <BoardAttempt
             v-else
             :key="[board?.identity, task.id].join('/')"
@@ -549,10 +637,19 @@ async function correct(finding: string, job: string, product: string, active: bo
       </SheetContent>
     </Sheet>
   </div>
-  <small v-else-if="readError && reference" role="alert">{{ readError }} <Button variant="outline" @click="refresh">重试</Button></small>
-  <small v-else-if="board && reference">未找到可查的原任务或轮次</small>
+  <small v-else-if="readError && (reference || choice || targetJob)" role="alert">{{ readError }} <Button variant="outline" @click="refresh">重试</Button></small>
+  <small v-else-if="linking" role="status">正在核对原任务…</small>
+  <small v-else-if="linkFailed" role="alert">原任务暂不可查。<Button size="sm" variant="outline" @click="retrySource">重试</Button></small>
+  <div v-else-if="board && (reference || choice || (targetJob && tasks.length))" class="summary-bar">
+    <small role="status">未找到可查的原任务或轮次</small>
+    <SingleSelect v-if="tasks.length" aria-label="切换任务" placeholder="选择其他任务" model-value=""
+      :options="tasks.map(w => ({ value: w.id, label: '#' + w.number + ' ' + w.title }))" @update:model-value="choose" />
+  </div>
 </template>
 <style scoped>
+.inspection { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.inspection a { display: inline-flex; align-items: center; gap: 5px; color: var(--brand-color-primary); min-height: 32px; }
+.inspection svg { width: 15px; height: 15px; }
 .work-summary,
 .actions {
   display: flex;
@@ -662,7 +759,7 @@ async function correct(finding: string, job: string, product: string, active: bo
 .record-title span { font-size: 14px; font-variant-numeric: tabular-nums; }
 .record-links { flex-wrap: wrap; }
 .record-links > span { margin-right: auto; }
-.record-links [data-slot='button']:last-child { margin-right: -5px; color: var(--yss-color-primary-control-active); }
+.record-links [data-slot='button']:last-child { color: var(--yss-color-primary-control-active); }
 .record-back, .record-links [data-slot='button'] { gap: 4px; }
 .record-bar :deep(svg), .record-links :deep(svg) { flex: none; }
 @media (width < 720px) {

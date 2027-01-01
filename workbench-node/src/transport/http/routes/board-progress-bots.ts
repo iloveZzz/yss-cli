@@ -267,8 +267,8 @@ export async function turn(e: Execution, seat: Seat, stage: string, prompt: stri
   }
 }
 
-function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch, onMismatch?:(status:string)=>void) {
-  const { attempt, prompt } = original(e.ctx, job.conversation, job.job, job.channel)
+function originalJob(e: { ctx: Parameters<typeof original>[0] }, job: Dispatch, onMismatch?:(status:string)=>void, mode: 'live' | 'history' = 'live') {
+  const { attempt, prompt } = original(e.ctx, job.conversation, job.job, job.channel, mode)
   const row = e.ctx.jobLedger.findJob(job.job)
   if (!row || row.kind !== 'botRound' || row.requestId !== job.request) conflict('原作业回执不可用。')
   const bot = fields(row.bot)
@@ -341,6 +341,20 @@ function originalJob(e: Pick<Session, 'ctx'>, job: Dispatch, onMismatch?:(status
   return { row, bot, attempt }
 }
 
+function localCheck(job: Dispatch, status: string, row: { agentStartedAt?: unknown; result?: unknown }) {
+  const value = fields(row.result).boardCheck
+  if (job.stage === 'Home 验收' && status === 'completed' && !row.agentStartedAt &&
+      typeof value === 'string' && value.length <= 32000) return value
+}
+
+// Uses the same request, content, assistant and scope checks as a live receipt.
+// Never start a run or recover an old reply merely to show its history.
+export function pastInspection(ctx: Parameters<typeof original>[0], job: Dispatch) {
+  if (!['Home 验收', '独立验收'].includes(job.stage) || job.intercepted || job.sharedFrom || job.dispatch === 'mismatch') return
+  const { attempt, row } = originalJob({ ctx }, job, undefined, 'history')
+  return { attempt, structured: localCheck(job, attempt.status, row) !== undefined }
+}
+
 // Only a single, unchanged local checkout can be compared from an original
 // read-only receipt. This checks provenance, never a grant to run the old service.
 export function localInspection(s:Session, job:Dispatch) {
@@ -372,9 +386,8 @@ export function inspectionSummary(ctx: Session['ctx'], job: Dispatch) {
 export function receiptOf(e: Pick<Session, 'ctx'>, job: Dispatch, onMismatch?:(status:string)=>void) {
   const { row, attempt } = originalJob(e, job, onMismatch)
   const state={status:attempt.status,started:!!row.agentStartedAt,structured:false}
-  const checked=fields(row.result).boardCheck
-  if (job.stage==='Home 验收' && attempt.status==='completed' && !row.agentStartedAt &&
-      typeof checked==='string' && checked.length<=32000) return {...state,reply:checked,structured:true}
+  const checked=localCheck(job, attempt.status, row)
+  if (checked!==undefined) return {...state,reply:checked,structured:true}
   const reply = text(row.replyExcerpt)
   // The search excerpt can also be shortened in the middle by the history
   // projection. Never validate that text as though it were an original answer.

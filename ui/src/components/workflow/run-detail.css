@@ -1,0 +1,56 @@
+.run-header {
+  flex: none;
+  padding: 15px 48px 15px 20px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  overflow-wrap: anywhere;
+}
+.run-columns {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr) minmax(200px, 1fr);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.run-columns section { padding: 22px; min-width: 0; }
+.run-context, .run-activity { background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.run-main { border-inline: 1px solid var(--border); }
+.identity, .run-columns h3 { display: flex; align-items: center; gap: 8px; }
+.run-columns h3 { font-weight: 600; margin-bottom: 12px; font-size: 14px; }
+.run-columns h3 svg { inline-size: 16px; block-size: 16px; }
+.run-columns strong { font-size: 15px; font-weight: 600; }
+.identity small, time, dt, .other-run span, .run-columns p {
+  display: block;
+  color: var(--brand-color-text-secondary);
+}
+time, .other-run span, .identity small { font-size: 12px; }
+dl { margin-block: 20px; display: grid; grid-template-columns: auto 1fr; gap: 9px 14px; }
+details { margin-bottom: 16px; }
+summary, .other-run { cursor: pointer; }
+.other-run { display: block; text-align: left; padding-block: 9px; border-top: 1px solid var(--border); width: 100%; }
+.other-run:hover { color: var(--workbench-action); }
+.run-main h2 { font-size: 19px; font-weight: 600; line-height: 1.45; margin: 6px 0 14px; }
+.run-columns p { margin: 5px 0 12px; }
+.status { font-size: 12px; font-weight: 600; color: var(--workbench-action); }
+.run-main .flow-playback { margin-block:8px 14px; }
+.origin { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
+.origin button + h3 { margin-top: 24px; }
+.run-activity ol { margin-inline-start: 6px; }
+.run-activity li { position: relative; padding: 0 0 18px 14px; border-inline-start: 1px solid var(--border); }
+.run-activity li:last-child { border-color: transparent; }
+.run-activity li::before {
+  content: ''; position: absolute; top: 6px; left: -4px; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--brand-color-text-secondary);
+}
+.run-activity li:first-child::before { background: var(--workbench-action); }
+@media (width < 900px) {
+  .run-columns { display: flex; flex-direction: column; }
+  .run-main { order: -1; border: none; }
+  .run-columns section { padding: 16px; }
+  .run-activity { background: none; }
+}

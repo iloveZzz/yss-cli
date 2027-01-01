@@ -1,4 +1,5 @@
 import { boardPrompt, candidatePrompt, attemptFinished, attemptHalted, isAdoptionProduct, observationResult, localProofSource } from '../../../protocol/acceptance-board.js'
+import { isBotAvatar } from '../../../protocol/bot-avatar.js'
 import type { Request } from 'express'
 import { sha256 } from '../../../protocol.js'
 import type {
@@ -156,6 +157,7 @@ export function channelEntries(ctx: Context, board: LocalBoard, allowed: Set<str
       const cap = current.capability?.(bot)
       if (cap?.projectId && !allowed.has(cap.projectId)) return []
       capabilities.set(bot, cap)
+      const avatar = fields(a.settings).avatar
       const blocked =
         cap?.blocked ||
         (!cap?.hostCanAssign || !cap.tools.receive
@@ -169,6 +171,7 @@ export function channelEntries(ctx: Context, board: LocalBoard, allowed: Set<str
         {
           id: bot,
           name: text(fields(a.settings).name),
+          avatar: isBotAvatar(avatar) ? { shape: avatar.shape, color: avatar.color } : undefined,
           duty: cap?.duty || cap?.role || '',
           project: cap?.projectId ?? '',
           skills: cap?.skills ?? [],

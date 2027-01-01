@@ -169,6 +169,9 @@ export function registerBotDelegationRoutes(app: Express, ctx: BotsRoutesContext
     return ctx.botDelegation.listOverview(
       {
         bucket: bucketParsed?.success ? bucketParsed.data : 'all',
+        taskId: typeof request.query.taskId === 'string' ? request.query.taskId : undefined,
+        rootJobId: typeof request.query.rootJobId === 'string' ? request.query.rootJobId : undefined,
+        rootConversationId: typeof request.query.rootConversationId === 'string' ? request.query.rootConversationId : undefined,
         callerAssistantId:
           typeof request.query.callerAssistantId === 'string' && request.query.callerAssistantId.trim()
             ? request.query.callerAssistantId.trim()

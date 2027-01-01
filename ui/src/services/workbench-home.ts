@@ -181,7 +181,7 @@ export function aiSourceKindLabel(kind: HomeAiAttentionSourceKind): string {
     case 'channel_matter':
       return '频道事项'
     case 'delegation':
-      return '跨 Bot 委派'
+      return '多 Bot 协作'
     case 'delivery':
       return '工程交付'
     case 'coordinator':

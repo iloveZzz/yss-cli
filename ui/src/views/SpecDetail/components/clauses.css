@@ -13,6 +13,8 @@
 }
 .clause-title { display:flex; align-items:center; gap:16px; flex-wrap:wrap }
 .clause-title h2 { margin:6px 0 0 }
+.clause-title > .flex-1 { flex-basis: min(240px, calc(100% - 80px)); }
+.clause-title .reader-actions { max-width: 100%; column-gap: 8px; }
 .clause-field + .clause-field { margin-top:21px }
 .clause-panel :deep(.md-formatted) { color:var(--workbench-title); font-size:14px; line-height:1.95 }
 .clause-panel :deep(.md-formatted li) { margin-bottom:4px }

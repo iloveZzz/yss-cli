@@ -68,7 +68,7 @@ const emit = defineEmits<{
             @update:model-value="cleanupDelegations = Boolean($event)"
           />
           <span class="leading-relaxed">
-            同时永久清理该会话关联的整棵跨 Bot 委派记录及隔离会话（不可恢复）
+            同时永久清理该会话关联的整棵多 Bot 协作记录及隔离会话（不可恢复）
           </span>
         </label>
       </div>

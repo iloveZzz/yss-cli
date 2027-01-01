@@ -107,6 +107,17 @@ watch([active,()=>props.reader.specId,()=>props.reader.version],(_,previous)=>{
   const first=independent.value || rows.value.length===1 || active.value==='待复验' ? rows.value[0] : active.value!=='待决定' && compact.value && featured.value[0]
   open.value=first ? first.key : ''
 },{immediate:true})
+function toggleResult(key: string, expanded: boolean) {
+  // Pin even the default group once the reader inspects it. A newly queued
+  // check may otherwise temporarily sort ahead of the receipt being read.
+  if (active.value) selected.value = active.value
+  open.value = expanded ? key : ''
+}
+watch(compact, (now) => {
+  // A sixth result can collapse this group while its details have focus.
+  if (now && open.value && rows.value.some(item => item.key === open.value) &&
+      !featured.value.some(item => item.key === open.value)) allRows.value = true
+})
 function currentTask(row:Row) {
   const task = work(row)
   const entry = note(row)
@@ -193,7 +204,7 @@ defineExpose({showFinding, currentClause: () => displayRows.value.find(item=>ite
           <Button v-if="canWrite" variant="outline" size="sm" :disabled="busy"
             @click="emit('progress',{action:'gap',runs:gap.ids})">核对补验 · {{gap.ids.length}} 条</Button>
         </div>
-        <Collapsible v-for="{key,row,facts} in displayRows" :key="key" class="result-line" :open="open===key" @update:open="open=$event?key:''">
+        <Collapsible v-for="{key,row,facts} in displayRows" :key="key" class="result-line" :open="open===key" @update:open="toggleResult(key,$event)">
           <CollapsibleTrigger class="result-title" :data-result-id="row.c.id">
             <code>{{ row.c.id }}</code>
             <b>{{ row.c.title }}</b>

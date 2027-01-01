@@ -1,0 +1,111 @@
+/* The trigger lives in a row or card. Reka portals the menu to the document. */
+button.clause-actions[data-slot='dropdown-menu-trigger'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+  flex: none;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  box-shadow: none;
+  background: transparent;
+  color: var(--acb-muted, var(--brand-color-text-secondary));
+  cursor: pointer;
+}
+button.clause-actions.is-icon[data-slot] {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+button.clause-actions[data-slot] > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke-width: 2.4;
+}
+button.clause-actions[data-slot]:is(:hover, :focus-visible, [aria-expanded='true']) {
+  color: var(--acb-accent, var(--yss-color-primary-control-active));
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+button.clause-actions[data-slot][aria-expanded='true'] {
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
+}
+button.clause-actions[data-slot]:focus-visible {
+  outline: 2px solid var(--acb-accent, var(--yss-color-primary-control-active));
+  outline-offset: 1px;
+}
+.clause-action-menu[data-slot='dropdown-menu-content'] {
+  position: relative;
+  z-index: 100;
+  width: min(184px, calc(100vw - 16px));
+  max-width: var(--reka-dropdown-menu-content-available-width);
+  max-height: var(--reka-dropdown-menu-content-available-height);
+  padding: 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--brand-color-border-secondary, var(--border, #ddd));
+  border-radius: 11px;
+  background: var(--brand-color-bg-elevated, Canvas);
+  color: var(--brand-color-text, CanvasText);
+  box-shadow: 0 8px 26px -6px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 5%);
+  font-size: 13px;
+  line-height: 1.5;
+  transform-origin: var(--reka-dropdown-menu-content-transform-origin);
+}
+.clause-action-menu [data-slot='dropdown-menu-item'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+  overflow-wrap: anywhere;
+}
+.clause-action-menu [data-slot='dropdown-menu-item'] > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--brand-color-text-secondary);
+}
+.clause-action-menu [data-slot='dropdown-menu-item'][data-highlighted] {
+  color: var(--yss-color-primary-control-active, var(--brand-color-primary));
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.clause-action-menu [data-slot='dropdown-menu-item'][data-highlighted] > svg { color: inherit; }
+.clause-action-menu [data-slot='dropdown-menu-item']:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  box-shadow: none;
+}
+.clause-action-menu .clause-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--brand-color-border-secondary, var(--border, #ddd));
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced]) button.clause-actions[data-slot] {
+    transition: color 120ms, background-color 120ms, border-color 120ms;
+  }
+  /* Both themes already fade the portal. Start at the anchor and settle into position. */
+  :root:not([data-reduced]) .clause-action-menu[data-state='open'] {
+    transition: opacity 130ms ease-out, translate 130ms ease-out;
+    @starting-style { opacity: 0; translate: 0 -3px; }
+  }
+  :root:not([data-reduced]) .clause-action-menu[data-state='open'][data-side='top'] {
+    @starting-style { translate: 0 3px; }
+  }
+}
+@media (width < 720px), (pointer: coarse) {
+  button.clause-actions.is-icon[data-slot] { width: 44px; height: 44px; }
+  button.clause-actions[data-slot], .clause-action-menu [data-slot='dropdown-menu-item'] { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .clause-action-menu[data-slot='dropdown-menu-content'] { border-color: CanvasText; }
+  .clause-action-menu [data-slot='dropdown-menu-item'][data-highlighted] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

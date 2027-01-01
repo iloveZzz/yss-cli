@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StepPath from '@/components/workflow/StepPath.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowRight, Check, ChevronRight, Copy, FolderGit2, ListChecks, RotateCcw } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
@@ -11,10 +12,11 @@ import SignoffScope from './SignoffScope.vue'
 import { scopeIssue } from '../schemas/signoff'
 import { attemptFinished, isPrivatePlan, reviewConflict, type BoardAction } from '@/services/acceptance-board'
 import { choices, person } from '../schemas/board'
+import { useDispatchPreview } from '../hooks/useDispatchPreview'
 import { useIntake, type IntakeProps } from '../hooks/useIntake'
 
 const props = defineProps<IntakeProps>()
-const emit = defineEmits<{ verify:[ids:string[]]; configureChannel: []; keep: []; self: [ids: string[]]; create: [action: BoardAction, key: string]; open: [id: string]; cancel: []; adjust: [] }>()
+const emit = defineEmits<{ refresh: []; verify:[ids:string[]]; configureChannel: []; keep: []; self: [ids: string[]]; create: [action: BoardAction, key: string]; open: [id: string]; cancel: []; adjust: [] }>()
 const {
   personal,
   brief,
@@ -132,6 +134,9 @@ function autoVerify() {
 }
 const launch = computed(() => !completionMode.value && !!candidate.value && draft.value.useDefault &&
   !!candidate.value.deliveryTag && !personal && !brief.value)
+const { checking: checkingDispatch, issue: dispatchIssue, recheck } = useDispatchPreview(
+  () => channelInfo.value, () => review.value && launch.value ? candidate.value?.id ?? '' : '',
+)
 const owners = computed(() => props.board.members.filter(m=>m.roles.includes('manage') && m.roles.includes('view')))
 const changeOwner = computed(()=> props.team && !props.board.notice && owners.value.some(m=>m.id!==props.board.actor))
 const projectNames = computed(() => projects.value.filter((p) => fields.value.projects.includes(p.id)).map((p) => p.name))
@@ -283,7 +288,7 @@ async function copy() {
   }
 }
 function submit() {
-  if (hint.value || props.busy || brief.value) return
+  if (hint.value || props.busy || brief.value || checkingDispatch.value || dispatchIssue.value) return
   if (verify.value) return autoVerify()
   if (requiresReview.value && !review.value) {
     review.value = true
@@ -336,10 +341,8 @@ function submit() {
     <div v-if="brief" class="intake-purpose" role="group" aria-label="草稿用途">
       <button v-for="item in purposes" :key="item" :aria-pressed="purpose === item" @click="purpose = item">{{ item }}</button>
     </div>
-    <div v-else-if="!personal && !verify" class="acb-line intake-steps">
-      <span :class="{ accent: !review }">{{ transferred ? '草稿转交办' : '填写任务' }}</span>
-      <ChevronRight /><span :class="{ accent: review }">确认安排</span>
-    </div>
+    <StepPath v-else-if="!personal && !verify" title="交办步骤" :current="review ? 2 : 1"
+      :labels="[transferred ? '草稿转交办' : '填写任务', '确认安排']" />
     <div v-if="linked && (verify || (direct && fields.responsibility==='交付' && automatic))" class="acb-line">
       <b v-if="verify">仅验收</b>
       <small>只核验所选条件，不改代码</small>
@@ -588,7 +591,9 @@ function submit() {
     </div>
   </div>
   <footer class="intake-footer">
-    <small v-if="!verify || hint" :role="hint ? 'alert' : 'status'" :class="{ 'intake-error': hint && (touched || verify) }">{{
+    <small v-if="dispatchIssue" class="intake-error" role="alert">{{ dispatchIssue }}</small>
+    <small v-else-if="checkingDispatch" role="status">正在核对频道和助手…</small>
+    <small v-else-if="!verify || hint" :role="hint ? 'alert' : 'status'" :class="{ 'intake-error': hint && (touched || verify) }">{{
       hint ||
       (brief && copied) ||
       (brief
@@ -608,7 +613,8 @@ function submit() {
       </template>
       <Button v-else-if="verify" :disabled="busy || !!hint" @click="submit">验收 {{ids.length}} 条</Button>
       <Button v-else-if="duplicatePending && !formIssue" variant="outline" :disabled="busy" @click="focusField('matches')">核对重复项</Button>
-      <Button v-else :disabled="busy || !!hint" @click="submit">{{ button }}<ArrowRight v-if="!review && !personal" /></Button>
+      <Button v-else-if="dispatchIssue" :disabled="busy" @click="emit('refresh'); recheck()">刷新并核对</Button>
+      <Button v-else :disabled="busy || !!hint || checkingDispatch" @click="submit">{{ button }}<ArrowRight v-if="!review && !personal" /></Button>
     </div>
   </footer>
   </template>

@@ -3,7 +3,7 @@ import { navigateTabs, vManualTabs } from '@/hooks/useManualTabs'
 import { reduced } from '@/features/appearance'
 import { layoutRect } from '@/lib/layout-geometry'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
-import { useResizeObserver } from '@vueuse/core'
+import { useElementSize, useResizeObserver } from '@vueuse/core'
 import { Archive, ChevronDown, GitBranch, PencilLine, Pin, PinOff, Plus, RotateCcw, Search, Trash2 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -40,6 +40,21 @@ const emit = defineEmits<{
 }>()
 
 const trackRef = useTemplateRef<HTMLElement>('trackRef')
+// Measure the app's actual control widths. CSS zoom and the native title bar
+// both change the space left for the topic label without a viewport resize.
+const bar = computed(() => trackRef.value?.closest<HTMLElement>('#workbench-topbar'))
+const { width: available } = useElementSize(bar)
+const { width: leading } = useElementSize(() => bar.value?.querySelector<HTMLElement>('.topbar-leading'))
+const { width: actions } = useElementSize(() => bar.value?.querySelector<HTMLElement>('.topbar-trailing'))
+// Wrapping also resizes the observed top bar. Commit the new row count
+// outside the observer delivery cycle and discard superseded measurements.
+const wrapTopics = shallowRef(false)
+watch(() => available.value > 0 && available.value - leading.value - actions.value < 190,
+  (wrap, _, onCleanup) => {
+    if (wrapTopics.value === wrap) return
+    const frame = requestAnimationFrame(() => { wrapTopics.value = wrap })
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
 const managerOpen = shallowRef(false)
 const query = shallowRef('')
 const managerTab = shallowRef<'active' | 'archived'>('active')
@@ -145,6 +160,29 @@ watch(managerOpen, (open) => {
   }
 })
 
+// Pin and archive disable their trigger while saving. Keep focus in this
+// popover, including when the row moves between groups or leaves the list.
+function focusManagerRow(event: MouseEvent) {
+  const control = event.currentTarget
+  if (control instanceof HTMLButtonElement && control === document.activeElement)
+    control.closest('.bot-topic-popover-row')?.querySelector<HTMLElement>('.bot-topic-popover-main')?.focus({ preventScroll: true })
+}
+
+watch([filteredActive, filteredArchived], async () => {
+  if (!managerOpen.value) return
+  const row = document.activeElement?.closest<HTMLElement>('[data-topic-row]')
+  const panel = row?.closest('.bot-topic-popover')
+  if (!row || !panel) return
+  const selector = '.bot-topic-popover-main'
+  const index = Array.from(panel.querySelectorAll(selector)).findIndex(el => row.contains(el))
+  await nextTick()
+  if (!managerOpen.value || !panel.isConnected || document.activeElement !== document.body) return
+  const rows = panel.querySelectorAll<HTMLElement>(selector)
+  const target = panel.querySelector<HTMLElement>(`[data-topic-row="${CSS.escape(row.dataset.topicRow!)}"] ${selector}`) ??
+    rows[Math.min(index, rows.length - 1)] ?? panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+  target?.focus()
+})
+
 function onTrackWheel(event: WheelEvent) {
   const track = trackRef.value
   if (event.ctrlKey || event.metaKey || !track || track.scrollWidth <= track.clientWidth) return
@@ -189,7 +227,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
 </script>
 
 <template>
-  <div class="bot-topic-bar" role="region" aria-label="话题切换栏">
+  <div class="bot-topic-bar" :data-wrap-topics="wrapTopics || undefined" role="region" aria-label="话题切换栏">
     <div ref="trackRef" class="bot-topic-track" role="tablist" aria-label="当前话题列表" @wheel="onTrackWheel"
       @keydown="navigateTopics" @focusout="focusedId = undefined">
       <template v-for="item in visibleTabs" :key="item.id">
@@ -366,7 +404,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                   <div
                     v-for="item in filteredPinned"
                     :key="item.id"
-                    class="bot-topic-popover-row"
+                    class="bot-topic-popover-row" :data-topic-row="item.id"
                     :data-active="item.id === currentId || undefined"
                     data-pinned="true"
                   >
@@ -382,7 +420,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                     <div v-if="canManageItem" class="bot-topic-popover-actions">
                       <button type="button" class="bot-topic-mini-btn" data-pinned="true"
                         :disabled="pending || sessionBlocked(item.id)" title="取消置顶"
-                        @click.stop="emit('pin', item)">
+                        @click.stop="focusManagerRow($event); emit('pin', item)">
                         <Pin :size="12" aria-hidden="true" />
                       </button>
                       <button type="button" class="bot-topic-mini-btn" :disabled="pending || sessionBlocked(item.id)"
@@ -390,7 +428,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                         <PencilLine :size="12" aria-hidden="true" />
                       </button>
                       <button type="button" class="bot-topic-mini-btn" :disabled="pending || sessionBlocked(item.id)"
-                        title="归档话题" @click.stop="emit('archive', item)">
+                        title="归档话题" @click.stop="focusManagerRow($event); emit('archive', item)">
                         <Archive :size="12" aria-hidden="true" />
                       </button>
                     </div>
@@ -407,7 +445,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                   <div
                     v-for="item in filteredRegular"
                     :key="item.id"
-                    class="bot-topic-popover-row"
+                    class="bot-topic-popover-row" :data-topic-row="item.id"
                     :data-active="item.id === currentId || undefined"
                   >
                     <button type="button" class="bot-topic-popover-main" :title="item.title" @click="pickFromManager(item.id)">
@@ -422,7 +460,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                     <div v-if="canManageItem" class="bot-topic-popover-actions">
                       <button type="button" class="bot-topic-mini-btn"
                         :disabled="pending || sessionBlocked(item.id)" title="置顶话题"
-                        @click.stop="emit('pin', item)">
+                        @click.stop="focusManagerRow($event); emit('pin', item)">
                         <Pin :size="12" aria-hidden="true" />
                       </button>
                       <button type="button" class="bot-topic-mini-btn" :disabled="pending || sessionBlocked(item.id)"
@@ -430,7 +468,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                         <PencilLine :size="12" aria-hidden="true" />
                       </button>
                       <button type="button" class="bot-topic-mini-btn" :disabled="pending || sessionBlocked(item.id)"
-                        title="归档话题" @click.stop="emit('archive', item)">
+                        title="归档话题" @click.stop="focusManagerRow($event); emit('archive', item)">
                         <Archive :size="12" aria-hidden="true" />
                       </button>
                     </div>
@@ -448,7 +486,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                 <div
                   v-for="item in filteredArchived"
                   :key="item.id"
-                  class="bot-topic-popover-row"
+                  class="bot-topic-popover-row" :data-topic-row="item.id"
                   :data-active="item.id === currentId || undefined"
                   data-archived="true"
                 >
@@ -463,7 +501,7 @@ function pinFromTab(item: ConversationSummary, event: MouseEvent) {
                   <div v-if="!isChannel && !readOnly" class="bot-topic-popover-actions">
                     <button v-if="!ownerArchived" type="button" class="bot-topic-mini-btn"
                       :disabled="pending || sessionBlocked(item.id)" title="恢复话题"
-                      @click.stop="emit('archive', item)">
+                      @click.stop="focusManagerRow($event); emit('archive', item)">
                       <RotateCcw :size="12" aria-hidden="true" />
                     </button>
                     <button type="button" class="bot-topic-mini-btn bot-topic-mini-danger"

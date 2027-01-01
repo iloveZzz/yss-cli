@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { vFlowChange } from '@/components/workflow/flowChange'
 import { vManualTabs } from '@/hooks/useManualTabs'
 import { globalAttentionCount } from '@/hooks/useWorkbenchHomeSummary'
 import { stoppedRound } from '@yss/protocol/contracts/bot-process.js'
 import MarkdownReading from '@/components/MarkdownReading.vue'
 import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Archive, ArchiveRestore, ArrowUpRight, CircleAlert, CircleCheck, Clock3, GitBranch, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, Columns3, ArrowLeft, ArrowUpRight, CircleAlert, CircleCheck, Clock3, Ellipsis, FilePenLine, FolderGit2, GitBranch, History, Inbox, ListTodo, RotateCcw, SlidersHorizontal, Trash2 } from '@lucide/vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -25,12 +26,20 @@ import {
   type BotOverviewItem, type BotOverviewKind, type BotOverviewSection, type BotOverviewSnapshot, type BotOverviewTarget, type BotSearchHit, type Assistant, type ConversationSummary,
 } from '@/services/workbench-bots'
 import { readAutomationAttention } from '@/services/workbench-automation'
-import { matchesOverview } from '../schemas/overview-filter'
+import { matchesOverview, overviewRoster } from '../schemas/overview-filter'
 import BotAvatar from './BotAvatar.vue'
+import BotRunSummary from './BotRunSummary.vue'
+import { runTitle } from '../schemas/round-activity'
+import BotRunDetail from './BotRunDetail.vue'
+import type { BoardRound } from '@/services/acceptance-board'
 import BotOverviewTopicMenu from './BotOverviewTopicMenu.vue'
 import BotMemoryEditor from './BotMemoryEditor.vue'
 import { categories, memoryDraft, type MemoryChange, type MemoryDraft } from '../schemas/memory'
-import BotDelegationOverviewPanel from './BotDelegationOverviewPanel.vue'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import BotWorktreeManager from './BotWorktreeManager.vue'
+import BotCollaborationCard from './BotCollaborationCard.vue'
+import BotCollaborationHistory from './BotCollaborationHistory.vue'
+import type { RunBoardRow } from '../schemas/overview-filter'
 import BotSubscriptions from './BotSubscriptions.vue'
 import { lazyPanel } from '../lazyPanel'
 import { BotCloseout, BotNoteHistory } from '@/features/bot-delivery'
@@ -42,7 +51,8 @@ const route = useRoute()
 const router = useRouter()
 
 const props = defineProps<{
-  items: BotOverviewItem[]
+  items: RunBoardRow[]
+  collaborationsUnavailable?: boolean
   sessions: ReadonlyMap<string, ConversationSummary>
   sessionBlocked: (id: string) => boolean
   archivedRecent?: BotOverviewItem[]
@@ -63,7 +73,7 @@ const props = defineProps<{
 const pendingAction = computed(() => {
   const id = route.query.attention
   if (typeof id !== 'string' || !id) return undefined
-  const matches = props.items.filter(row => row.target.kind === 'engineering' &&
+  const matches = props.items.filter((row): row is BotOverviewItem => row.kind !== 'collaboration' && row.target.kind === 'engineering' &&
     (row.section !== 'recent' || row.target.source?.kind === 'review') && overviewActionId(row.target) === id)
   return matches.length === 1 ? matches[0] : undefined
 })
@@ -82,6 +92,17 @@ const titles = {
   notes: ['会话补充', '在原话题追加说明。这里可以查阅和处理已保留的补充。'],
 }
 const subscriptionId = computed(() => typeof route.query.watcher === 'string' ? route.query.watcher : '')
+let notesFromMenu = false
+function openNotes() {
+  notesFromMenu = true
+  panel.value = 'notes'
+}
+function restoreNotesFocus(event: Event) {
+  if (!notesFromMenu) return
+  notesFromMenu = false
+  event.preventDefault()
+  document.getElementById('bot-board-more')?.focus({ preventScroll: true })
+}
 function closePanel() {
   panel.value = undefined
   if (subscriptionId.value) void router.replace({ query: { ...route.query, watcher: undefined } })
@@ -107,41 +128,68 @@ watch(panel, open => {
 
 const emit = defineEmits<{
   open: [target: BotOverviewTarget, trigger: string, section?: BotOverviewSection]
+  board: []
+  work: [round: BoardRound, trigger: string, section: BotOverviewSection, request?: string]
   pin: [session: ConversationSummary]
   rename: [session: ConversationSummary, trigger?: HTMLElement]
   archive: [session: ConversationSummary]
   openDelegationTrace: [traceId: string, focusDelegationId?: string]
-  openDelegationConversation: [conversationId: string]
+  openDelegationConversation: [conversationId: string, trigger?: string]
   openMatter: [conversationId: string, matterId: string]
   refresh: []
   resetFilters: []
 }>()
 
-const overviewViewTab = shallowRef<'todo' | 'delegations'>(
-  route.query.overviewTab === 'delegations' ? 'delegations' : 'todo',
-)
-watch(
-  () => route.query.overviewTab,
-  (val) => {
-    overviewViewTab.value = val === 'delegations' ? 'delegations' : 'todo'
-  },
-)
-function selectOverviewTab(tab: 'todo' | 'delegations') {
-  if (tab === overviewViewTab.value) return
-  overviewViewTab.value = tab
-  const nextQuery = { ...route.query }
-  if (tab === 'delegations') nextQuery.overviewTab = 'delegations'
-  else delete nextQuery.overviewTab
-  delete nextQuery.worktrees
-  void router.replace({ query: nextQuery })
+// Preserve incoming links without replacing the board or interpreting a
+// missing record as the most recent one.
+const historyScope = computed(() => {
+  const q = route.query
+  if (q.worktrees === '1') return undefined
+  if (q.collaboration === 'round' && typeof q.collaborationJob === 'string' && q.collaborationJob &&
+      typeof q.collaborationSource === 'string' && q.collaborationSource) {
+    return { rootJobId: q.collaborationJob, rootConversationId: q.collaborationSource }
+  }
+  if (typeof q.collaboration === 'string' && q.collaboration) {
+    return q.collaboration === 'history' ? {} : { taskId: q.collaboration }
+  }
+  return q.overviewTab === 'delegations' ? {} : undefined
+})
+const historyRef = useTemplateRef<InstanceType<typeof BotCollaborationHistory>>('history')
+let historyTrigger: HTMLElement | null = null
+function restoreHistoryTrigger(event: Event) {
+  const target = historyTrigger?.isConnected ? historyTrigger : document.getElementById('bot-board-more')
+  if (target) {
+    event.preventDefault()
+    target.focus({ preventScroll: true })
+  }
+  historyTrigger = null
 }
-
+function showHistory(id?: string) {
+  if (id && !historyScope.value) {
+    const active = document.activeElement
+    historyTrigger = active instanceof HTMLElement && active.closest('.bot-overview-page')
+      ? active : document.getElementById('bot-board-more')
+  }
+  if (!id && window.history.state?.fromCollaborationTask && window.history.state.back) {
+    router.back()
+    return
+  }
+  void router.replace({ query: { ...route.query, overviewTab: undefined, worktrees: undefined,
+    collaborationJob: undefined, collaborationSource: undefined, collaboration: id } })
+}
+function showWorktrees() {
+  void router.replace({ query: { ...route.query, overviewTab: undefined, worktrees: '1' } })
+}
+function refreshHistory() {
+  void historyRef.value?.refresh()
+}
 const region = useTemplateRef<HTMLElement>('overviewRegion')
 
-const kindLabels: Record<BotOverviewKind, string> = {
+const kindLabels: Record<BotOverviewKind | 'collaboration', string> = {
   conversation: '助手会话',
   channel: '频道',
   engineering: '工程交付',
+  collaboration: '多 Bot 协作',
 }
 
 const sectionDefs: Array<{ id: BotOverviewSection; label: string; empty: string }> = [
@@ -160,7 +208,7 @@ const isFiltered = computed(() =>
   filters.value.bot !== 'all' || filters.value.project !== 'all' || filters.value.kind !== 'all',
 )
 
-function matchesItem(item: { botId: string | null; projectId: string | null; kind: string }) {
+function matchesItem(item: RunBoardRow) {
   return matchesOverview(filters.value, item)
 }
 
@@ -181,6 +229,45 @@ const sections = computed(() => sectionDefs.map(section => ({
     ? matchedArchivedRecent.value
     : matched.value.filter(row => row.section === section.id),
 })))
+
+const flowKey = computed(() => JSON.stringify(sections.value.map(section => section.rows.map(row => row.id))))
+const roster = computed(() => overviewRoster(props.bots, props.items, filters.value))
+const missingAssistant = computed(() => filters.value.bot !== 'all' &&
+  !roster.value.some(bot => bot.id === filters.value.bot))
+function fromAssistant() {
+  const {back, overviewAssistant} = window.history.state ?? {}
+  return !!overviewAssistant && typeof back === 'string' && back.startsWith('/bots?') &&
+    props.assistants.get(overviewAssistant)?.archived === false
+}
+const noRecords = computed(() => !sections.value.some(s => s.rows.length))
+const runId = ref('')
+const run = computed(() => {
+  if (!runId.value) return
+  return sections.value.flatMap(s => s.rows).find((r): r is BotOverviewItem => r.kind !== 'collaboration' && r.id === runId.value && r.target.kind === 'conversation')
+})
+watch(run, current => { if (!current) runId.value = '' })
+const nearby = computed(() => {
+  const active = run.value
+  if (!active?.botId) return []
+  return sections.value.flatMap(s => s.rows)
+    .filter((r): r is BotOverviewItem => r.kind !== 'collaboration' && r.botId === active.botId && r.id !== active.id && r.target.kind === 'conversation' && !!r.target.jobId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4)
+})
+function visitRun(round?: BoardRound, request?: string) {
+  const active = run.value
+  if (!active) return
+  const trigger = 'bot-run-' + active.id
+  if (round) {
+    const target = active.target
+    if (props.stale || props.readOnly || dshWorkbenchView.value || target.kind !== 'conversation' ||
+        target.conversationId !== round.attempt.conversation || target.jobId !== round.attempt.job ||
+        active.botId !== round.attempt.bot) return
+    emit('work', round, trigger, active.section, request)
+  } else {
+    emit('open', active.target, trigger, active.section)
+  }
+  runId.value = ''
+}
 
 function topicMenu(row: BotOverviewItem) {
   const session = row.target.kind === 'conversation' ? props.sessions.get(row.target.conversationId) : undefined
@@ -393,6 +480,7 @@ async function handleRestartWatcherAction(id: string, action: 'resume' | 'stop')
 function setFilter(key: keyof OverviewFilters, value: unknown) {
   if (typeof value === 'string') {
     filters.value = { ...filters.value, [key]: value }
+    if (key === 'kind' && value === 'collaboration') recentTab.value = 'active'
   }
 }
 
@@ -413,6 +501,7 @@ function columnList(id: BotOverviewSection) {
 }
 
 function readScroll() {
+  historyRef.value?.remember()
   const columnScroll = Object.fromEntries(sectionDefs.map(({ id }) => [id, columnList(id)?.scrollTop ?? 0]))
   return { scroll: region.value?.scrollTop ?? 0, columnScroll }
 }
@@ -427,6 +516,7 @@ function focusPosition(section?: BotOverviewSection, trigger?: string, saved?: O
       if (list && saved.columnScroll) list.scrollTop = saved.columnScroll[id] ?? 0
     }
   }
+  if (historyScope.value) return
   const heading = document.getElementById(section ? 'bot-overview-' + section : 'bot-overview-title')
   const original = trigger ? document.getElementById(trigger) : null
   const row = !section || heading?.parentElement?.contains(original) ? original : null
@@ -440,11 +530,11 @@ function href(target: BotOverviewTarget) {
   return router.resolve(overviewDestination(target)).href
 }
 
-defineExpose({ readScroll, focusPosition })
+defineExpose({ readScroll, focusPosition, refreshHistory })
 </script>
 
 <template>
-  <nav v-if="overviewViewTab === 'todo'" class="board-shortcuts" aria-label="定位总览分区">
+  <nav class="board-shortcuts" aria-label="定位总览分区">
     <Button v-for="section in sectionDefs" :key="section.id" type="button" size="sm" variant="ghost"
       @click="focusPosition(section.id)">{{ section.label }}</Button>
   </nav>
@@ -452,57 +542,57 @@ defineExpose({ readScroll, focusPosition })
     <div class="bot-overview-page">
       <header class="bot-overview-heading">
         <div>
-          <h2 id="bot-overview-title" tabindex="-1">总览</h2>
-          <p v-if="overviewViewTab === 'todo' && totalAttention != null && globalAttentionCount != null && globalAttentionCount !== totalAttention"
+          <h2 id="bot-overview-title" tabindex="-1">运行看板</h2>
+          <p v-if="totalAttention != null && globalAttentionCount != null && globalAttentionCount !== totalAttention"
             class="text-xs text-muted-foreground">
-            本页共 {{ totalAttention }} 项待办，<RouterLink class="underline" to="/workbench">全局 {{ globalAttentionCount }} 项</RouterLink>含逐条守望器和
-            <button type="button" class="cursor-pointer underline" @click="selectOverviewTab('delegations')">跨 Bot 委派</button>
+            本页 {{ totalAttention }} 项待办 · <RouterLink class="underline" to="/workbench">全局 {{ globalAttentionCount }} 项</RouterLink>
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <div class="bot-overview-recent-tabs" style="margin-inline-start: 0" v-manual-tabs role="tablist" aria-label="总览视图切换">
-            <button
-              type="button"
-              class="bot-overview-recent-tab"
-              role="tab"
-              :data-active="overviewViewTab === 'todo' || undefined"
-              :aria-selected="overviewViewTab === 'todo'"
-              @click="selectOverviewTab('todo')"
-            >
-              总览待办
-            </button>
-            <button
-              type="button"
-              class="bot-overview-recent-tab"
-              role="tab"
-              :data-active="overviewViewTab === 'delegations' || undefined"
-              :aria-selected="overviewViewTab === 'delegations'"
-              @click="selectOverviewTab('delegations')"
-            >
-              <GitBranch :size="12" aria-hidden="true" />
-              <span>跨 Bot 委派记录</span>
-            </button>
-          </div>
-          <Button v-if="overviewViewTab === 'todo' && !dshWorkbenchView" type="button" variant="ghost" size="sm" @click="panel = 'notes'">会话补充</Button>
-          <Button v-if="overviewViewTab === 'todo'" type="button" variant="outline" size="sm" :disabled="loading" @click="emit('refresh')">
+          <Button v-if="fromAssistant()" variant="ghost" size="sm" type="button" @click="router.back()"><ArrowLeft/>返回原会话</Button>
+          <Button v-if="!readOnly && !dshWorkbenchView" id="bot-task-board" :disabled="missingAssistant" variant="ghost" size="sm" type="button"
+            :title="filters.bot === 'all' ? '查看本机任务看板' : '按此助手查看本机任务，不沿用工程和记录类型筛选'"
+            @click="emit('board')"><Columns3 aria-hidden="true" />{{ filters.bot === 'all' ? '任务看板' : '看此助手的任务' }}</Button>
+          <Button type="button" variant="outline" size="sm" :disabled="loading" @click="emit('refresh')">
             <RotateCcw aria-hidden="true" /><span>刷新</span>
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button id="bot-board-more" type="button" variant="ghost" size="icon" class="size-8" aria-label="运行看板更多操作" title="更多">
+                <Ellipsis aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="min-w-40">
+              <DropdownMenuItem @select="showHistory('history')"><History />协作记录</DropdownMenuItem>
+              <DropdownMenuItem v-if="!dshWorkbenchView" @select="openNotes"><FilePenLine />会话补充</DropdownMenuItem>
+              <DropdownMenuItem v-if="!readOnly && !dshWorkbenchView" :disabled="stalled" @select="showWorktrees">
+                <FolderGit2 />工作树管理
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
 
-      <slot v-if="overviewViewTab === 'todo'" name="marks" />
-      <BotDelegationOverviewPanel
-        v-if="overviewViewTab === 'delegations'"
-        :assistants="assistants"
-        :bots="bots"
-        :read-only="readOnly"
-        :stalled="stalled"
-        @open-matter="(id, matterId) => emit('openMatter', id, matterId)"
-        @open-trace="(traceId, focusId) => emit('openDelegationTrace', traceId, focusId)"
-        @open-conversation="cid => emit('openDelegationConversation', cid)"
-      />
+      <slot name="marks" />
+      <BotWorktreeManager v-if="!readOnly && !dshWorkbenchView" route-entry :stalled="stalled" @changed="emit('refresh')" />
+      <Sheet :open="!!historyScope" @update:open="!$event && showHistory()">
+        <SheetContent side="right" @close-auto-focus="restoreHistoryTrigger" class="flex w-full flex-col gap-0 bg-background p-0 sm:max-w-[820px]">
+          <SheetHeader class="border-b px-5 py-4 pe-12 text-start">
+            <SheetTitle class="flex items-center gap-2 text-base"><History :size="17" />协作记录</SheetTitle>
+            <SheetDescription class="text-xs">{{ readOnly ? '按发起和接手助手查找有权查看的协作摘要。' : '按发起和接手助手查找历史，打开协作详情可核对流程与回执。' }}</SheetDescription>
+          </SheetHeader>
+          <div class="min-h-0 flex-1 overflow-y-auto p-4">
+            <BotCollaborationHistory v-if="historyScope" :key="JSON.stringify(historyScope)" ref="history"
+              v-bind="historyScope" :bots="roster" :read-only="readOnly" :stalled="stalled"
+              @clear-scope="showHistory('history')" @changed="emit('refresh')"
+              @open-matter="(id, matterId) => emit('openMatter', id, matterId)"
+              @open-trace="(traceId, focusId) => emit('openDelegationTrace', traceId, focusId)"
+              @open-conversation="cid => emit('openDelegationConversation', cid)" />
+          </div>
+        </SheetContent>
+      </Sheet>
 
-      <LoadingSkeleton v-else-if="loading && totalAttention === null && !error" variant="text" :rows="4" label="正在读取 Bot 总览" />
+      <LoadingSkeleton v-if="loading && totalAttention === null && !error" variant="text" :rows="4" label="正在读取 Bot 总览" />
 
       <Alert v-else-if="firstLoadFailed" class="bot-overview-alert" role="alert">
         <CircleAlert aria-hidden="true" />
@@ -525,6 +615,12 @@ defineExpose({ readScroll, focusPosition })
           </Button>
         </Alert>
 
+        <Alert v-if="collaborationsUnavailable" class="bot-overview-alert" role="status">
+          <CircleAlert /><AlertDescription>多 Bot 协作暂不可查，当前统计仅含其他可见工作。</AlertDescription>
+          <Button type="button" size="sm" variant="ghost" @click="showHistory('history')">查看协作记录</Button>
+        </Alert>
+        <BotRunSummary :bots="roster" :assistants="assistants" :stale="stale || !!collaborationsUnavailable" :selected="filters.bot"
+          @select="setFilter('bot', $event)" />
         <div class="bot-overview-filters">
           <div class="bot-overview-filter-title">
             <SlidersHorizontal :size="14" aria-hidden="true" />
@@ -535,8 +631,11 @@ defineExpose({ readScroll, focusPosition })
               <SelectTrigger class="w-full" aria-label="按 Bot 筛选"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部 Bot</SelectItem>
-                <SelectItem v-for="bot in bots" :key="bot.id" :value="bot.id">
-                  {{ bot.title ? `${bot.name} · ${bot.title}` : bot.name }}
+                <SelectItem v-if="missingAssistant" :value="filters.bot" disabled>
+                  {{ loading ? '读取助手中' : '原助手当前不可用' }}
+                </SelectItem>
+                <SelectItem v-for="bot in roster" :key="bot.id" :value="bot.id">
+                  {{ bot.title ? `${bot.label} · ${bot.title}` : bot.label }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -552,13 +651,16 @@ defineExpose({ readScroll, focusPosition })
               <SelectTrigger class="w-full" aria-label="按记录类型筛选"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部类型</SelectItem>
-                <SelectItem v-for="(label, kind) in kindLabels" :key="kind" :value="kind">{{ label }}</SelectItem>
+                <SelectItem v-for="(label, kind) in kindLabels" :key="kind" :value="kind"><GitBranch v-if="kind === 'collaboration'" />{{ label }}</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div v-if="isFiltered" class="bot-overview-filter-result">
             <span aria-live="polite">匹配 {{ sections.reduce((sum, item) => sum + item.rows.length, 0) }} 项（待办 {{ sections[0]?.rows.length ?? 0 }}）</span>
-            <Button type="button" variant="ghost" size="sm" @click="emit('resetFilters')">清除筛选</Button>
+            <div class="flex flex-wrap items-center gap-2">
+              <Button v-if="filters.kind === 'collaboration'" type="button" variant="ghost" size="sm" @click="showHistory('history')"><History />全部协作记录</Button>
+              <Button type="button" variant="ghost" size="sm" @click="emit('resetFilters')">清除筛选</Button>
+            </div>
           </div>
         </div>
 
@@ -687,14 +789,14 @@ defineExpose({ readScroll, focusPosition })
           </CollapsibleContent>
         </Collapsible>
 
-        <div class="bot-overview-board">
+        <div class="bot-overview-board" :class="{ 'empty-board': noRecords }" v-flow-change="flowKey" data-flow-contained>
           <section v-for="section in sections" :key="section.id" class="bot-overview-section" :aria-labelledby="'bot-overview-' + section.id">
             <h3 :id="'bot-overview-' + section.id" class="bot-overview-section-heading" tabindex="-1">
               <span class="bot-overview-section-icon" :data-section="section.id">
                 <component :is="sectionIcons[section.id]" :size="14" aria-hidden="true" />
               </span>
               <span>{{ section.label }}</span>
-              <div v-if="section.id === 'recent'" class="bot-overview-recent-tabs" v-manual-tabs role="tablist" aria-label="近期结果视图切换">
+              <div v-if="section.id === 'recent' && filters.kind !== 'collaboration' && (recentArchivedCount || recentTab === 'archived')" class="bot-overview-recent-tabs" v-manual-tabs role="tablist" aria-label="近期结果视图切换">
                 <button
                   type="button"
                   role="tab"
@@ -729,16 +831,23 @@ defineExpose({ readScroll, focusPosition })
                   ? (isFiltered ? '没有符合筛选条件的已归档记录' : '当前没有已归档的近期结果')
                   : (isFiltered ? '没有符合筛选条件的记录' : section.empty)
               }}
+              <span v-if="section.id === 'recent' && recentTab === 'active' && isFiltered && filters.kind !== 'engineering' && filters.kind !== 'collaboration'"
+                class="mt-1 block">更早的执行记录可在原会话或频道查看。</span>
             </p>
 
             <ul v-else class="bot-overview-list" role="list">
-              <BotOverviewTopicMenu v-for="row in section.rows" :key="row.id" v-bind="topicMenu(row)"
+              <template v-for="row in section.rows" :key="row.id">
+              <BotCollaborationCard v-if="row.kind === 'collaboration'" :row="row" :assistants="assistants"
+                :timestamp="formatTime(row.collaboration.updatedAt)" :restricted="readOnly || stale"
+                @history="showHistory" @trace="(id, focus) => emit('openDelegationTrace', id, focus)"
+                @conversation="cid => emit('openDelegationConversation', cid, 'bot-overview-row-' + row.id)" />
+              <BotOverviewTopicMenu v-else v-bind="topicMenu(row)"
                 @open="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)"
                 @pin="emit('pin', $event)" @archive="emit('archive', $event)"
                 @rename="(session, trigger) => emit('rename', session, trigger)">
-              <li class="bot-overview-row" :data-tone="row.tone" :data-archived="section.id === 'recent' && recentTab === 'archived' || undefined">
+              <li class="bot-overview-row" :data-flow-id="row.id" :style="{ '--flow-highlight': 'var(--workbench-action)' }" :data-flow-stage="section.id" :data-tone="row.tone" :data-archived="section.id === 'recent' && recentTab === 'archived' || undefined">
                 <a :id="'bot-overview-row-' + row.id" :href="href(row.target)"
-                  :aria-label="row.actionLabel + ' · ' + row.title" class="bot-overview-row-content"
+                  :aria-label="row.actionLabel + ' · ' + runTitle(row)" class="bot-overview-row-content"
                   @click.exact.prevent="emit('open', row.target, 'bot-overview-row-' + row.id, section.id)">
                   <header class="bot-overview-card-header">
                     <BotAvatar :avatar="row.botId ? assistants.get(row.botId)?.settings.avatar ?? overviewAvatars.get(row.botId) : undefined" :identity="row.botId ?? undefined" :size="28" />
@@ -753,7 +862,7 @@ defineExpose({ readScroll, focusPosition })
                     <span v-if="row.teamSync?.status === 'cached'" class="bot-overview-local-tag">团队同步待更新 · {{ formatTime(row.teamSync.readAt) }}</span>
                     <span v-if="row.unconsumedQueuedCount" class="bot-overview-local-tag">未消费队列 {{ row.unconsumedQueuedCount }} 条</span>
                     <span v-if="row.disagreementBadge" class="bot-overview-local-tag">{{ row.disagreementBadge }}</span>
-                    <h4><MarkdownReading mode="summary" :source="row.title" /></h4>
+                    <h4><MarkdownReading mode="summary" :source="runTitle(row)" /></h4>
                     <p v-if="row.description"><MarkdownReading mode="summary" :source="row.description" /></p>
                     <p v-if="row.context" class="bot-overview-row-context"><MarkdownReading mode="summary" :source="row.context" /></p>
                   </div>
@@ -772,6 +881,9 @@ defineExpose({ readScroll, focusPosition })
                   >
                     {{ row.actionLabel }}<ArrowUpRight :size="14" aria-hidden="true" />
                   </a>
+                  <Button v-if="row.target.kind === 'conversation' && row.target.jobId" :id="'bot-run-' + row.id"
+                    variant="ghost" size="sm" class="ms-auto h-7 shrink-0 px-2 text-xs" aria-haspopup="dialog"
+                    @click="runId = row.id">本轮详情</Button>
                   <div v-if="section.id === 'attention' && row.stateCode === 'interrupted' && row.target.kind === 'conversation' && stoppedRound(row.target.state) && !readOnly && !dshWorkbenchView" class="bot-overview-card-actions">
                     <button type="button" class="bot-overview-card-icon-btn" data-danger="true"
                       title="从待办移除" aria-label="从待办移除" :disabled="!!cardBusyId || stale"
@@ -824,22 +936,27 @@ defineExpose({ readScroll, focusPosition })
                 </div>
               </li>
               </BotOverviewTopicMenu>
+              </template>
             </ul>
           </section>
         </div>
 
-        <p v-if="!items.length" class="bot-overview-footnote muted">
+        <p v-if="!items.length && !stale && !isFiltered && noRecords" class="bot-overview-footnote muted">
           <ListTodo :size="14" aria-hidden="true" />
-          <span>当前没有待办或运行记录。可从左栏打开助手或频道。</span>
+          <span>暂无待办或运行记录。打开助手或频道开始会话，执行记录会出现在这里。</span>
         </p>
       </template>
     </div>
+
+    <BotRunDetail v-if="run" :item="run" :stale="stale" :read-only="readOnly" :nearby="nearby"
+      :avatar="run.botId ? assistants.get(run.botId)?.settings.avatar ?? overviewAvatars.get(run.botId) : undefined"
+      @choose="runId = $event.id" @original="visitRun()" @work="visitRun" @close="runId = ''" />
 
     <Dialog :open="!!route.query.attention || !!recovery" @update:open="!$event && closeAction()">
       <DialogContent class="h-[520px] max-h-[82dvh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{{ recovery ? '核对中断状态' : pendingAction?.stateLabel || '核对待办' }}</DialogTitle>
-          <DialogDescription>{{ pendingAction?.title || 'Bot 总览' }}</DialogDescription>
+          <DialogDescription>{{ pendingAction ? runTitle(pendingAction) : 'Bot 总览' }}</DialogDescription>
         </DialogHeader>
         <BotCloseout v-if="pendingAction || recovery" class="content-start overflow-auto overscroll-contain" :key="recovery || pendingAction?.id"
           :read-only="!!readOnly || !!stalled || !!stale" :item="pendingAction" :recovery-id="recovery"
@@ -859,7 +976,7 @@ defineExpose({ readScroll, focusPosition })
           </DialogDescription>
         </DialogHeader>
         <p v-if="shownDismissal?.title" class="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-foreground break-words">
-          {{ shownDismissal?.title }}
+          {{ runTitle(shownDismissal) }}
         </p>
         <DialogFooter>
           <Button type="button" variant="outline" size="sm" @click="dismissTarget = null">取消</Button>
@@ -869,7 +986,7 @@ defineExpose({ readScroll, focusPosition })
     </Dialog>
 
     <Sheet :open="!!panel" @update:open="!$event && closePanel()">
-      <SheetContent v-if="panel" side="right" class="bot-domain-sheet flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
+      <SheetContent v-if="panel" side="right" @close-auto-focus="restoreNotesFocus" class="bot-domain-sheet flex w-full flex-col gap-0 p-0 sm:max-w-[780px]">
         <SheetHeader class="border-b border-border py-4 pr-12 pl-4 text-start">
           <SheetTitle class="text-base font-semibold">{{ titles[panel][0] }}</SheetTitle>
           <SheetDescription class="text-xs">{{ titles[panel][1] }}</SheetDescription>
@@ -893,6 +1010,9 @@ defineExpose({ readScroll, focusPosition })
 </template>
 
 <style>
+.bot-overview-board.empty-board { flex:0 0 auto; }
+.bot-overview-board.empty-board .bot-overview-section { min-block-size: 116px; }
+.bot-overview-row[data-flow-id] { outline:2px solid transparent; outline-offset:-2px; }
 @media (width < 720px), (pointer: coarse) {
   .bot-domain-sheet > button {
     min-height: 44px;

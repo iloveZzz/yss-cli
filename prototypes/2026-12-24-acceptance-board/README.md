@@ -1,4 +1,38 @@
-# YSS 需求与验收看板 · P2.2
+# YSS 需求与验收看板
+
+## P4 双看板联动
+
+**先打开[现有工作区增强](dist/workbench.html)**。沿用 App.vue、BotSpace、TaskTree、原有表单和同一套模拟工作，按需切到[任务看板](dist/workbench.html#board)、[Bot 运行看板](dist/workbench.html#bots)、[规格查阅](dist/workbench.html#spec)和[个人事项](dist/workbench.html#mine)。用 `pnpm build:workbench` 构建，不覆盖原有 P3 归档。
+
+[任务看板](dist/workbench.html#board)默认收起工程、负责人和工作来源，点「更多筛选」展开。选择后再收起，已选条件应保留。缩窄窗口后从页头的「…」打开普通交办。执行记录的「工作明细」保留层级和列表。运行看板的「…」汇集协作记录、会话补充和工作树管理，补充只演示空态。
+
+从[多 Bot 协作](dist/workbench.html#collaborations)打开 #53 的协作详情，回放首测记录，查原任务和两条验收。用「更多 → 协作记录」搜索 #51 或切换发起与接手助手。旧书签 [#delegations](dist/workbench.html#delegations) 直达记录抽屉。[两题回执 #42](dist/linked.html#collaborations) 在同一运行看板按参与者筛选。原型只演示保留的样例，工作树清单不操作本机文件。
+
+### 设置与任务详情
+
+- [助手设置](dist/workbench.html#assistant-settings)直接进入后端 Bot。试着关闭主动委派，返回看草稿，再进去保存。对照控制档位、上下文和历史。恢复前可以取消。样例仅保留在这次原型会话，不连接真实助手。
+- [任务看板](dist/workbench.html#board)打开 #53，点「执行过程」，在本版步骤与任务记录之间切换。回放后按 Esc 逐层退出。宽屏点「展开详情」，左栏定位分工和验收，右栏仅保留最近三条动态。展开「验收依据」，核对 AC-MUI-19、联调证据和原文位置。#21 可查两个不同轮次。
+- 工作台与原型复用设置直达区、过程入口、过程弹窗和流程回放。原型样例的修订与步骤仅供体验。服务端权限、实际送验及原件访问以工作台为准。
+
+### 与现行工作台对照
+
+| 原入口 | 可直接打开的主原型场景 |
+| --- | --- |
+| 需求与验收 | [按需求分组（默认）](dist/workbench.html) · [12 项需求双栏](dist/workbench.html#requirements) · [63 条验收看板](dist/workbench.html#acceptance) · [多选与交办](dist/workbench.html#guide) |
+| 任务工作区 | [本版五阶段](dist/workbench.html#board) · [本版进展](dist/workbench.html#activity) · [层级](dist/workbench.html#tree) · [列表](dist/workbench.html#list) · [待我决定](dist/workbench.html#inbox) · [我的工作](dist/workbench.html#mine) |
+| 规格与依据 | [原型摘录与关联工作](dist/workbench.html#spec) · [完整阅读专项](../2026-12-19-spec-playbook/dist/index.html) |
+| Bot | [总览与本轮](dist/workbench.html#bots) · [助手会话与设置](dist/workbench.html#bot) · [调研](dist/workbench.html#research) · [助手配置专项](../2026-12-02-workbench-bots/dist/index.html) |
+
+窗口、侧栏和标签按工作台现状绘制。窗口系统按钮只作位置参照。沿用任务与 Bot 的工作区样式，复用分栏、步骤、记录回放与动效组件。按键盘方向键选择步骤，Esc 收起。未授权、无记录、等待接收或已移出的内容不能通过回放补造。构建请先按现有方式准备本目录和 `../../ui` 的依赖，`pnpm build` 只更新两个 P4 单文件，保留历史原型。
+
+
+### 两题与接收回执专项（另一组模拟工作）
+
+[Bot 总览](dist/linked.html#bots) · [任务看板](dist/linked.html#board) · [我的事项](dist/linked.html#inbox) · [需求与验收](dist/linked.html#scope) · [规格](dist/linked.html#spec) · [操作说明](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-interaction.md#双看板与本版依据)
+
+离线单文件，入口为 `linked.html`，源码在 `src/linked`。使用 `pnpm build:linked` 独立构建，保留已有主原型。答复和模拟回执仅在页面内存中生效。
+
+## P2.2 与 P3 专项场景
 
 直接打开 [离线交互原型](dist/index.html)。首次进入为 SCRM 研发群的林舟。右上角可以切换为产品苏晴或测试顾言。刷新或「重置」会还原演示。正式工作台、频道与 SCRM 工程不受影响。
 
@@ -53,7 +87,7 @@
 
 ## P2.0 从会话查证
 
-[助手会话](previews/chat.png) · [频道](previews/bot-channel.png) · [总览](previews/bot-overview.png) · [跨 Bot 委派记录](previews/bot-delegations.png) · [窄屏目录](previews/bot-catalog.png)
+[助手会话](previews/chat.png) · [频道](previews/bot-channel.png) · [总览](previews/bot-overview.png) · [P3 历史截图 · 原委派页签](previews/bot-delegations.png) · [窄屏目录](previews/bot-catalog.png)
 
 左上箭头返回看板。搜索 #40 可进入频道原话题，搜索 #16 可查看[个人单聊](previews/bot-direct.png)。总览支持按 Bot、工程和记录类型筛选。仅 #50 至 #53 有交付画布样例。桌面分隔线支持拖动及双击复位。右上角头像展开演示身份与重置。创建、多选删除、图片上传和真实模型调用不在演示范围内。
 

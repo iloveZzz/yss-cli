@@ -219,7 +219,7 @@ async function prepare(compare = false) {
   }
 }
 async function execute() {
-  if (!preview.value || !previewCurrent.value || noSyncChanges.value || busy.value || running.value) return
+  if (!preview.value || !previewCurrent.value || unchangedOperation.value || busy.value || running.value) return
   const target = values.root
   action.value = 'execute'
   error.value = undefined
@@ -330,8 +330,12 @@ const changes = computed(() => {
     : []
 })
 const visibleChanges = computed(() => changes.value.slice(0, changeLimit.value))
-const noSyncChanges = computed(() => preview.value?.request.operation === 'sync' &&
-  report.value.status === 'unchanged' && !report.value.transaction && !changes.value.length)
+const unchangedOperation = computed(() => {
+  const op = preview.value?.request.operation
+  if (op !== 'sync' && op !== 'upgrade') return
+  if (report.value.status !== 'unchanged' || report.value.transaction || changes.value.length) return
+  return op
+})
 const affected = computed(() => maintenanceChanges(changes.value))
 const preserved = computed(() =>
   Array.isArray(report.value.preserved) ? report.value.preserved : []
@@ -751,7 +755,10 @@ function fieldOptions(value: unknown) {
               catalog?.operations.find((item) => item.id === preview?.request.operation)?.label
             }}预览
           </h3>
-          <span class="muted">{{ selected?.mutating ? '核对后执行' : '只读操作' }}</span>
+          <span v-if="previewCurrent && unchangedOperation === 'upgrade'" role="status" class="font-medium text-primary">
+            当前已是最新版本。
+          </span>
+          <span v-else-if="!unchangedOperation" class="muted">{{ selected?.mutating ? '核对后执行' : '只读操作' }}</span>
         </div>
         <Table class="spec-table facts-table">
           <TableCaption class="sr-only">
@@ -764,7 +771,7 @@ function fieldOptions(value: unknown) {
             </TableRow>
           </TableBody>
         </Table>
-        <p v-if="noSyncChanges && previewCurrent" role="status">本次同步没有待写入项。</p>
+        <p v-if="previewCurrent && unchangedOperation === 'sync'" role="status">本次同步没有待写入项。</p>
         <p v-if="changes.length || preserved.length" class="change-summary" role="status">
           {{ changes.length }} 项文件变更<span v-if="preserved.length">
             · 保留 {{ preserved.length }} 项本地内容</span
@@ -861,8 +868,8 @@ function fieldOptions(value: unknown) {
         <Alert v-if="!previewCurrent && action !== 'prepare'" class="notice warning">
           {{ comparing ? '差异预览沿用了实装变量，未应用表单中的修改。执行前请核对表单，再查看执行内容。' : '请按当前参数和工程状态重新查看执行内容。' }}
         </Alert>
-        <div class="form-actions">
-          <Button v-if="!noSyncChanges" type="button" :disabled="busy || running || !previewCurrent" @click="execute">
+        <div v-if="!unchangedOperation" class="form-actions">
+          <Button type="button" :disabled="busy || running || !previewCurrent" @click="execute">
             <LoadingIndicator :active="action === 'execute'" />
             {{ action === 'execute' ? '正在发起…' : selected?.mutating ? '执行此操作' : '执行读取' }}
           </Button>

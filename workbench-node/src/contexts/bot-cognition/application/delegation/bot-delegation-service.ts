@@ -276,6 +276,10 @@ export class BotDelegationService {
     return this.views.listOverview(query, access)
   }
 
+  boardCollaborations(access: DelegationViewAccess) {
+    return this.views.boardCollaborations(access)
+  }
+
   listSummaryTasks(access: DelegationViewAccess) {
     return this.views.listSummaryTasks(access)
   }

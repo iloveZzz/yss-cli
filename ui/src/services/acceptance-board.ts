@@ -2,7 +2,7 @@ import { apiRequest } from './workbench'
 import type { ExecutionRequest, ExecutionView } from '@yss/protocol/acceptance-execution'
 import type { ExperienceRequest, ExperienceView } from '@yss/protocol/experience'
 import type { ProgressRequest, ProgressView, TrialReadback } from '@yss/protocol/board-progress'
-import type { BoardSnapshot, BoardCommand, BoardChannel, Proof } from '@yss/protocol/acceptance-board'
+import type { BoardSnapshot, BoardCommand, BoardChannel, BoardRound, Proof } from '@yss/protocol/acceptance-board'
 export { isPrivatePlan } from '@yss/protocol/acceptance-board'
 export { awaitingBotStart, workStatus, candidatePrompt, attemptFinished, attemptHalted, repairCount, repairPrompt, reviewConflict, branchKey, boardPrompt, observationResult, supersedes } from '@yss/protocol/acceptance-board'
 export type {
@@ -10,6 +10,7 @@ export type {
   BoardAction,
   BoardCommand,
   BoardSnapshot,
+  BoardRound,
   Work,
   Stage,
   Decision,
@@ -20,6 +21,8 @@ export type {
 export type ChannelSettings = Pick<BoardChannel, 'projects' | 'sync' | 'team' | 'defaultBot'> & { channel: string }
 const path = (team: string) => '/api/acceptance-board' + (team ? '?team=' + encodeURIComponent(team) : '')
 export const readBoard = (team: string, signal?: AbortSignal) => apiRequest<BoardSnapshot>(path(team), { signal })
+export const readBoardRound = (source: { conversation: string; job: string; channel: string; bot: string }, signal: AbortSignal) =>
+  apiRequest<{ round: BoardRound | null }>('/api/acceptance-board/round?' + new URLSearchParams(source), { signal })
 export const readExecution = (body:ExecutionRequest,signal:AbortSignal) =>
   apiRequest<ExecutionView>('/api/acceptance-board/execution',{body,signal,retryUncertain:false,trackIntent:false})
 export const requestExperience = (body: ExperienceRequest, signal?: AbortSignal) =>

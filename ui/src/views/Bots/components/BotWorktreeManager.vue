@@ -8,7 +8,7 @@ import { dshWorkbenchView, errorMessage } from '@/services/workbench'
 import { worktrees } from '@/services/workbench-worktrees'
 import BotWorktreeResults from './BotWorktreeResults.vue'
 
-const props = defineProps<{stalled?:boolean}>()
+const props = defineProps<{stalled?:boolean; routeEntry?:boolean}>()
 const emit=defineEmits<{changed:[]}>()
 const route = useRoute()
 const router = useRouter()
@@ -34,17 +34,28 @@ async function refresh(release?:string) {
   } catch(e){error.value=errorMessage(e)}
   finally{loading.value=false}
 }
+function restoreTrigger(event: Event) {
+  if (!props.routeEntry) return
+  const trigger = document.getElementById('bot-board-more')
+  if (trigger) {
+    event.preventDefault()
+    trigger.focus({preventScroll:true})
+  }
+}
 function setOpen(next: boolean) {
   open.value = next
-  if (!next && route.query.worktrees) {
+  if (!next && props.routeEntry && route.query.worktrees) {
     const nextQuery = { ...route.query }
     delete nextQuery.worktrees
+    delete nextQuery.overviewTab
     void router.replace({ query: nextQuery })
   }
 }
 watch(
   [() => route.query.worktrees, () => props.stalled, dshWorkbenchView],
   ([flag, stalled, isDsh]) => {
+    if (!props.routeEntry) return
+    if (flag !== '1' || isDsh) open.value = false
     if (flag === '1' && !stalled && !isDsh && !open.value) {
       open.value = true
       void refresh()
@@ -55,17 +66,18 @@ watch(
 </script>
 
 <template>
-  <Button v-if="!dshWorkbenchView" size="sm" variant="outline" class="h-7 text-xs" :disabled="stalled" @click="open=true;refresh()">
+  <Button v-if="!routeEntry && !dshWorkbenchView" size="sm" variant="outline" class="h-7 text-xs" :disabled="stalled" @click="open=true;refresh()">
     <FolderGit2/>工作树管理
   </Button>
   <Sheet :open="open" @update:open="setOpen">
-    <SheetContent side="right" class="delegation-sheet-solid flex flex-col gap-0 p-0 sm:max-w-[680px]">
+    <SheetContent side="right" @close-auto-focus="restoreTrigger" class="delegation-sheet-solid flex flex-col gap-0 p-0 sm:max-w-[680px]">
       <SheetHeader class="border-b px-4 py-3 pe-12 text-start">
         <SheetTitle class="flex items-center gap-2 text-sm">
           工作树管理
           <Button size="sm" variant="ghost" aria-label="刷新工作树" :disabled="loading" @click="refresh()"><RefreshCw :size="14"/></Button>
         </SheetTitle>
-        <SheetDescription v-if="data" class="text-xs">全工作台运行 {{data.occupied}}/4 · 任务工作树 {{data.rows.length}} · 验证工作树 {{data.trials.length}}</SheetDescription>
+        <SheetDescription v-if="!data" class="sr-only">查看工作树占用、任务和验证结果</SheetDescription>
+        <SheetDescription v-else class="text-xs">全工作台运行 {{data.occupied}}/4 · 任务工作树 {{data.rows.length}} · 验证工作树 {{data.trials.length}}</SheetDescription>
       </SheetHeader>
       <div class="flex-1 overflow-y-auto px-4 py-3 text-xs space-y-4">
         <p v-if="error" role="alert" class="text-destructive">{{error}}</p>

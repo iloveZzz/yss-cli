@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import FlowPlayback from '@/components/workflow/FlowPlayback.vue'
+import { localTime } from '@/features/acceptance-board'
 import { ChevronDown } from '@lucide/vue'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { ProgressRun } from '@yss/protocol/board-progress'
@@ -35,6 +37,10 @@ const events = computed(()=>{
     return {key,at:row.at,action:row.action,label:actions[row.action],ids,count:tasks.size,single}
   })
 })
+const replay = computed(() => [...events.value].reverse().map(row => ({
+  key: row.key, label: row.label, time: localTime(row.at),
+  detail: [row.label, row.ids.length + ' 条验收', row.count ? row.count + ' 项任务' : '', row.ids.join('、')].filter(Boolean).join(' · '),
+})))
 const jobs = computed(()=>[...new Map(props.runs.flatMap(r=>r.jobs.filter(j=>j.job).map(j=>[j.job,j.status] as const))).values()])
 const trials = computed(()=>executionStats(props.runs))
 const recorded = computed(() => {
@@ -61,6 +67,7 @@ const stamp = (at:string) => new Date(at).toLocaleString('zh-CN',{hour12:false})
 <template>
   <div class="timeline">
     <header><h3>执行时间线</h3><span v-if="last">执行更新于 {{stamp(last)}}</span></header>
+    <FlowPlayback v-if="replay.length>1" :events="replay" title="验收记录" />
     <ol v-if="events.length">
       <li v-for="item in expanded ? events : events.slice(0,5)" :key="item.key">
         <time :datetime="item.at">{{stamp(item.at)}}</time>

@@ -1,9 +1,21 @@
 <script setup lang="ts">
+import { vFlowChange } from '../../../ui/src/components/workflow/flowChange'
+import BotRunPreview from './BotRunPreview.vue'
+import AssistantControlLinks from '../../../ui/src/views/Bots/components/AssistantControlLinks.vue'
+import AssistantSettingsPreview, { controls, initialSnapshots, isControlPage, policy, type ControlPage, type PreviewDraft, type Snapshot } from './AssistantSettingsPreview.vue'
+import CollaborationArchive from './CollaborationArchive.vue'
+import CollaborationPair from '../../../ui/src/components/workflow/CollaborationPair.vue'
+import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui'
+import { useClauseMenu } from '../../../ui/src/components/workflow/useClauseMenu'
+import RunSummary from '../../../ui/src/components/workflow/RunSummary.vue'
+import RunPlayback from './RunPlayback.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Input } from '@/components/ui/input'
 import {
   ArrowLeft,
+  BookMarked,
   X,
   Hash,
   ArrowUp,
@@ -26,6 +38,8 @@ import {
   MessageSquare,
   Ellipsis,
   FolderOpen,
+  FolderGit2,
+  FilePenLine,
   PanelLeft,
   ChevronLeft,
   ChevronRight,
@@ -46,7 +60,7 @@ import {
   CornerDownRight,
 } from '@lucide/vue'
 import BotSplitter from './BotSplitter.vue'
-import { phase, type Action } from './team'
+import { phase, lead, progress, type Action } from './team'
 import { type Task, digest, lineage, owners, status } from './model'
 import { type Pilot, order } from './pilot'
 import { prior } from './intakeScope'
@@ -75,10 +89,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   back: []
+  board: [actor: string]
   identity: [member: Pilot['member']]
   help: []
   reset: []
-  task: [id: number]
+  task: [id: number, source?: HTMLElement]
   ac: [id: string]
   correct: [reason: string]
   clear: [id: number, who: string]
@@ -89,6 +104,7 @@ const rows = useParticipants(toRef(props, 'tasks'), toRef(props, 'p'))
 const engineer = computed(() => props.p.member === 'engineer')
 const stage = computed(() => order.indexOf(props.p.step))
 type Pane =
+  | ControlPage
   | ''
   | '工作记录'
   | '调研与成果'
@@ -224,15 +240,41 @@ function travel(delta: number) {
   select(hit.id, '会话', hit.who)
 }
 const overview = ref(false)
+const fromChat = ref(false)
 let overviewOffset = 0
 watch(overview, (visible) => {
   if (visible) overviewOffset = detail.value?.scrollTop ?? 0
   else if (pos.value.pane) nextTick(() => detail.value?.scrollTo(0, overviewOffset))
 })
-const delegates = ref(false)
-const filters = ref({ owner: '', project: '', kind: '' })
+const archive = ref<'' | 'history' | 'trees' | 'notes'>('')
+const pastNotes = ref(false)
+const scopeTask = ref(0)
+let fromWork = false
+const { trigger: moreButton, open: moreOpen, choose: chooseMore, closeAutoFocus } = useClauseMenu(mode => {
+  scopeTask.value = 0
+  pastNotes.value = false
+  archive.value = mode === 'trees' || mode === 'notes' ? mode : 'history'
+})
+function caller(t: Task) {
+  if (t.bot?.kind !== '成员委派') return ''
+  return props.tasks.find(parent => parent.id===t.parent && parent.bot)?.owner ?? ''
+}
+const collaborations = computed(() => rows.value.flatMap(r => {
+  const name = caller(r.task)
+  const run = r.runs.at(-1)
+  return name && run ? [{ caller: name, run }] : []
+}))
+function closeArchive() {
+  archive.value = ''
+  const restoreTask = fromWork
+  fromWork = false
+  scopeTask.value = 0
+  if (restoreTask) leave()
+  else void nextTick(() => overviewPanel.value?.querySelector<HTMLElement>('[aria-label="运行看板更多操作"]')?.focus({ preventScroll: true }))
+}
+const filters = ref({ owner: '', project: '', kind: location.hash==='#collaborations' ? '多 Bot 协作' : '' })
 const overviewKind = (t: Task) =>
-  t.bot?.kind === '单聊' ? '助手会话' : channelTopic(t) ? '频道' : '工程交付'
+  caller(t) ? '多 Bot 协作' : t.bot?.kind === '单聊' ? '助手会话' : channelTopic(t) ? '频道' : '工程交付'
 const filtered = computed(() => Object.values(filters.value).some(Boolean))
 const overviewTasks = computed(() => props.tasks.filter((t) => t.bot && t.owner !== '林舟'))
 const overviewOptions = computed(
@@ -258,41 +300,96 @@ const overviewOptions = computed(
       },
     ] as const,
 )
-function matchOverview(t: Task) {
+function matchOverview(t: Task, anyOwner = false) {
   const { owner, project, kind } = filters.value
   return (
-    (!owner || owner === t.owner) &&
+    (anyOwner || !owner || owner === t.owner || owner === caller(t)) &&
     (!project || project === t.bot?.project) &&
     (!kind || kind === overviewKind(t))
   )
 }
+const agents = computed(() => {
+  const available = overviewTasks.value.filter(t=>matchOverview(t,true) && t.owner!=='未配置')
+  return [...new Set(available.flatMap(t=>[t.owner,caller(t)]).filter(Boolean))].map(owner=>{
+    const work=available.filter(t=>t.owner===owner || caller(t)===owner)
+    const requests=props.todos.filter(t=>work.some(w=>w.id===t.task.id))
+    const other=work.filter(t=>!requests.some(a=>a.task.id===t.id))
+    return { id: owner, label: owner, attention: requests.length, running: other.filter(t=>phase(t)!==4).length, recent: other.filter(t=>phase(t)===4).length }
+  })
+})
 const sections = computed(() => {
-  const current = rows.value.filter((r) => r.current && matchOverview(r.task))
+  const current = overviewTasks.value.filter(t=>matchOverview(t)&&!props.todos.some(a=>a.task.id===t.id))
   return [
     {
       id: 'attention',
       label: '待你处理',
       icon: ListChecks,
-      items: props.todos.filter((a) => matchOverview(a.task)).map((a) => ({ task: a.task, title: a.label })),
+      items: props.todos.filter((a) => matchOverview(a.task)).map((a) => ({ task: a.task, title: a.label, state: a.kind, description: status(a.task)+' · '+a.task.title })),
     },
     {
       id: 'running',
       label: '进行中',
       icon: History,
-      items: current.filter((r) => phase(r.task) === 1).map((r) => ({ task: r.task, title: r.task.title })),
+      items: current.filter(t=>phase(t)!==4).map(task => ({ task, title:task.title, state:status(task), description:progress(task) })),
     },
     {
       id: 'recent',
       label: '近期结果',
       icon: CircleCheck,
-      items: current.filter((r) => phase(r.task) === 4).map((r) => ({ task: r.task, title: r.task.title })),
+      items: current.filter(t=>phase(t)===4).map(task => ({ task, title:task.title, state:status(task), description:progress(task) })),
     },
   ]
 })
+const boardItems = computed(() => sections.value.flatMap(section => section.items.map(item => item.task)))
+const transitionKey = computed(() => JSON.stringify(sections.value.map(g => g.items.map(item => item.task.id))))
+const recordKey = ref('')
+const recentRuns = computed(() => boardItems.value.flatMap(t =>
+  rows.value.filter(r => t.id===r.task.id && r.who===t.owner).flatMap(row=>row.runs)))
+const currentRun = computed(() => {
+  if (!recordKey.value) return
+  if (!archive.value) return recentRuns.value.find(run => run.ref === recordKey.value)
+  return rows.value.find(row => caller(row.task) && row.runs.some(run => run.ref === recordKey.value))
+    ?.runs.find(run => run.ref === recordKey.value)
+})
+const attempts = computed(() => {
+  const run = currentRun.value
+  if (!run || !engineer.value || !caller(run.task)) return []
+  // Use the recorded executor, including past handovers. Never mix two people's attempts.
+  return rows.value.find(row => row.task.id === run.task.id && row.who === run.who)?.runs ?? []
+})
+const nearbyRuns = computed(() => archive.value ? [] : recentRuns.value.filter(r =>
+  r.who === currentRun.value?.who && r.ref !== recordKey.value && !attempts.value.includes(r)).slice(-4))
+const recordOf = (t: Task) => recentRuns.value.findLast(r => r.task.id === t.id)
+watch(currentRun, current=>{ if (!current) recordKey.value='' })
+function showRecord(run: Run, chat = false) {
+  if (!mayLeave()) return
+  recordKey.value = ''
+  archive.value = ''
+  select(run.task.id, chat?'会话':'工作记录', run.who, engineer.value && !chat ? run.ref : '')
+}
+function showAssistantBoard() {
+  if (!mayLeave()) return
+  fromChat.value = true
+  filters.value = { owner: who.value, project: '', kind: '' }
+  archive.value = ''
+  popup.value = ''
+  menu.value = false
+  overview.value = true
+  void nextTick(() => {
+    overviewPanel.value?.querySelector<HTMLButtonElement>('[data-return-chat]')?.focus({preventScroll: true})
+  })
+}
+function returnToConversation() {
+  if (!mayLeave()) return
+  pos.value = { ...pos.value, pane: '' }
+  overview.value = false
+  nextTick(() => chat.value?.focus({preventScroll: true}))
+}
 function toggleOverview() {
   if (!mayLeave()) return
   menu.value = false
   popup.value = ''
+  fromChat.value = !overview.value && !!task.value
   overview.value = !overview.value
 }
 function clearFilter() {
@@ -310,7 +407,7 @@ function focusSearch() {
   else if (collapsed.value) manualCollapse.value = false
   nextTick(() => document.querySelector<HTMLInputElement>('.bot-nav-search input')?.focus())
 }
-const channelTopic = (t: Task) => t.bot?.kind === '频道话题' && !t.local
+function channelTopic(t: Task) { return t.bot?.kind === '频道话题' && !t.local }
 const mine = computed(() => rows.value.filter((r) => r.who === who.value))
 const channelTopics = computed(() =>
   rows.value.filter(
@@ -371,6 +468,15 @@ const raw = computed(() => engineer.value && !cleared.value && !!row.value?.runs
 const canCompose = computed(() => raw.value && row.value?.current)
 const hasCanvas = computed(() => raw.value && delivery(taskId.value))
 const settings = computed(() => pos.value.pane === '助手设置' || pos.value.pane === '频道设置')
+const previewDrafts = ref<Record<string, PreviewDraft | undefined>>({})
+const draftFor = (page: string) => JSON.stringify([who.value, page])
+const profiles = ref<Record<string, Snapshot[]>>({})
+const defaults = initialSnapshots()
+const versions = computed(() => profiles.value[who.value] ?? defaults)
+const profile = computed(() => versions.value[0])
+function savePreview(snapshot: Snapshot) {
+  if (engineer.value) profiles.value[who.value] = [snapshot, ...versions.value.slice(0, 20)]
+}
 const hasTopic = computed(() => topicFor(taskId.value) && (!delivery(taskId.value) || canRead(props.p)))
 const avatar = (s: string) => owners[s] || owners['审查 Bot']
 const area = computed(() =>
@@ -418,7 +524,36 @@ function mayLeave() {
 function leave() {
   if (mayLeave()) emit('back')
 }
-defineExpose({ leave, mayLeave })
+const overviewPanel = ref<HTMLElement>()
+function overviewPosition() {
+  return { filters: { ...filters.value }, top: overviewPanel.value?.scrollTop ?? 0, fromChat: fromChat.value, point: { ...pos.value } }
+}
+function restoreOverview(saved: ReturnType<typeof overviewPosition>) {
+  if (saved.fromChat) place(saved.point)
+  fromChat.value = saved.fromChat
+  filters.value = { ...saved.filters }
+  overview.value = true
+  menu.value = false
+  void nextTick(() => {
+    overviewPanel.value?.scrollTo(0, saved.top)
+    overviewPanel.value?.querySelector<HTMLButtonElement>('[data-board-link]')?.focus({ preventScroll: true })
+  })
+}
+const sourceLabel = computed(() => overview.value
+  ? archive.value ? '协作记录' : 'Bot 总览'
+  : pos.value.pane || (channel.value ? '频道会话' : 'Bot 会话'))
+function openRunWork(id: number) {
+  if (fromWork && id === props.entry.id) {
+    recordKey.value = ''
+    closeArchive()
+    return
+  }
+  const row = overviewPanel.value?.querySelector<HTMLElement>(`[data-flow-id="${id}"] [data-open-run]`)
+  recordKey.value = ''
+  archive.value = ''
+  emit('task', id, row ?? overviewPanel.value?.querySelector<HTMLElement>('[data-board-link]') ?? undefined)
+}
+defineExpose({ leave, mayLeave, overviewPosition, restoreOverview, sourceLabel })
 function remember() {
   stack.value.push({
     point: { ...pos.value },
@@ -457,6 +592,16 @@ function place(point: Position, saved?: Visit) {
       detail.value?.scrollTo(0, 0)
       if (point.pane === '工作记录') focusRound()
     }
+    const setting = saved?.focus?.dataset.setting
+    const button = point.pane === '助手设置' && setting
+      ? Array.from(detail.value?.querySelectorAll<HTMLElement>('[data-setting]') ?? []).find(el => el.dataset.setting === setting)
+      : undefined
+    if (button) {
+      const group = button.closest('details')
+      if (group) group.open = true
+      button.focus({ preventScroll: true })
+      return
+    }
     const node =
       saved?.focus?.isConnected && (!point.pane || !narrow.value || dialog.value?.contains(saved.focus))
         ? saved.focus
@@ -486,15 +631,29 @@ function select(id: number, view: BotTab = '会话', person?: string, run = '', 
     round: hit?.ref || '',
     version: hit?.version || (stage.value >= 4 ? 'M2' : 'M1'),
     history: false,
-    pane: view === '会话' ? '' : view,
+    pane: view === '会话' || view === '协作记录' ? '' : view,
   })
 }
 watch(
   () => props.entry.seq,
   () => {
+    fromWork = props.entry.tab === '协作记录' && !!props.entry.id
+    if (fromWork && overview.value) {
+      scopeTask.value = props.entry.id
+      archive.value = 'history'
+      return
+    }
     query.value = ''
     popup.value = ''
-    select(props.entry.id, props.entry.tab, undefined, props.entry.run)
+    fromChat.value = false
+    select(props.entry.id || 51, props.entry.tab, undefined, props.entry.run)
+    if (props.entry.seq === 0 && location.hash === '#assistant-settings' && task.value && !channel.value) pane('助手设置')
+    archive.value = ''
+    if (props.entry.tab === '协作记录') {
+      overview.value = true
+      scopeTask.value = props.entry.id
+      archive.value = 'history'
+    } else if (!props.entry.id) overview.value = true
   },
   { immediate: true },
 )
@@ -591,7 +750,7 @@ watch(
 )
 function escape(e: KeyboardEvent) {
   if (e.key !== 'Escape' || e.defaultPrevented) return
-  if (props.covered) return
+  if (props.covered || recordKey.value || archive.value || moreOpen.value) return
   if (popup.value) popup.value = ''
   else if (confirm.value) confirm.value = ''
   else if (menu.value) menu.value = false
@@ -988,34 +1147,32 @@ const ask = computed(
     </component>
     <BotSplitter v-if="!phone && !collapsed" side="nav" v-model="sideWidths.nav" />
     <div v-if="overview" class="b20-main bot-pane bot-pane-main" :inert="phone && menu">
-      <div class="bot-overview-scroll">
+      <div ref="overviewPanel" class="bot-overview-scroll">
         <div class="bot-overview-page">
           <header class="bot-overview-heading">
-            <h2>总览</h2>
-            <div class="bot-overview-recent-tabs">
-              <button
-                data-slot="bot-control"
-                type="button"
-                class="bot-overview-recent-tab"
-                :aria-pressed="!delegates"
-                :data-active="!delegates || undefined"
-                @click="delegates = false"
-              >
-                总览待办
-              </button>
-              <button
-                data-slot="bot-control"
-                type="button"
-                class="bot-overview-recent-tab"
-                :aria-pressed="delegates"
-                :data-active="delegates || undefined"
-                @click="delegates = true"
-              >
-                <ListTree />跨 Bot 委派记录
-              </button>
+            <div>
+              <h2>运行看板</h2>
             </div>
+            <Button v-if="fromChat" data-return-chat size="sm" variant="ghost" @click="returnToConversation">返回原会话</Button>
+            <Button data-board-link style="margin-inline-start:auto" variant="ghost" size="sm" @click="mayLeave() && emit('board',filters.owner==='未配置'?'':filters.owner)">{{filters.owner && filters.owner!=='未配置'?'看此助手的任务':'查看任务看板'}}<ArrowUpRight/></Button>
+            <DropdownMenuRoot v-model:open="moreOpen" :modal="false">
+              <DropdownMenuTrigger ref="moreButton" data-slot="dropdown-menu-trigger" class="clause-actions is-icon"
+                aria-label="运行看板更多操作" title="更多"><Ellipsis /></DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent class="clause-action-menu" data-slot="dropdown-menu-content"
+                  align="end" :collision-padding="8" :side-offset="5" hide-when-detached @close-auto-focus="closeAutoFocus">
+                  <DropdownMenuItem data-slot="dropdown-menu-item" @select="chooseMore('history')"><History />协作记录</DropdownMenuItem>
+                  <DropdownMenuItem v-if="engineer" data-slot="dropdown-menu-item" @select="chooseMore('notes')"><FilePenLine />会话补充</DropdownMenuItem>
+                  <DropdownMenuItem v-if="engineer" data-slot="dropdown-menu-item" @select="chooseMore('trees')"><FolderGit2 />工作树管理</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
           </header>
-          <div v-if="!delegates" class="bot-overview-filters">
+          <RunSummary class="p4-people" :bots="agents" :selected="filters.owner || 'all'"
+            @select="value=>filters.owner=value==='all'?'':value">
+            <template #avatar="{bot}"><img :src="avatar(bot.id)" alt="" width="30" height="30" /></template>
+          </RunSummary>
+          <div class="bot-overview-filters">
             <div class="bot-overview-filter-title"><SlidersHorizontal />筛选</div>
             <div class="bot-overview-filter-grid">
               <select
@@ -1034,12 +1191,30 @@ const ask = computed(
                 >匹配 {{ sections.reduce((count, s) => count + s.items.length, 0) }} 项（待办
                 {{ sections[0].items.length }}）</span
               >
+              <Button v-if="filters.kind==='多 Bot 协作'" variant="ghost" @click="chooseMore('history')"><History />全部协作记录</Button>
               <Button variant="ghost" @click="filters = { owner: '', project: '', kind: '' }"
                 >清除筛选</Button
               >
             </div>
           </div>
-          <div v-if="!delegates" class="bot-overview-board">
+          <Sheet v-if="archive==='notes'" :open="true" @update:open="!$event && closeArchive()">
+            <SheetContent class="collab-archive">
+              <SheetHeader>
+                <SheetTitle><FilePenLine />会话补充</SheetTitle>
+                <SheetDescription>在原话题追加说明。这里可以查阅和处理已保留的补充。</SheetDescription>
+              </SheetHeader>
+              <div class="px-4 text-sm">
+                <Button size="sm" variant="ghost" :aria-pressed="pastNotes" @click="pastNotes=!pastNotes">{{pastNotes?'返回待处理':'查看已采用和已撤回'}}</Button>
+                <p class="mt-3 text-muted-foreground" role="status">{{pastNotes?'暂无已采用或已撤回的补充。':'暂无补充记录。'}}</p>
+              </div>
+            </SheetContent>
+          </Sheet>
+          <CollaborationArchive v-else-if="archive" :trees="archive==='trees'" :history="collaborations" :shared="!engineer"
+            :focus="scopeTask" @clear="scopeTask=0" @close="closeArchive" @select="recordKey=$event.ref" />
+          <BotRunPreview :caller="currentRun ? caller(currentRun.task) : ''" :current="currentRun" :nearby="nearbyRuns" :attempts="attempts" :pilot="p" :result="currentRun ? engineer && !p.trail.cleared.includes(chatId(currentRun.task.id,currentRun.who)) ? currentRun.result : sharedProgress(currentRun) : ''"
+            @select="recordKey=$event" @close="recordKey=''" @work="openRunWork"
+            @chat="showRecord($event,true)" @record="showRecord($event)" />
+          <div class="bot-overview-board" v-flow-change="transitionKey" data-flow-contained>
             <section v-for="group in sections" :key="group.id" class="bot-overview-section">
               <h3 class="bot-overview-section-heading">
                 <span class="bot-overview-section-icon" :data-section="group.id"
@@ -1047,34 +1222,45 @@ const ask = computed(
                 >{{ group.label }}<span class="bot-overview-section-count">{{ group.items.length }}</span>
               </h3>
               <ul class="bot-overview-list">
-                <li v-for="item in group.items" :key="item.task.id + item.title" class="bot-overview-row">
+                <li v-for="item in group.items" :key="item.task.id + item.title" class="bot-overview-row" :data-flow-id="item.task.id" :data-flow-stage="group.id">
                   <button
                     data-slot="bot-control"
                     type="button"
                     class="bot-overview-row-content"
                     @click="
-                      group.id === 'attention'
+                      caller(item.task) && recordOf(item.task)
+                        ? recordKey=recordOf(item.task)!.ref
+                        : group.id === 'attention'
                         ? emit('task', item.task.id)
                         : switchTopic(item.task.id, item.task.owner)
                     "
                   >
-                    <span>{{ item.title }}</span><small>#{{ item.task.id }} · {{ item.task.owner }}</small>
+                    <header class="bot-overview-card-header">
+                      <CollaborationPair v-if="caller(item.task)" :caller="caller(item.task)" :callee="item.task.owner"
+                        :moving="group.id==='running' && phase(item.task)===1">
+                        <template #caller><img :src="avatar(caller(item.task))" alt="" width="23" height="23" /></template>
+                        <template #callee><img :src="avatar(item.task.owner)" alt="" width="23" height="23" /></template>
+                      </CollaborationPair>
+                      <img v-else-if="item.task.owner!=='未配置'" :src="avatar(item.task.owner)" alt="" width="28" height="28" />
+                      <div v-if="!caller(item.task)"><strong>{{item.task.owner}}</strong><span class="muted">{{overviewKind(item.task)}}</span></div>
+                      <span class="bot-overview-status" :data-tone="/失败|超时|中断/.test(status(item.task))?'failure':group.id==='attention'?'attention':group.id==='running'?'running':'neutral'">{{item.state}}</span>
+                    </header>
+                    <div class="bot-overview-row-copy">
+                      <h4>{{ item.title }}</h4>
+                      <p v-if="item.description && item.description!==item.title">{{ item.description }}</p>
+                    </div>
+                    <div class="bot-overview-row-meta"><span>#{{item.task.id}}</span><span>{{item.task.bot?.project}}</span><time>{{item.task.when}}</time></div>
+                    <span v-if="caller(item.task) && recordOf(item.task)" class="bot-overview-row-action" data-open-run>协作详情 <ArrowUpRight /></span>
                   </button>
+                  <div class="p4-summary">
+                    <small>{{lead(item.task)}}负责</small>
+                    <Button v-if="!caller(item.task) && recordOf(item.task)" variant="ghost" data-open-run @click="recordKey=recordOf(item.task)?.ref || ''">本轮详情</Button>
+                    <Button v-if="group.id!=='attention' || caller(item.task)" variant="ghost" @click="emit('task',item.task.id)">原任务</Button>
+                  </div>
                 </li>
               </ul>
               <p class="bt-note" v-if="!group.items.length">暂无事项</p>
             </section>
-          </div>
-          <div v-else class="options23">
-            <Button
-              variant="ghost"
-              v-for="r in rows.filter((item) => item.task.bot?.kind === '成员委派')"
-              :key="r.who + r.task.id"
-              @click="select(r.task.id, '工作记录', r.who)"
-              ><img :src="avatar(r.who)" alt="" /><span
-                >#{{ r.task.id }} {{ r.task.title }}<small>{{ r.who }} · {{ r.state }}</small></span
-              ><ChevronRight
-            /></Button>
           </div>
         </div>
       </div>
@@ -1341,7 +1527,7 @@ const ask = computed(
     >
       <div class="b20-panelhead">
         <Button
-          v-if="previous?.pane && !returnLabel"
+          v-if="previous?.pane && !returnLabel && !isControlPage(pos.pane)"
           variant="ghost"
           :aria-label="returnLabel || '上一步'"
           @click="back()"
@@ -1362,7 +1548,7 @@ const ask = computed(
         <Button variant="ghost" aria-label="关闭详情" @click="close"><X /></Button>
       </div>
       <div class="b20-body" ref="detail" tabindex="-1">
-        <div class="b20-owner" v-if="!settings && !['委派', '阅读设置', '输入快捷键'].includes(pos.pane)">
+        <div class="b20-owner" v-if="!settings && !isControlPage(pos.pane) && !['委派', '阅读设置', '输入快捷键'].includes(pos.pane)">
           <template v-if="pos.pane === '联调证据'"
             ><img :src="avatar('测试 Bot')" alt="" />#53 · 测试 Bot
             <small>来自 #{{ taskId }} 的引用</small></template
@@ -1381,7 +1567,55 @@ const ask = computed(
           @click="pane('工作记录')"
           ><History />打开工作记录</Button
         >
-        <section class="options23 settings-list23" v-if="settings">
+        <AssistantSettingsPreview v-if="isControlPage(pos.pane)" :key="draftFor(pos.pane)" v-model:pending="previewDrafts[draftFor(pos.pane)]"
+          :page="pos.pane" :who="who" :project="task.bot?.project || '当前工程'" :versions="versions"
+          :assistants="overviewOptions[0].values" :editable="engineer" @save="savePreview" />
+        <section v-else-if="settings && !channel" class="bot-assistant-options">
+          <Button variant="ghost" class="bot-setting-entry" data-setting="basic" @click="pane('基础与模型')">
+            <span class="bot-setting-icon"><SlidersHorizontal /></span>基础与模型<span class="muted ms-auto">本地模拟</span><ChevronRight />
+          </Button>
+          <Button v-if="overviewOptions[0].values.includes(who)" variant="ghost" class="bot-setting-entry" data-setting="activity" @click="showAssistantBoard">
+            <span class="bot-setting-icon"><LayoutDashboard /></span>运行看板<span class="muted ms-auto">{{ who }}</span><ArrowUpRight />
+          </Button>
+          <details class="bot-setting-group">
+            <summary class="bot-setting-entry flex items-center list-none cursor-pointer">
+              <span class="bot-setting-icon"><FileText /></span>职责与技能<span class="muted ms-auto">{{ raw ? '任务与技能' : '任务范围' }}</span><ChevronRight />
+            </summary>
+            <Button variant="ghost" class="bot-setting-entry" data-setting="duty" @click="pane('交付要求')">
+              <FileText />交付要求<ChevronRight class="ms-auto" />
+            </Button>
+            <Button v-if="raw" variant="ghost" class="bot-setting-entry" data-setting="skills" @click="pane('技能')">
+              <WandSparkles />技能<ChevronRight class="ms-auto" />
+            </Button>
+          </details>
+          <details class="bot-setting-group">
+            <summary class="bot-setting-entry flex items-center list-none cursor-pointer">
+              <span class="bot-setting-icon"><FolderOpen /></span>工作范围<span class="muted ms-auto">{{ task.bot?.project }}</span><ChevronRight />
+            </summary>
+            <Button variant="ghost" class="bot-setting-entry" data-setting="runtime" @click="pane('运行设置')">
+              <ShieldCheck />运行设置<ChevronRight class="ms-auto" />
+            </Button>
+          </details>
+          <Button variant="ghost" class="bot-setting-entry" data-setting="memory" @click="pane('记忆与偏好')">
+            <span class="bot-setting-icon"><BookMarked /></span>记忆与偏好<span class="muted ms-auto">{{ profile.memory ? '已启用' : '已暂停' }}</span><ChevronRight />
+          </Button>
+          <AssistantControlLinks :delegation="policy(profile)" :desktop="profile.desktop" :revision="'修订 ' + profile.revision"
+            :delegation-draft="!!previewDrafts[draftFor(controls.delegation)]" :desktop-draft="!!previewDrafts[draftFor(controls.guiControl)]"
+            @open="pane(controls[$event])" />
+          <details class="bot-setting-group">
+            <summary class="bot-setting-entry flex items-center list-none cursor-pointer">
+              <span class="bot-setting-icon"><MessageSquare /></span>会话操作<ChevronRight class="ms-auto" />
+            </summary>
+            <Button variant="ghost" class="bot-setting-entry" data-setting="records" @click="pane('工作记录')">
+              <History />打开工作记录<ChevronRight class="ms-auto" />
+            </Button>
+            <Button variant="ghost" class="bot-setting-entry" data-setting="handoff" @click="pane('委派')">
+              <ListTree />本轮委派<ChevronRight class="ms-auto" />
+            </Button>
+            <Button v-if="raw" variant="ghost" class="bot-setting-entry" @click="confirm='clear'"><Eraser />清空会话</Button>
+          </details>
+        </section>
+        <section class="options23 settings-list23" v-else-if="settings">
           <Button variant="ghost" @click="pane('运行设置')"
             ><ShieldCheck />运行设置<small class="truncate">{{ task.bot?.project }}</small
             ><ChevronRight
@@ -1502,6 +1736,7 @@ const ask = computed(
             <p>{{ engineer ? r.result : sharedProgress(r) }}</p>
             <template v-if="engineer && selected === r"
               ><small>{{ r.skill || '工程核对' }} · {{ r.who }} · 模拟追踪</small>
+              <RunPlayback :p="p" :items="[r.task]" :run="r" />
               <ol class="bt-log">
                 <li v-for="(line, i) in r.detail" :key="i">{{ line }}</li>
               </ol>

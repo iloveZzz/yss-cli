@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StepPath from '../../../ui/src/components/workflow/StepPath.vue'
 import { ref, computed, watch, nextTick } from 'vue'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
@@ -280,11 +281,7 @@ function proceed() {
 </script>
 <template>
   <div class="acb-scroll intake compose-body" ref="body" tabindex="-1">
-    <div class="acb-line intake-steps" aria-label="交办步骤">
-      <span :class="{ accent: !review }">填写任务</span><ChevronRight /><span :class="{ accent: review }"
-        >确认安排</span
-      >
-    </div>
+    <StepPath title="交办步骤" :current="review ? 2 : 1" :labels="['填写任务','确认安排']" />
     <template v-if="!review">
       <div v-if="!selected" class="quickmsgs">
         <Button

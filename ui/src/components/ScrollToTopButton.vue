@@ -84,7 +84,8 @@ function scrollToTop() {
 <style scoped>
 .scroll-to-top {
   position: fixed;
-  inset-block-end: 20px;
+  --edge-gap: 20px;
+  inset-block-end: var(--edge-gap);
   inset-inline-end: 20px;
   z-index: 35;
   gap: 5px;
@@ -112,11 +113,17 @@ function scrollToTop() {
 
 @media (width < 720px) {
   .scroll-to-top {
-    inset-block-end: 14px;
+    --edge-gap: 14px;
     inset-inline-end: 14px;
     min-height: 40px;
     height: 40px;
   }
+}
+
+/* Sticky actions can wrap on small screens or at a high interface zoom. */
+.scroll-to-top:not(.scroll-to-top-local) {
+  inset-block-end: calc(var(--scroll-dock-fallback, 0px) + var(--edge-gap));
+  inset-block-end: calc(anchor-size(--workbench-scroll-dock height, 0px) + var(--edge-gap));
 }
 
 @media (forced-colors: active) {

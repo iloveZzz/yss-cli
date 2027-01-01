@@ -1,22 +1,34 @@
 <script setup lang="ts">
-import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui'
-import { Ellipsis } from '@lucide/vue'
+import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from 'reka-ui'
+import { Bot, Ellipsis, FilePenLine, NotebookPen, UserRoundCheck } from '@lucide/vue'
+import { useClauseMenu } from '../../../ui/src/components/workflow/useClauseMenu'
+
 defineProps<{ id: string }>()
 const emit = defineEmits<{ choose: [mode: string] }>()
+const actions = [
+  { key: 'start', label: '我来处理或续办', icon: UserRoundCheck },
+  { key: 'order', label: '交给 Bot', icon: Bot },
+  { key: 'plan', label: '编辑个人计划', icon: NotebookPen },
+  { key: 'brief', label: '准备 Bot 草稿', icon: FilePenLine },
+]
+const { trigger, open, choose, closeAutoFocus } = useClauseMenu(key => emit('choose', key))
 </script>
 <template>
-  <DropdownMenuRoot :modal="false">
-    <DropdownMenuTrigger :aria-label="id + ' 快捷操作'"><Ellipsis /></DropdownMenuTrigger>
+  <DropdownMenuRoot v-model:open="open" :modal="false">
+    <DropdownMenuTrigger ref="trigger" data-slot="dropdown-menu-trigger" class="clause-actions is-icon"
+      :aria-label="id + ' 快捷操作'" title="更多操作">
+      <Ellipsis aria-hidden="true" />
+    </DropdownMenuTrigger>
     <DropdownMenuPortal>
-      <DropdownMenuContent class="quick22" :collision-padding="8" align="end">
-        <DropdownMenuItem v-for="(label,key) in {start:'我来处理或续办',order:'交给 Bot',plan:'编辑个人计划',brief:'准备 Bot 草稿'}" :key="key"
-          @select="emit('choose', key)">{{ label }}</DropdownMenuItem>
+      <DropdownMenuContent class="clause-action-menu" data-slot="dropdown-menu-content"
+        :collision-padding="8" :side-offset="5" align="end" hide-when-detached @close-auto-focus="closeAutoFocus">
+        <template v-for="action in actions" :key="action.key">
+          <DropdownMenuSeparator v-if="action.key === 'plan'" class="clause-divider" />
+          <DropdownMenuItem data-slot="dropdown-menu-item" @select="choose(action.key)">
+            <component :is="action.icon" aria-hidden="true" />{{ action.label }}
+          </DropdownMenuItem>
+        </template>
       </DropdownMenuContent>
     </DropdownMenuPortal>
   </DropdownMenuRoot>
 </template>
-<style scoped>
-.quick22 { position:relative; z-index:100; font-size:13px; padding:4px; background:var(--popover,white); color:var(--popover-foreground); border:1px solid var(--border); border-radius:8px; box-shadow:0 5px 18px #0002 }
-.quick22 > div { padding:8px 14px; cursor:pointer; border-radius:4px }
-.quick22 > div[data-highlighted] { background:var(--muted); outline:none }
-</style>

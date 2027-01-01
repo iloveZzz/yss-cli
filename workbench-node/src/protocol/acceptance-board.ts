@@ -1,4 +1,6 @@
 /** Shared projections. Never include chat, raw reports, credentials or tool input. */
+import type { BotAvatarChoice } from './bot-avatar.js'
+
 export type Stage = '待开始' | '进行中' | '等待中' | '待确认' | '已结束'
 export type Result = '成功' | '取消' | '未达成'
 export type Access = 'view' | 'manage' | 'report' | 'decide' | 'accept'
@@ -260,6 +262,7 @@ export type BoardChannel = {
   members: {
     id: string
     name: string
+    avatar?: BotAvatarChoice
     duty: string
     project: string
     skills: string[]
@@ -285,6 +288,20 @@ export function precheckWindow(batches:PrecheckBatch[]) {
     unknown:batches.filter(b=>b.assistants===undefined).length,
     extra:batches.reduce((sum,b)=>sum+b.extra,0)}
 }
+/** Read-only, permission-filtered pointer back to a single originating round. */
+export type BoardRound = {
+  /** Original managed acceptance job, not a user-dispatched task attempt. */
+  verification?: { run: string; clause: string; stage: string; structured: boolean }
+  identity: string
+  team: string
+  task: Pick<Work, 'id' | 'number' | 'title' | 'stage' | 'result' | 'blocked' | 'next' | 'owner'>
+  attempt: Pick<Attempt, 'job' | 'conversation' | 'bot' | 'at' | 'permission' | 'skills'>
+  ordinal: number
+  edition?: { version: string; clauses: string[] }
+  observations: Pick<Proof, 'id' | 'at' | 'kind' | 'scenario' | 'result'>[]
+  decisions: Pick<Decision, 'id' | 'revision' | 'input' | 'at' | 'expires' | 'answeredAt' | 'receivedAt' | 'invalid' | 'reuseAfterExit'>[]
+}
+
 export type BoardSnapshot = {
   prechecks?: PrecheckBatch[]
   actor: string

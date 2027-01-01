@@ -17,9 +17,9 @@ export function assigned(d: Decision, b: BoardSnapshot) {
     m.id === b.actor && m.roles.includes(d.review ? 'accept' : 'decide'))
 }
 
-export function actionable(t: Work, d: Decision, b: BoardSnapshot) {
+export function actionable(t: Work, d: Decision, b: BoardSnapshot, now = Date.now()) {
   return assigned(d, b) && !d.answer && !d.receivedAt && !t.blocked && !t.unsynced && t.stage !== '已结束' &&
-    (!d.expires || Date.parse(d.expires) > Date.now())
+    (!d.expires || Date.parse(d.expires) > now)
 }
 
 export function receipt(d: Decision) {

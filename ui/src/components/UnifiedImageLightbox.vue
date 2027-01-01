@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { layoutZoom } from '@/lib/layout-geometry'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, Loader2, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from '@lucide/vue'
 import {
   downloadBlobSafely,
@@ -11,6 +11,10 @@ import {
 } from '@/services/workbench-media'
 
 const lightbox = useImageLightbox()
+const backdrop = useTemplateRef<HTMLElement>('backdrop')
+watch(lightbox.isOpen, open => {
+  if (open) backdrop.value?.querySelector<HTMLButtonElement>('.yss-lb-close')?.focus({ preventScroll: true })
+}, { flush: 'post' })
 const currentItem = computed(() => lightbox.items.value[lightbox.index.value] ?? null)
 const totalCount = computed(() => lightbox.items.value.length)
 
@@ -30,6 +34,7 @@ const currentContentType = ref<string>('')
 const displayUrl = ref<string | null>(null)
 const saveFeedback = ref<string | null>(null)
 let activeAbort: AbortController | null = null
+let ownedObjectUrl: string | undefined
 let saveTimer: number | null = null
 
 function resetTransform(): void {
@@ -39,9 +44,8 @@ function resetTransform(): void {
 }
 
 function revokeDisplay(): void {
-  if (displayUrl.value && !currentItem.value?.directBlobUrl) {
-    URL.revokeObjectURL(displayUrl.value)
-  }
+  if (ownedObjectUrl) URL.revokeObjectURL(ownedObjectUrl)
+  ownedObjectUrl = undefined
   displayUrl.value = null
   currentBlob.value = null
   currentContentType.value = ''
@@ -50,6 +54,9 @@ function revokeDisplay(): void {
 async function loadCurrent(): Promise<void> {
   const item = currentItem.value
   activeAbort?.abort()
+  activeAbort = null
+  loading.value = false
+  dragging.value = false
   revokeDisplay()
   resetTransform()
   errorText.value = null
@@ -59,18 +66,21 @@ async function loadCurrent(): Promise<void> {
     displayUrl.value = item.url
     return
   }
-  activeAbort = new AbortController()
+  const controller = new AbortController()
+  activeAbort = controller
   loading.value = true
   try {
-    const { blob, contentType } = await fetchAuthenticatedMediaBlob(item.url, activeAbort.signal)
+    const { blob, contentType } = await fetchAuthenticatedMediaBlob(item.url, controller.signal)
+    if (controller.signal.aborted) return
     currentBlob.value = blob
     currentContentType.value = contentType
-    displayUrl.value = URL.createObjectURL(blob)
+    ownedObjectUrl = URL.createObjectURL(blob)
+    displayUrl.value = ownedObjectUrl
   } catch (err) {
-    if ((err as Error)?.name === 'AbortError') return
+    if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return
     errorText.value = err instanceof Error ? err.message : '图片加载失败'
   } finally {
-    loading.value = false
+    if (activeAbort === controller) loading.value = false
   }
 }
 
@@ -151,11 +161,12 @@ async function handleSave(): Promise<void> {
       }
     }
     downloadBlobSafely(blob, item.name, contentType)
+    if (!lightbox.isOpen.value || currentItem.value !== item) return
     saveFeedback.value = '已触发保存'
     if (saveTimer) window.clearTimeout(saveTimer)
     saveTimer = window.setTimeout(() => { saveFeedback.value = null }, 2200)
   } catch {
-    saveFeedback.value = '保存失败'
+    if (lightbox.isOpen.value && currentItem.value === item) saveFeedback.value = '保存失败'
   }
 }
 
@@ -168,6 +179,16 @@ function onWindowKeydown(event: KeyboardEvent): void {
     lightbox.close()
     return
   }
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key === 'Tab' && backdrop.value) {
+    const buttons = [...backdrop.value.querySelectorAll<HTMLButtonElement>('button:enabled')]
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    const next = index < 0 ? 0 : (index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    buttons[next]?.focus({ preventScroll: true })
+    return
+  }
   if (event.key === 'ArrowLeft') {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -177,12 +198,15 @@ function onWindowKeydown(event: KeyboardEvent): void {
     event.stopImmediatePropagation()
     lightbox.next()
   } else if (event.key === '+' || event.key === '=') {
+    event.stopImmediatePropagation()
     event.preventDefault()
     zoomIn()
   } else if (event.key === '-') {
+    event.stopImmediatePropagation()
     event.preventDefault()
     zoomOut()
   } else if (event.key === '0') {
+    event.stopImmediatePropagation()
     event.preventDefault()
     resetTransform()
   }
@@ -205,6 +229,7 @@ onBeforeUnmount(() => {
     <Transition name="workbench-surface">
       <div
         v-if="lightbox.isOpen.value && currentItem"
+        ref="backdrop"
         class="yss-lightbox-backdrop"
         role="dialog"
         aria-modal="true"
@@ -237,7 +262,7 @@ onBeforeUnmount(() => {
             </button>
             <button type="button" class="yss-lb-btn" aria-label="保存图片" @click="handleSave">
               <Download :size="15" />
-              <span class="yss-lb-btn-text">{{ saveFeedback || '保存图片' }}</span>
+              <span class="yss-lb-btn-text" aria-live="polite">{{ saveFeedback || '保存图片' }}</span>
             </button>
             <button type="button" class="yss-lb-btn yss-lb-close" aria-label="关闭灯箱" @click="lightbox.close()">
               <X :size="18" />
@@ -309,6 +334,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .yss-lightbox-backdrop {
+  container: lightbox / inline-size;
   position: fixed;
   inset: 0;
   z-index: 90;
@@ -320,6 +346,7 @@ onBeforeUnmount(() => {
 }
 .yss-lightbox-topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -329,6 +356,8 @@ onBeforeUnmount(() => {
 }
 .yss-lightbox-counter {
   display: flex;
+  flex-wrap: wrap;
+  white-space: nowrap;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -360,6 +389,8 @@ onBeforeUnmount(() => {
 }
 .yss-lightbox-actions {
   display: flex;
+  flex-wrap: wrap;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
 }
@@ -392,6 +423,7 @@ onBeforeUnmount(() => {
   padding: 0 7px;
 }
 .yss-lightbox-stage {
+  container-type: size;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -416,8 +448,8 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 .yss-lightbox-img {
-  max-width: calc(100vw - 120px);
-  max-height: calc(100vh - 150px);
+  max-width: 100cqw;
+  max-height: 100cqh;
   object-fit: contain;
   border-radius: 6px;
   transition: transform 90ms ease-out;
@@ -474,6 +506,25 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@container lightbox (width < 600px) {
+  .yss-lightbox-topbar { padding: 8px 10px; gap: 6px; }
+  .yss-lightbox-actions { width: 100%; gap: 4px; }
+  .yss-lb-btn { height: 34px; justify-content: center; padding: 0 7px; }
+  .yss-lb-close { margin-inline-start: auto; }
+  .yss-lightbox-stage { padding: 10px; }
+  .yss-lightbox-stage:has(.yss-lb-nav) { padding-inline: 40px; }
+  .yss-lb-nav { width: 32px; height: 32px; }
+  .yss-lb-nav.is-prev { left: 4px; }
+  .yss-lb-nav.is-next { right: 4px; }
+  .yss-lightbox-meta { padding: 8px; gap: 4px 10px; overflow-wrap: anywhere; }
+}
+@container lightbox (width < 332px) {
+  .yss-lb-btn { padding-inline: 5px; }
+  .yss-lb-btn-text { font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .yss-lightbox-img { transition: none; }
 }
 .spin {
   animation: yss-lb-spin 1s linear infinite;

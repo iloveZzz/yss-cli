@@ -1,6 +1,8 @@
-import { computed, nextTick, onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import { useDebounceFn, useEventListener } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
+import { taskBoardLocation } from '@/features/acceptance-board'
+import type { BoardRound } from '@/services/acceptance-board'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { ApiError, errorMessage, expired } from '@/services/workbench'
 import {
@@ -23,7 +25,7 @@ import {
   type OverviewFilters,
   type OverviewPosition,
 } from '@/domains/bot'
-import { activeOverviewSessions } from '../schemas/overview-filter'
+import { activeOverviewSessions, mergeRuns } from '../schemas/overview-filter'
 import { useBotLifecycleActions } from './useBotLifecycleActions'
 
 export interface OverviewPanelHandle {
@@ -82,7 +84,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
   let overviewReader: AbortController | undefined
   let disposed = false
 
-  const overviewItems = computed<BotOverviewItem[]>(() => {
+  const ordinaryItems = computed<BotOverviewItem[]>(() => {
     const snapshot = overviewSnapshot.value
     if (!snapshot) return []
     const rows = [...snapshot.items]
@@ -128,10 +130,13 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     return [...attention, ...rows.filter(row => row.section !== 'attention')]
   })
 
+  const overviewItems = computed(() => mergeRuns(ordinaryItems.value, overviewSnapshot.value?.collaborations))
   const attentionItems = computed(() => overviewItems.value.filter(item => item.section === 'attention'))
   const reminderItems = computed(() => {
     const dismissedLocal = new Set(overviewSnapshot.value?.dismissedLocalReminderIds)
-    return attentionItems.value.flatMap(row => {
+    // Card deduplication must not consume an ordinary round's reminder or unlock its session.
+    return ordinaryItems.value.flatMap(row => {
+      if (row.section !== 'attention') return []
       const ids = row.reminderIds
       if (!ids) return [row] // Older services support viewing only.
       if (!ids.length || (row.localOnly && dismissedLocal.has(ids[0]!))) return []
@@ -143,7 +148,7 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     })
   })
   const overviewTotalAttention = computed(() => overviewSnapshot.value ? attentionItems.value.length : null)
-  const busyOverviewSessions = computed(() => new Set(overviewItems.value.flatMap(row =>
+  const busyOverviewSessions = computed(() => new Set(ordinaryItems.value.flatMap(row =>
     row.target.kind === 'conversation' && ['queued', 'preparing', 'running', 'answer', 'stop', 'receipt'].includes(row.stateCode)
       ? [row.target.conversationId] : [])))
 
@@ -191,6 +196,21 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     await refreshOverview(true)
   }
 
+  // A return from another view loads the directory independently. Wait for
+  // its visibility filter before falling back to a section with no cards.
+  const returning = shallowRef<{ path: string; position: number; saved: OverviewPosition }>()
+  watch([returning, deps.catalog, deps.overviewRef, () => route.fullPath, expired], ([entry, catalog, panel]) => {
+    if (!entry) return
+    if (expired.value || entry.path !== route.fullPath || entry.position !== window.history.state?.position) {
+      returning.value = undefined
+      return
+    }
+    if (!panel || !catalog) return
+    returning.value = undefined
+    window.history.replaceState({ ...window.history.state, botOverview: undefined }, '')
+    panel.focusPosition(entry.saved.section, entry.saved.trigger, entry.saved)
+  }, { flush: 'post' })
+
   async function focusOverview() {
     if (!isOverview.value) return
     const path = route.fullPath
@@ -199,15 +219,22 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     if (saved) {
       overviewFilters.value = saved.filters
       recentTab.value = saved.recentTab ?? 'active'
+    } else {
+      const assistant = window.history.state?.overviewAssistant
+      // A reload resolves the catalog after routing. Keep the exact filter until
+      // the user clears it, even when this assistant is no longer available.
+      if (typeof assistant === 'string' && assistant && assistant !== 'all') {
+        overviewFilters.value = { bot: assistant, project: 'all', kind: 'all' }
+        recentTab.value = 'active'
+      }
     }
     const query = route.query.section
     const section = query === 'attention' || query === 'running' || query === 'recent' ? query : undefined
     await refreshOverview(true)
     await nextTick()
-    if (expired.value || route.fullPath !== path || window.history.state?.position !== position || !deps.overviewRef.value) return
+    if (expired.value || route.fullPath !== path || window.history.state?.position !== position) return
     if (saved) {
-      window.history.replaceState({ ...window.history.state, botOverview: undefined }, '')
-      deps.overviewRef.value?.focusPosition(saved.section, saved.trigger, saved)
+      returning.value = { path, position, saved }
     } else if (query === 'restart-watchers') {
       deps.overviewRef.value?.focusPosition(undefined, 'bot-overview-restart-watchers')
     } else if (section) deps.overviewRef.value?.focusPosition(section)
@@ -224,13 +251,40 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     else if (section) deps.overviewRef.value?.focusPosition(section)
   }
 
-  async function openOverviewTarget(target: BotOverviewTarget, trigger: string, section?: BotOverviewSection) {
+  function rememberLocation(trigger: string, section?: BotOverviewSection) {
     const saved: OverviewPosition = {
       filters: { ...overviewFilters.value }, ...(deps.overviewRef.value?.readScroll() ?? { scroll: 0 }),
       section, trigger, recentTab: recentTab.value,
     }
     window.history.replaceState({ ...window.history.state, botOverview: saved }, '')
     rememberOverviewPosition(saved)
+  }
+
+  async function openAssistantBoard(bot: string) {
+    if (expired.value || !deps.selected.value ||
+      !deps.catalog.value?.catalog.assistants.some(a => a.id === bot && !a.archived)) return
+    deps.onNavigate?.()
+    void deps.saveDraft(deps.selected.value)
+    await router.push({ name: 'workbench-bots', state: { overviewAssistant: bot } })
+  }
+
+  async function openOverviewBoard() {
+    const { bot } = overviewFilters.value
+    rememberLocation('bot-task-board')
+    await router.push({
+      path: '/tasks',
+      query: { view:'board', boardRange:'all', assignedBot:bot === 'all' ? undefined : bot },
+      state: { fromBot:true },
+    })
+  }
+
+  async function openOverviewWork(round: BoardRound, trigger: string, section: BotOverviewSection, request?: string) {
+    rememberLocation(trigger, section)
+    await router.push(taskBoardLocation(round, request))
+  }
+
+  async function openOverviewTarget(target: BotOverviewTarget, trigger: string, section?: BotOverviewSection) {
+    rememberLocation(trigger, section)
     await router.push(overviewDestination(target))
   }
 
@@ -284,6 +338,10 @@ export function useBotOverviewState(deps: UseBotOverviewStateDeps) {
     focusOverview,
     goOverview,
     openOverviewTarget,
+    rememberLocation,
+    openOverviewWork,
+    openAssistantBoard,
+    openOverviewBoard,
     dismissAttention,
   }
 }

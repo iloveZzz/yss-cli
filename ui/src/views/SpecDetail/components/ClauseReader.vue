@@ -1,5 +1,21 @@
+<script lang="ts">
+import { watch } from 'vue'
+import { expired } from '@/services/workbench'
+import type { ClauseFilter } from '../schemas/clause-impact'
+
+type ClauseTrail = { id: string; scroll: number; reading: number; filter: string; view: ClauseFilter; via: string }
+// Only the current in-memory reader can restore its filter and scroll. Do
+// not put local search text, evidence or document bodies in browser history.
+let cursor: {
+  path: string; position: number; edition: string; kind: 'frs' | 'acs'; clause: string
+  queries: { frs: string; acs: string }; view: ClauseFilter; history: ClauseTrail[]
+  scroll: number; reading: number
+} | undefined
+watch(expired, value => { if (value) cursor = undefined })
+</script>
 <script setup lang="ts">
-import { defineAsyncComponent, computed, nextTick, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
+import { defineAsyncComponent, computed, nextTick, ref, onMounted } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { AlignLeft, ArrowLeft, ArrowUpRight, BookOpenCheck, CheckSquare, ChevronRight, Crosshair,
   FileText, GitFork, Link2, ListTree, Quote, TextSearch } from '@lucide/vue'
@@ -10,7 +26,7 @@ import { matchesReaderText } from '@yss/protocol/spec-reader'
 import ClauseSummary from './ClauseSummary.vue'
 import type { Clause, Reader, SourceMention } from '@/services/spec-reader'
 import { acceptanceFields, fields, label, topic, sourceLinks, transitions } from '../schemas/clauses'
-import { clauseImpact, type ClauseFilter } from '../schemas/clause-impact'
+import { clauseImpact } from '../schemas/clause-impact'
 import { groupOf, type Question } from '../schemas/playbook'
 import ClauseTransitions from './ClauseTransitions.vue'
 import ReaderSearch from './ReaderSearch.vue'
@@ -37,7 +53,7 @@ const detail = ref<HTMLElement>()
 const { width } = useElementSize(panel)
 const narrow = computed(() => width.value > 0 && width.value < 720)
 const single = ref(!!props.focus)
-const history = ref<{ id: string; scroll: number; reading: number; filter: string; view: ClauseFilter; via: string }[]>([])
+const history = ref<ClauseTrail[]>([])
 const view = ref<ClauseFilter>('all')
 const impact = computed(() => clauseImpact(props.doc))
 const filters = computed(() => {
@@ -202,6 +218,39 @@ function move(event: KeyboardEvent, index: number) {
 function directory() {
   single.value = false
   nextTick(() => findRow()?.focus())
+}
+const route = useRoute()
+const edition = () => JSON.stringify([props.local, props.doc.projectId, props.doc.specId, props.doc.version])
+onBeforeRouteLeave((to, from) => {
+  cursor = undefined
+  const id = current.value?.id
+  if (!id || !props.active || props.stale || !props.doc.version || to.path !== '/tasks' ||
+      to.query.boardSpec !== props.doc.specId || to.query.boardVersion !== props.doc.version || to.query.boardClause !== id) return
+  cursor = {
+    path: from.fullPath, position: window.history.state?.position, edition: edition(), kind: kind.value,
+    clause: id, queries: { ...queries.value }, view: view.value, history: [...history.value],
+    scroll: list.value?.scrollTop ?? 0, reading: detail.value?.scrollTop ?? 0,
+  }
+})
+const saved = cursor
+cursor = undefined
+if (saved && !props.stale && props.active && saved.position === window.history.state?.position &&
+    saved.path === route.fullPath && saved.edition === edition() && props.doc[saved.kind].some(c => c.id === saved.clause)) {
+  queries.value = saved.queries
+  view.value = saved.view
+  history.value = saved.history
+  kind.value = saved.kind
+  selected.value[saved.kind] = saved.clause
+  single.value = true
+  onMounted(() => nextTick(() => {
+    if (current.value?.id !== saved.clause) return
+    if (list.value) list.value.scrollTop = saved.scroll
+    if (detail.value) {
+      detail.value.scrollTop = saved.reading
+      const trigger = detail.value.querySelector<HTMLElement>('[data-clause-work]')
+      ;(trigger ?? detail.value).focus({ preventScroll: true })
+    }
+  }))
 }
 watch([() => props.focus, () => props.active], ([id, active]) => {
   if (!active || !id || (current.value?.id === id && selected.value[kind.value] === id)) return

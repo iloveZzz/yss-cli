@@ -3,25 +3,17 @@ import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { ChevronDown } from '@lucide/vue'
 import { localTime } from '@/features/acceptance-board'
-import type { Work } from '@/services/acceptance-board'
-import { person } from '../schemas/board'
+import { eventActor, eventText } from '../schemas/replay'
+import type { BoardSnapshot, Work } from '@/services/acceptance-board'
 
-const props = defineProps<{ entry: Work['log'][number] }>()
+const props = defineProps<{ entry: Work['log'][number]; task: Work; board: BoardSnapshot }>()
 const contentId = useId()
 const body = useTemplateRef('body')
 const expanded = shallowRef(false)
 const clipped = shallowRef(false)
 const showVersion = shallowRef(false)
 
-// Only the first separator belongs to the action. Notes can include their own
-// separators, paths and line breaks.
-const event = computed(() => {
-  const { label } = props.entry
-  const split = label.indexOf(' · ')
-  return split > 0
-    ? { action: label.slice(0, split), note: label.slice(split + 3) }
-    : { action: label, note: '' }
-})
+const event = computed(() => eventText(props.entry, props.task, props.board))
 
 function measure() {
   const el = body.value
@@ -35,7 +27,7 @@ watch(event, measure, { flush: 'post' })
   <li class="work-event">
     <div class="event-meta">
       <strong>{{ event.action }}</strong>
-      <span>{{ person(entry.by) }}</span>
+      <span>{{ eventActor(entry, board) }}</span>
       <time :datetime="entry.at" :title="entry.at">{{ localTime(entry.at) }}</time>
     </div>
     <p v-if="event.note" :id="contentId" ref="body" :class="{ 'note-preview': !expanded }">{{ event.note }}</p>

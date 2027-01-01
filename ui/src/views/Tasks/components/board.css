@@ -1,4 +1,5 @@
 .task-page,
+.process-dialog .work-log,
 .acb-sheet {
   --acb-line: var(--yss-colors-border);
   --acb-paper: var(--brand-color-bg-elevated);
@@ -412,47 +413,6 @@
 [data-stage='等待中'] {
   color: light-dark(#924800, #ffbc79);
 }
-.acb-table.kanban {
-  display: flex;
-  gap: 12px;
-  background: none;
-  border: none;
-  align-items: start;
-  overflow-x: auto;
-}
-.kanban section {
-  flex: 1 0 min(246px, 100%);
-  min-width: 0;
-  border: 1px solid var(--acb-line);
-  background: var(--acb-tint);
-  border-radius: 10px;
-  padding: 7px;
-}
-.kanban .acb-row {
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  background: var(--acb-paper);
-  border: 1px solid var(--acb-line);
-  border-radius: 8px;
-  margin-top: 8px;
-  padding: 12px;
-}
-/* A single status lane should still use the available width for cards. */
-.kanban section:only-child {
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));
-  column-gap:8px;
-}
-.kanban section:only-child > .acb-group { grid-column:1/-1; }
-.kanban .acb-row > svg,
-.kanban .acb-title > :first-child {
-  display: none;
-}
-.kanban .acb-title { flex-wrap:nowrap; align-items:baseline; }
-.kanban .acb-title button { min-width:0; }
-.kanban .acb-title button small:last-child:not(:first-child) { display:block; }
-.kanban .acb-title > small { flex-shrink:0; }
 .acb-selected {
   position: sticky;
   bottom: max(12px, env(safe-area-inset-bottom));
@@ -535,19 +495,6 @@
   .acb-scope-group {
     padding-inline: 12px;
   }
-  .acb-scope-tree .acb-grid.acb-row {
-    padding-inline-start: calc(12px + var(--branch-indent));
-  }
-  .acb-scope-tree .acb-line {
-    padding-inline-start: 0;
-  }
-  .acb-scope-tree .acb-row:not(:last-child)::before {
-    inset-inline-start: calc(12px + var(--branch-start));
-  }
-  .acb-scope-tree .acb-line::before {
-    inset-inline-start: calc(var(--branch-start) - var(--branch-indent));
-    inset-block-start: -10px;
-  }
   .acb-scope-group > button[aria-expanded] {
     min-height: 44px;
   }
@@ -562,6 +509,13 @@
   gap: 10px;
   color: var(--acb-muted);
 }
+.task-page .acb-empty.acb-read-error {
+  padding:clamp(24px,10vh,96px) 16px;
+  text-align:center;
+  color:var(--acb-muted);
+}
+.acb-read-error strong { font-size:15px; color:var(--acb-ink); }
+.acb-read-error > svg { color:var(--workbench-warning); }
 /* The OS handles drag hits in the desktop title bar before Vue receives clicks. */
 body:has(.workbench-topbar[data-desktop='true']) .acb-sheet {
   --acb-top: var(--workbench-topbar-height);
@@ -580,6 +534,8 @@ body:has(.workbench-topbar[data-desktop='true']) .acb-sheet {
 .acb-sheet[data-slot='sheet-content']:has(.work-detail.has-reviews) {
   width: min(100vw, clamp(510px, 48vw, 640px));
 }
+.acb-sheet.expanded-task[data-slot='sheet-content'] { width: min(96vw, 1230px); }
+.acb-navigation .board-return { flex: none; color: var(--acb-accent); }
 .acb-sheet.compact-settings[data-slot='sheet-content'] {
   inset: calc(var(--acb-top, 0px) + 12px) 12px auto auto;
   width: min(470px,calc(100vw - 24px));
@@ -787,7 +743,7 @@ body:has(.workbench-topbar[data-desktop='true']) .acb-sheet {
   .acb-states button {
     padding-inline: 7px;
   }
-  .acb-table:not(.kanban) .acb-row > :nth-child(2) {
+  .acb-table .acb-row > :nth-child(2) {
     flex: 1 0 45%;
   }
   .acb-title {
@@ -844,11 +800,6 @@ body:has(.workbench-topbar[data-desktop='true']) .acb-sheet {
 }
 .intake .acb-line > label:not(.acb-line) {
   flex: 1 1 130px;
-}
-.intake .intake-steps {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--acb-muted);
 }
 .intake-purpose {
   display: flex;
@@ -958,8 +909,6 @@ body:has(.workbench-topbar[data-desktop='true']) .acb-sheet {
 .delivery-filter { margin-block:-4px; }
 .delivery-actions { gap:4px 8px; font-weight:500; justify-content:flex-end; }
 .delivery-actions button:not([data-slot]):disabled { opacity:.55; }
-.acb-grid.acb-ac { grid-template-columns:minmax(0,2fr) minmax(84px,.5fr) minmax(100px,1fr) minmax(90px,.9fr) minmax(114px,.6fr); }
-.acb-ac.acb-head span:last-child { text-align:right; padding-right:10px }
 .acb-grid .delivery-step { color:var(--acb-ink) }
 .delivery-step small { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .acb-badge:is([data-stage='已通过'],[data-stage='验收通过']) { color:var(--acb-accent); }

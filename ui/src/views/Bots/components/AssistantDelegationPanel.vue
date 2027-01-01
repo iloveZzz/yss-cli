@@ -16,6 +16,7 @@ import {
   type AssistantDelegationPolicy,
 } from '@/services/workbench-delegation'
 import BotAvatar from './BotAvatar.vue'
+import { useAssistantControlDraft, type ControlDraft } from '../hooks/useAssistantControlDraft'
 
 const props = defineProps<{
   bot: Assistant
@@ -48,16 +49,6 @@ function syncFromConfig() {
     : defaultAssistantDelegationPolicy()
 }
 
-watch(
-  () => [props.bot.id, props.configuration?.options.revision, props.configuration?.options.delegation],
-  () => {
-    syncFromConfig()
-    notice.value = ''
-    error.value = ''
-  },
-  { immediate: true },
-)
-
 const dirty = computed(() => {
   const stored = props.configuration?.options.delegation ?? defaultAssistantDelegationPolicy()
   return (
@@ -68,6 +59,16 @@ const dirty = computed(() => {
   )
 })
 
+watch(dirty, editing => { if (editing) notice.value = '' })
+const pending = defineModel<ControlDraft<AssistantDelegationPolicy>>('pending')
+const { conflict, reset } = useAssistantControlDraft(pending, {
+  source: () => props.configuration?.options.delegation,
+  dirty,
+  input: () => draft.value,
+  restore: value => { draft.value = value },
+  reset: syncFromConfig,
+})
+
 function toggleTarget(assistantId: string, checked: boolean) {
   const next = new Set(draft.value.allowedTargetIds)
   if (checked) next.add(assistantId)
@@ -76,7 +77,7 @@ function toggleTarget(assistantId: string, checked: boolean) {
 }
 
 async function save() {
-  if (effectiveReadOnly.value || !props.configuration || busy.value) return
+  if (effectiveReadOnly.value || !props.configuration || busy.value || conflict.value) return
   busy.value = true
   notice.value = ''
   error.value = ''
@@ -90,6 +91,7 @@ async function save() {
         allowedTargetIds: draft.value.allowedTargetMode === 'selected' ? draft.value.allowedTargetIds : [],
       },
     })
+    pending.value = undefined
     notice.value = '委派协作策略已保存，下次委派立即生效。'
     emit('changed')
   } catch (cause) {
@@ -177,12 +179,13 @@ async function save() {
       </div>
     </div>
 
+    <Alert v-if="conflict" role="alert" class="text-xs">委派配置已有更新。已保留未保存的草稿，点「重置」可改用最新配置。</Alert>
     <Alert v-if="error" variant="destructive" class="py-1.5 text-xs" role="alert">{{ error }}</Alert>
     <p v-else-if="notice" class="muted text-xs" role="status">{{ notice }}</p>
 
     <div v-if="!effectiveReadOnly" class="flex justify-end gap-1.5">
-      <Button type="button" variant="outline" size="sm" class="h-7 px-2.5 text-xs" :disabled="!dirty || busy" @click="syncFromConfig">重置</Button>
-      <Button type="button" size="sm" class="h-7 px-3 text-xs" :disabled="!dirty || busy || !configuration" @click="save">
+      <Button type="button" variant="outline" size="sm" class="h-7 px-2.5 text-xs" :disabled="(!dirty && !conflict) || busy" @click="reset(); error=''; notice=''">重置</Button>
+      <Button type="button" size="sm" class="h-7 px-3 text-xs" :disabled="!dirty || busy || conflict || !configuration" @click="save">
         {{ busy ? '保存中…' : '保存设置' }}
       </Button>
     </div>

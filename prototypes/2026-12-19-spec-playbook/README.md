@@ -2,6 +2,17 @@
 
 [直接打开离线原型](./dist/index.html) · [对应的工作台主规格](../../docs/spec/2026-12-19-spec-playbook/2026-12-19-spec-playbook-spec.md) · [工作台设计约定](../../ui/DESIGN.md)
 
+## P4 从条款查原工作
+
+[在工作区查阅当前条款](../2026-12-24-acceptance-board/dist/workbench.html#spec) · [共享条件与实测专项](../2026-12-24-acceptance-board/dist/linked.html#spec) · [双看板交互说明](../../docs/spec/2026-12-24-acceptance-board/2026-12-24-acceptance-board-interaction.md#双看板与本版依据)
+
+- AC-SPR-01　选 FR-01 及共享 AC-02，从需求或单条条件查工作，再逐层返回。与 FR-02 共享的 AC-02 只算一次，FR-02 独有的 AC-06 不加入 FR-01。
+- AC-SPR-02　查 #45 的旧版实测，再查 #47 的本版实测。点击工作编号查详情，分别辨认已交付、范围内实测与人的意见。不给缺少本版证据的条件代写结论。
+
+该入口只演示条款联动，任务为内存样例，刷新重置。其余三页阅读、原型和查证交互保留在下方原型。
+
+## 原有阅读体验
+
 页签从左到右依次为 **规格 → Playbook → 需求与验收**。双击 `dist/index.html` 直接体验 FR-03。本轮从 [Playbook → 看原型](./dist/index.html#prototype) 开始，或直接看[有链接、无演示记录](./dist/index.html#links)和[多份材料与重试](./dist/index.html#multi)。右上角回转箭头重置当前场景。
 
 ## 在同一份规格里试用原型

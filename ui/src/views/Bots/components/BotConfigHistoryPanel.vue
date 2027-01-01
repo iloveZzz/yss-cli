@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { delegationLabel, revisionLabel } from '../schemas/assistant-controls'
+import { guiControlLevelShortLabels } from '@/services/workbench-cua'
 import { botPermissionLabels } from '@/services/workbench-bots'
 import { onMounted, ref } from 'vue'
 import { AlertTriangle, History, RotateCcw } from '@lucide/vue'
@@ -12,6 +14,8 @@ import {
   executeBotConfigRollback,
   listBotConfigHistory,
   previewBotConfigRollback,
+  type Assistant,
+  type AssistantDelegationPolicy,
   type BotConfigSnapshot,
   type BotRollbackPreview,
 } from '@/services/workbench-bots'
@@ -19,10 +23,29 @@ import {
 const props = defineProps<{
   targetKind: 'assistants' | 'channels'
   targetId: string
+  assistants?: Assistant[]
   readOnly?: boolean
 }>()
 
-const emit = defineEmits<{ restored: [] }>()
+const emit = defineEmits<{ restored: []; refresh: [] }>()
+
+function snapshotLabel(snap: BotConfigSnapshot) {
+  return revisionLabel(snap.revision, snap.snapshot.options?.revision)
+}
+
+function policyText(policy?: AssistantDelegationPolicy) {
+  if (!policy) return '快照未记录，恢复时保留当前策略'
+  const summary = delegationLabel(policy)
+  if (!policy.canDelegate || policy.allowedTargetMode !== 'selected') return summary
+  const names = props.assistants?.filter(a => !a.archived && policy.allowedTargetIds.includes(a.id)).map(a => a.settings.name)
+  return names?.length ? summary + '（' + names.join('、') + '）' : summary
+}
+
+function refreshHistory() {
+  if (loading.value || busy.value) return
+  emit('refresh')
+  void load()
+}
 
 const snapshots = ref<BotConfigSnapshot[]>([])
 const loading = ref(false)
@@ -36,6 +59,7 @@ const rollbackDialogOpen = ref(false)
 const confirmWarnings = ref(false)
 const riskAck = ref(false)
 const rollbackError = ref('')
+const recheck = ref(false)
 
 const historyHeading = ref<HTMLElement | null>(null)
 const deleteTarget = ref<BotConfigSnapshot | null>(null)
@@ -111,7 +135,7 @@ async function confirmDelete() {
     await deleteBotConfigSnapshot(props.targetKind, props.targetId, snapshot.id)
     removeSnapshot(snapshot.id)
     error.value = ''
-    notice.value = `已删除修订 ${snapshot.revision} 的配置快照。`
+    notice.value = `已删除配置快照（${snapshotLabel(snapshot)}）。`
     deleteDialogOpen.value = false
   } catch (err) {
     deleteError.value = errorMessage(err)
@@ -120,9 +144,9 @@ async function confirmDelete() {
   }
 }
 
-async function openRollback(snap: BotConfigSnapshot, event: MouseEvent) {
+async function openRollback(snap: BotConfigSnapshot, event?: MouseEvent) {
   if (props.readOnly || loading.value || busy.value) return
-  historyActionTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  if (event) historyActionTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
   busy.value = true
   error.value = ''
   rollbackError.value = ''
@@ -130,10 +154,14 @@ async function openRollback(snap: BotConfigSnapshot, event: MouseEvent) {
   riskAck.value = false
   try {
     rollbackPreview.value = await previewBotConfigRollback(props.targetKind, props.targetId, snap.id)
+    recheck.value = false
     rollbackDialogOpen.value = true
+    if (!event) emit('refresh')
   } catch (err) {
-    historyActionTrigger = null
-    if (dismissMissingSnapshot(err, snap.id)) historyHeading.value?.focus()
+    if (dismissMissingSnapshot(err, snap.id)) {
+      rollbackDialogOpen.value = false
+      historyHeading.value?.focus()
+    } else if (rollbackDialogOpen.value) rollbackError.value = errorMessage(err)
     else error.value = errorMessage(err)
   } finally {
     busy.value = false
@@ -142,24 +170,27 @@ async function openRollback(snap: BotConfigSnapshot, event: MouseEvent) {
 
 async function confirmRollback() {
   const preview = rollbackPreview.value
-  if (!preview || props.readOnly || busy.value || preview.blockedReason) return
+  if (!preview || props.readOnly || busy.value || recheck.value || preview.blockedReason) return
   busy.value = true
   rollbackError.value = ''
   try {
     const res = await executeBotConfigRollback(props.targetKind, props.targetId, preview.snapshot.id, {
       expectedVersion: preview.currentVersion,
+      expectedOptionsRevision: preview.currentOptionsRevision,
       confirmWarnings: confirmWarnings.value,
       riskAcknowledged: riskAck.value,
     })
     rollbackDialogOpen.value = false
-    notice.value = res.requireNewChatHint
-      ? `已恢复至修订 ${preview.snapshot.revision}（当前独立头像未覆盖，待发送编辑授权已作废；指令或技能已变化，建议新建单聊干净生效）。`
-      : `已恢复至修订 ${preview.snapshot.revision}（当前独立头像未覆盖，待发送编辑授权已作废）。`
+    notice.value = '已恢复快照（' + snapshotLabel(preview.snapshot) + '）。保留当前头像，待发送编辑授权已作废。' +
+      (res.requireNewChatHint ? '建议新建单聊以使用更新后的设置。' : '')
     await load()
     emit('restored')
   } catch (err) {
     if (dismissMissingSnapshot(err, preview.snapshot.id)) rollbackDialogOpen.value = false
-    else rollbackError.value = errorMessage(err)
+    else {
+      rollbackError.value = errorMessage(err)
+      recheck.value = err instanceof ApiError && err.status === 409
+    }
   } finally {
     busy.value = false
   }
@@ -171,13 +202,13 @@ async function confirmRollback() {
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-1.5 font-medium">
         <History :size="14" aria-hidden="true" />
-        <span ref="historyHeading" tabindex="-1">配置历史快照（最近 {{ snapshots.length }}/20 条）</span>
+        <span ref="historyHeading" tabindex="-1">最近 {{ snapshots.length }} 条快照 · 最多保留 20 条</span>
       </div>
-      <Button type="button" size="sm" variant="ghost" :disabled="loading || busy" @click="load">刷新</Button>
+      <Button type="button" size="sm" variant="ghost" class="aria-disabled:opacity-50" :aria-disabled="loading || busy" @click="refreshHistory">刷新</Button>
     </div>
     <p v-if="readOnly" class="text-muted-foreground">配置变更前自动留存。仅更换头像时不记录。</p>
     <p v-else class="text-muted-foreground">
-      配置变更前自动留存。仅更换头像时不记录。恢复配置会保留当前头像，并作废待发送的编辑授权。
+      变更前自动留存。连续 60 秒内的手动调整合并记录，单独换头像不留快照。
     </p>
 
     <p v-if="error" role="alert" class="text-destructive">{{ error }}</p>
@@ -189,7 +220,7 @@ async function confirmRollback() {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-1.5">
             <span class="rounded bg-muted px-1.5 py-0.5 font-medium">{{ sourceLabel[snap.source] }}</span>
-            <strong>修订 {{ snap.revision }}</strong>
+            <strong>{{ snapshotLabel(snap) }}</strong>
             <span class="text-muted-foreground">{{ dateLabel(snap.createdAt) }}</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
@@ -217,6 +248,12 @@ async function confirmRollback() {
               {{ id }} · {{ choice.enabled ? '已选' : '停用或待核对' }} · {{ choice.fingerprint?.slice(0,12) || '未记录' }}
             </p>
           </details>
+          <p v-if="targetKind === 'assistants'" class="wrap-anywhere">
+            <strong>委派策略</strong> · {{ policyText(snap.snapshot.options?.delegation) }}
+          </p>
+          <p v-if="snap.snapshot.options?.guiControl">
+            <strong>控制上限</strong> · {{ guiControlLevelShortLabels[snap.snapshot.options.guiControl.maxLevel] }}
+          </p>
           <p v-if="snap.snapshot.options">
             <strong>单聊默认权限：</strong>{{ botPermissionLabels[snap.snapshot.options.permission] }}
             · <strong>工程目录规则：</strong>{{ Object.keys(snap.snapshot.options.folders).length }} 项
@@ -230,7 +267,7 @@ async function confirmRollback() {
         <DialogHeader>
           <DialogTitle>删除配置快照？</DialogTitle>
           <DialogDescription v-if="deleteTarget">
-            修订 {{ deleteTarget.revision }}（{{ dateLabel(deleteTarget.createdAt) }}）的快照将永久删除，当前生效配置保持原样。
+            {{ snapshotLabel(deleteTarget) }}（{{ dateLabel(deleteTarget.createdAt) }}）的快照将永久删除，当前生效配置保持原样。
           </DialogDescription>
         </DialogHeader>
         <p v-if="deleteError" role="alert" class="text-xs text-destructive">{{ deleteError }}</p>
@@ -246,20 +283,26 @@ async function confirmRollback() {
     <Dialog v-model:open="rollbackDialogOpen">
       <DialogContent class="sm:max-w-lg" @close-auto-focus="restoreHistoryFocus">
         <DialogHeader>
-          <DialogTitle>核对配置历史回滚</DialogTitle>
+          <DialogTitle>核对恢复内容</DialogTitle>
           <DialogDescription>
-            恢复操作本身将写入新快照支持二次撤销；不会覆盖当前独立头像，不会复活历史编辑授权。
+            恢复前会保存当前配置。当前头像保持不变，待发送的编辑授权会失效。
           </DialogDescription>
         </DialogHeader>
         <div v-if="rollbackPreview" class="space-y-3 text-xs">
-          <p>目标快照：修订 {{ rollbackPreview.snapshot.revision }}（{{ rollbackPreview.snapshot.summary }}）</p>
+          <p>目标快照 · {{ snapshotLabel(rollbackPreview.snapshot) }}（{{ rollbackPreview.snapshot.summary }}）</p>
+          <div v-if="targetKind === 'assistants'" class="space-y-1 wrap-anywhere">
+            <p>委派策略 · {{ policyText(rollbackPreview.restoredDelegation) }}</p>
+            <p v-if="rollbackPreview.snapshot.snapshot.options?.guiControl">
+              控制上限 · {{ guiControlLevelShortLabels[rollbackPreview.snapshot.snapshot.options.guiControl.maxLevel] }}
+            </p>
+          </div>
 
           <div v-if="rollbackPreview.blockedReason" class="rounded border border-destructive/60 bg-destructive/10 p-2.5 text-destructive" role="alert">
-            <strong>无法回滚：</strong>{{ rollbackPreview.blockedReason }}
+            <strong>暂时无法恢复</strong> {{ rollbackPreview.blockedReason }}
           </div>
 
           <div v-if="rollbackPreview.warnings.length" class="rounded border border-amber-500/50 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-200 space-y-1.5">
-            <strong>依赖与环境核验提醒：</strong>
+            <strong>请核对以下变化</strong>
             <ul class="list-disc pl-4 space-y-0.5">
               <li v-for="(w, idx) in rollbackPreview.warnings" :key="idx">{{ w }}</li>
             </ul>
@@ -271,22 +314,25 @@ async function confirmRollback() {
 
           <div v-if="rollbackPreview.riskWarnings.length" class="rounded border border-amber-500/70 bg-amber-500/15 p-2.5 text-amber-900 dark:text-amber-200 space-y-1.5">
             <div class="flex items-center gap-1.5 font-semibold">
-              <AlertTriangle :size="14" aria-hidden="true" /><span>高风险权限/范围放宽警示</span>
+              <AlertTriangle :size="14" aria-hidden="true" /><span>恢复将扩大权限或范围</span>
             </div>
             <ul class="list-disc pl-4 space-y-0.5">
               <li v-for="(w, idx) in rollbackPreview.riskWarnings" :key="idx">{{ w }}</li>
             </ul>
             <div class="flex items-center gap-2 pt-1">
               <Checkbox id="rollback-risk-ack" :model-value="riskAck" @update:model-value="riskAck = $event === true" />
-              <Label for="rollback-risk-ack" class="cursor-pointer text-xs font-medium">我已核对权限与工程目录放宽风险</Label>
+              <Label for="rollback-risk-ack" class="cursor-pointer text-xs font-medium">我已核对以上变化并同意扩大范围</Label>
             </div>
           </div>
 
           <p v-if="rollbackError" role="alert" class="text-destructive">{{ rollbackError }}</p>
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" size="sm" @click="rollbackDialogOpen = false">取消</Button>
-          <Button
+          <Button type="button" variant="outline" size="sm" :disabled="busy" @click="rollbackDialogOpen = false">取消</Button>
+          <Button v-if="recheck && rollbackPreview" type="button" size="sm" :disabled="busy" @click="openRollback(rollbackPreview.snapshot)">
+            重新核对
+          </Button>
+          <Button v-else
             type="button"
             size="sm"
             :disabled="

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { boardReviewDisplay } from '@yss/protocol/contracts/board-review-display'
+import { handoffText } from '../schemas/round-activity'
 import { Search } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -22,10 +24,11 @@ let chosen = ''
 const preview = shallowRef<{ index: number; top: number }>()
 const clock = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-const messages = computed(() => props.rounds.flatMap(({ id, bot, createdAt }) => {
+const messages = computed(() => props.rounds.flatMap(job => {
+  const { id, bot, createdAt } = job
   // A DSH matter summary has no visible original message or authorship.
   if (bot.delegation || bot.delegationWakeup || bot.matterContinuation || (props.dshReadOnly && bot.matterId)) return []
-  const text = bot.prompt?.trim() || bot.composerReferences?.map(composerReferenceLabel).join(' ') || (bot.images?.length ? '图片消息' : '引用消息')
+  const text = boardReviewDisplay(job)?.title || handoffText(bot) || bot.prompt?.trim() || bot.composerReferences?.map(composerReferenceLabel).join(' ') || (bot.images?.length ? '图片消息' : '引用消息')
   return [{ id, text: text.slice(0, 160), createdAt }]
 }))
 const query = shallowRef('')
@@ -35,7 +38,7 @@ const matches = computed(() => {
   const index = new Map(props.rounds.map(job => [job.id, job]))
   return messages.value.flatMap(message => {
     const row = index.get(message.id)
-    const text = row?.bot.prompt ?? message.text
+    const text = message.text.toLowerCase().includes(needle) ? message.text : row?.bot.prompt ?? message.text
     const answer = row?.replyExcerpt ?? ''
     const match = text.toLowerCase().includes(needle) ? text : answer
     const at = match.toLowerCase().indexOf(needle)

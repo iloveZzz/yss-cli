@@ -4,7 +4,7 @@ import { History } from '@lucide/vue'
 import type { Work } from '@/services/acceptance-board'
 import { elapsed, taskExecution } from '../hooks/taskExecution'
 
-const props=defineProps<{task:Work;started?:string;numbered?:boolean}>()
+const props=defineProps<{task:Work;started?:string;numbered?:boolean;compact?:boolean;elapsedOnly?:boolean}>()
 const process=inject(taskExecution,undefined)
 const now=ref(Date.now())
 watch(()=>props.started,(value,_,onCleanup)=>{
@@ -15,9 +15,10 @@ watch(()=>props.started,(value,_,onCleanup)=>{
 },{immediate:true})
 </script>
 <template>
-  <button v-if="process?.available(task)" type="button" class="execution-link" aria-haspopup="dialog"
-    :aria-label="'查看执行过程 · 任务 #'+task.number" @click.stop="process.show(task)">
-    <History aria-hidden="true" /><span v-if="numbered">#{{ task.number }} · </span>查看执行过程<span v-if="started">· {{elapsed(started,now)}}</span>
+  <small v-if="elapsedOnly && started && process?.available(task)">已用 {{elapsed(started, now)}}</small>
+  <button v-else-if="!elapsedOnly && process?.available(task)" type="button" class="execution-link" :class="{compact}" :title="compact ? '查看执行过程' : undefined" aria-haspopup="dialog"
+    :data-return-id="'process:' + task.id" :aria-label="'查看执行过程 · 任务 #'+task.number" @click.stop="process.show(task, $event.currentTarget)">
+    <History aria-hidden="true" /><span v-if="numbered">#{{ task.number }} · </span>{{ compact ? '过程' : '查看执行过程' }}<span v-if="started">· {{elapsed(started,now)}}</span>
   </button>
 </template>
 <style scoped>

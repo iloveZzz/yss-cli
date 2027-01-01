@@ -1,6 +1,7 @@
 import type { RouteLocationRaw, Router } from 'vue-router'
 import { shallowRef, watch } from 'vue'
 import { expired } from '@/services/workbench'
+import type { DelegationFilterBucket } from '@/services/workbench-delegation'
 import type { BotOverviewItem, BotOverviewSection, BotOverviewSnapshot, BotOverviewTarget } from '@/services/workbench-bots'
 
 export interface OverviewFilters {
@@ -23,9 +24,33 @@ export const lastBotOverview = shallowRef<BotOverviewSnapshot>()
 let savedOverviewPosition: OverviewPosition | undefined
 let pendingOverviewRestore = false
 
+// Keep the query in this window only. Never put search text or record contents
+// in the URL, persisted browser history, or another task's return position.
+interface CollaborationSearch {
+  bucket: DelegationFilterBucket
+  caller: string
+  callee: string
+  keyword: string
+  loaded: number
+  offset: number
+  row?: string
+}
+let historySearch: { position: number; hash: string; search: CollaborationSearch } | undefined
+export function rememberCollaborationSearch(search: CollaborationSearch) {
+  historySearch = { position: window.history.state?.position, hash: location.hash, search }
+}
+export function takeCollaborationSearch() {
+  if (!historySearch || expired.value || historySearch.hash !== location.hash ||
+      historySearch.position !== window.history.state?.position) return
+  const { search } = historySearch
+  historySearch = undefined
+  return search
+}
+
 watch(expired, value => {
   if (value) {
     lastBotOverview.value = undefined
+    historySearch = undefined
     savedOverviewPosition = undefined
     pendingOverviewRestore = false
   }
@@ -97,7 +122,8 @@ export function overviewActionId(target: BotOverviewTarget) {
 
 export function returnToBotOverview(router: Router) {
   const back = window.history.state?.back
-  if (typeof back === 'string' && (back === '/bots' || back.startsWith('/bots?section='))) {
+  if (typeof back === 'string' && (back === '/bots' || back.startsWith('/bots?section=') ||
+    (back.startsWith('/bots?') && /[?&](collaboration|overviewTab)=/.test(back)))) {
     router.back()
     return
   }

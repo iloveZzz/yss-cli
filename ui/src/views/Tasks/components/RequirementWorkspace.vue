@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, Clock3, ListChecks, ListFilter, Pause, Search, Settings2, Square, UserRound, UserRoundCheck, X } from '@lucide/vue'
+import AcceptanceGroups, { type AcceptanceGroup, type GroupedClause } from '@/components/workflow/AcceptanceGroups.vue'
+import AcceptanceLanes, { type AcceptanceCard } from '@/components/workflow/AcceptanceLanes.vue'
+import { useDecisionTime, workNext } from '@/features/acceptance-board'
+import { coverage } from '../schemas/board'
+import { Archive, CircleDot, FileQuestion, History, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, Clock3, ListChecks, ListFilter, Pause, Search, Settings2, Square, UserRound, UserRoundCheck, X } from '@lucide/vue'
 import { matchesReaderText, observationIndex } from '@yss/protocol/spec-reader'
 import type { ProgressRun, ProgressView, TrialResult } from '@yss/protocol/board-progress'
 import { Button } from '@/components/ui/button'
@@ -45,12 +49,19 @@ const emit = defineEmits<{
   single: [mode: string, id: string]
   compose: [mode: string]
   records: []
+  showTasks: [id: string]
 }>()
 const selected = defineModel<string[]>('selected', { required: true })
 const current = defineModel<string>('current', { required: true })
 const query = defineModel<string>('query', { required: true })
 const status = defineModel<string>('status', { required: true })
 const expanded = defineModel<string[]>('expanded', { required: true })
+const layout = defineModel<string>('layout', { required: true })
+const lane = defineModel<string>('lane', { required: true })
+const folded = defineModel<string[]>('folded', { required: true })
+const overviewLayout = computed(() => layout.value !== '列表')
+const stages = [...coverage, '待核实归属']
+const symbols = [CircleDot, CircleDashed, History, Archive, FileQuestion]
 const side = ref<HTMLElement>()
 const pane = ref<HTMLElement>()
 const mobileList = ref(false)
@@ -149,7 +160,116 @@ const groups = computed(() => allGroups.value.map(group => {
   }
 }))
 const matched = computed(() => groups.value.filter(g => g.matched))
-const visible = computed(() => new Set(matched.value.flatMap(g => g.hits.map(row => row.c.id))))
+const matchedIds = computed(() => new Set(matched.value.flatMap(g => g.hits.map(row => row.c.id))))
+// A condition with broken references can have no requirement row. It stays
+// readable on the board, never selectable or silently counted as unlinked.
+const matching = computed(() => props.entries.filter(row => matchedIds.value.has(row.c.id) ||
+  (!row.valid && !byRequirement.value && matchesState(row, status.value) && relevant(row))))
+const boardRows = computed(() => matching.value.filter(row => !lane.value || row.status === lane.value))
+const visible = computed(() => overviewLayout.value ? new Set(boardRows.value.map(row => row.c.id)) : matchedIds.value)
+const stageCounts = computed(() => stages.map(stage => matching.value.filter(r => r.status === stage).length))
+const decisionTime = useDecisionTime(() => props.board.tasks)
+const nextAction = (task: BoardSnapshot['tasks'][number]) => workNext(task, props.board, decisionTime.value).text
+const cards = computed((): AcceptanceCard[] => boardRows.value.map(row => {
+  const { c, status, work, plans, valid } = row
+  const tasks = [...work, ...plans]
+  const focus = tasks.find(t => !t.deliveryHistory && t.stage !== '已结束' && t.blocked) ??
+    tasks.find(t => !t.deliveryHistory && t.stage !== '已结束')
+  const hint = status === coverage[3] ? '已裁剪或延后，仅供查阅' : !valid ? '请核对规格中的编号和所属需求' :
+    focus ? '#' + focus.number + ' · ' + (nextAction(focus) || workStatus(focus)) :
+    tasks.length ? '工作已结束，查看验收依据' : ''
+  return {
+    id: c.id, title: c.title.replace('【已裁剪/延后】', ''), stage: status,
+    refs: new Set(c.frRefs).size, count: tasks.length, summary: hint,
+    verdict: valid && (row.run || row.reviewed || row.measured || row.outcome === '未通过' || passed(row)) ? phase(row) : '',
+    attention: !!focus?.blocked || status === '待核实归属',
+    selectable: props.canWrite && selectableForPlan(row), selected: selected.value.includes(c.id),
+  }
+}))
+function workLabel(row: Row, card: AcceptanceCard) {
+  if (card.count) return '查看 ' + card.count + ' 项'
+  if (!card.selectable) return
+  if (!props.local) return '我来处理'
+  if (available(row)) return '安排工作'
+}
+// A shared condition is rendered once. An exact FR search takes precedence
+// over the work's primary requirement, then the first remaining match.
+const groupedCards = computed((): AcceptanceGroup[] => {
+  const owners = new Map<string, string>()
+  const term = search.value.toLowerCase()
+  for (const { fr, hits } of matched.value) {
+    for (const row of hits) {
+      const owner = owners.get(row.c.id)
+      if (!owner || fr.id.toLowerCase() === term || (owner.toLowerCase() !== term && row.fr === fr.id))
+        owners.set(row.c.id, fr.id)
+    }
+  }
+  const buckets = new Map<string, GroupedClause[]>()
+  for (const [i, card] of cards.value.entries()) {
+    const row = boardRows.value[i]
+    const owner = owners.get(card.id) ?? row.outcome
+    const bucket = buckets.get(owner) ?? []
+    bucket.push({ ...card, references: row.c.frRefs, workLabel: workLabel(row, card) })
+    buckets.set(owner, bucket)
+  }
+  return matched.value.flatMap(({ fr, valid, rows }) => {
+    const items = buckets.get(fr.id)
+    if (!items) return []
+    return [{
+      key: fr.id, title: valid ? fr.id + ' ' + fr.title : fr.title,
+      total: valid ? rows.length : 0, linked: rows.filter(row => row.work.length || row.plans.length).length,
+      rows: items.sort((a,b) => stages.indexOf(a.stage) - stages.indexOf(b.stage)),
+    }]
+  }).sort((a,b) => Number(!a.total) - Number(!b.total) ||
+    Number(a.rows[0].stage !== coverage[0]) - Number(b.rows[0].stage !== coverage[0]))
+})
+// Searching reveals matches without disturbing the unfiltered fold state.
+const filteredFolds = ref<string[]>([])
+watch([search, status, lane], () => { filteredFolds.value = [] })
+const collapsed = computed({
+  get: () => filtering.value || lane.value ? filteredFolds.value : folded.value,
+  set: (ids: string[]) => {
+    if (filtering.value || lane.value) filteredFolds.value = ids
+    else folded.value = ids
+  },
+})
+function showRequirement(id: string) {
+  layout.value = '列表'
+  choose(id, true)
+}
+function pickGrouped(ids: string[], checked: boolean, group: string) {
+  if (checked) current.value = group
+  pick(toggle(selected.value, ids, checked))
+}
+function openGrouped(id: string, group: string) {
+  current.value = group
+  emit('clause', id)
+}
+function groupedAction(mode: string, id: string, group: string) {
+  current.value = group
+  if (mode === 'detail') locate(id)
+  else if (mode === 'source') emit('source', props.reader.specId, id)
+  else emit('single', mode, id)
+}
+function openWork(id: string, group: string) {
+  const row = boardRows.value.find(row => row.c.id === id)
+  if (!row) return
+  if (row.work.length || row.plans.length) openGrouped(id, group)
+  // Local work is arranged through the existing verification controls in the detail view.
+  else if (props.local && available(row)) groupedAction('detail', id, group)
+  else if (!props.local && props.canWrite && selectableForPlan(row)) groupedAction('我来处理', id, group)
+}
+function inspect(id: string) {
+  const group = groupFor(id, true)
+  if (!group) return emit('source', props.reader.specId, id)
+  current.value = group.fr.id
+  layout.value = '列表'
+  locate(id)
+}
+function clearBoard() {
+  lane.value = ''
+  clearFilters()
+}
 const outside = computed(() => selected.value.filter(id => !visible.value.has(id)))
 watch(saved, items => {
   if (current.value || filtering.value || !items.size) return
@@ -308,7 +428,7 @@ function filterGroup(label:string) {
 // search text, explicit selections and filters the user just changed.
 watch([status,query,()=>props.reader.version,()=>active.value?.fr.id],
   ([label,term,version,id],[prior,text,previous,from]) => {
-    if (known.value && !selecting.value && label && label===prior && term===text && version===previous &&
+    if (!overviewLayout.value && known.value && !selecting.value && label && label===prior && term===text && version===previous &&
         from && from===current.value && from!==id) status.value=''
   })
 const modeButton = ref<HTMLButtonElement>()
@@ -316,7 +436,7 @@ watch([() => props.reader.specId,() => props.reader.version,canStart], () => { c
 // Only explicit selection changes keep an empty picker open. A completed
 // batch can still clear its selection in the parent and exit the mode.
 function pick(ids: string[]) {
-  choosing.value = !ids.length
+  choosing.value = !overviewLayout.value && !ids.length
   selected.value = ids
 }
 function chooseScope() {
@@ -411,6 +531,7 @@ function groupFor(id:string, filtered=false) {
   return candidates.find(g => g.fr.id===current.value) ?? candidates.find(g => g.fr.id===origin) ?? candidates[0]
 }
 function locate(id: string) {
+  layout.value = '列表'
   const target = groupFor(id)
   if (!target) return
   if (!target.hits.some(r => r.c.id === id)) clearFilters(false)
@@ -422,13 +543,32 @@ function locate(id: string) {
     el?.scrollIntoView({block:'nearest'})
   })
 }
+function readingPosition() {
+  return {
+    current: activeRequirement.value, list: side.value?.querySelector('.fr-list')?.scrollTop ?? 0,
+    pane: pane.value?.scrollTop ?? 0, mobileList: mobileList.value, fullGoal: fullGoal.value, filteredFolds: filteredFolds.value,
+  }
+}
+function restoreReadingPosition(saved: ReturnType<typeof readingPosition>) {
+  // Group folds belong to the filter, independently of the selected detail pane.
+  filteredFolds.value = saved.filteredFolds ?? []
+  if (saved.current && saved.current !== activeRequirement.value) return
+  mobileList.value = saved.mobileList
+  fullGoal.value = saved.fullGoal
+  void nextTick(() => {
+    side.value?.querySelector('.fr-list')?.scrollTo(0, saved.list)
+    pane.value?.scrollTo(0, saved.pane)
+  })
+}
 defineExpose({
-  locate, openList, focusRows:rows, activeRequirement,
+  readingPosition, restoreReadingPosition,
+  locate, openList, focusRows: computed(() => overviewLayout.value ? boardRows.value : rows.value), activeRequirement,
   showMatches: () => { mobileList.value=true; side.value?.querySelector('.fr-list')?.scrollTo(0,0) },
   outsideIds: () => outside.value,
 })
 watch(() => active.value?.fr.id, () => { fullGoal.value = false; pane.value?.scrollTo(0, 0) })
 function openList(anchor?:string) {
+  layout.value = '列表'
   // Keep the open condition in context without clearing a filter or hiding the list on small screens.
   if (anchor) {
     const target = groupFor(anchor,true)
@@ -456,7 +596,56 @@ function command(action: 'history', run: ProgressRun) {
 </script>
 <template>
   <div class="requirements-workspace">
-    <div class="requirements-layout" :class="{ 'show-list': mobileList, single: groups.length===1 && total===1 }" @keydown.esc="cancelSelection">
+    <div :class="overviewLayout ? 'criteria-board' : ['requirements-layout', { 'show-list': mobileList, single: groups.length===1 && total===1 }]" @keydown.esc="cancelSelection">
+      <template v-if="overviewLayout">
+        <div ref="side" class="lane-tools">
+          <div class="searchbox">
+            <Search aria-hidden="true" />
+            <Input v-model="query" type="search" aria-label="搜索需求或验收条件" placeholder="搜需求、验收或 #任务号" />
+            <Button v-if="query" class="clear" variant="ghost" aria-label="清空搜索" @click="query=''; side?.querySelector('input')?.focus()"><X /></Button>
+          </div>
+          <SingleSelect v-if="known" v-model="status" aria-label="按进展或验收结果筛选" :options="states" :searchable="false" />
+          <Button v-if="filtering || lane" variant="ghost" @click="clearBoard">清除筛选</Button>
+          <small role="status">{{ historicalSearch ? '历史关联' : '本版可见' }} · {{ cards.length }} 条验收</small>
+        </div>
+        <div class="board-sections coverage-filter" role="group" aria-label="关联状态">
+          <button :aria-pressed="!lane" @click="lane=''">全部 <b>{{ matching.length }}</b></button>
+          <template v-for="(stage,i) in stages" :key="stage">
+            <button v-if="i < 4 || stageCounts[i] || lane===stage" :aria-pressed="lane===stage" @click="lane=lane===stage?'':stage">
+              <component :is="symbols[i]" aria-hidden="true" />{{ stage }} <b>{{ stageCounts[i] }}</b>
+            </button>
+          </template>
+        </div>
+        <AcceptanceGroups v-if="layout === '分组' && cards.length" v-model:folded="collapsed"
+          :groups="groupedCards" :readonly="!canWrite" @open="openGrouped" @work="openWork"
+          @pick="pickGrouped">
+          <template #group="{ group }">
+            <button v-if="group.total" class="subtle view-requirement" title="在列表中查看需求" :aria-label="'查看需求 ' + group.key"
+              @click="showRequirement(group.key)"><span>查看需求</span><ChevronRight aria-hidden="true" /></button>
+          </template>
+          <template #actions="{ row, group }">
+            <ClauseActions v-if="canWrite && (local ? group.total : row.selectable)" :label="row.id"
+              :local="local" :allow-plan="row.selectable" @choose="groupedAction($event, row.id, group.key)" />
+          </template>
+        </AcceptanceGroups>
+        <AcceptanceLanes v-else-if="cards.length" :cards="cards" :stages="stages" @open="inspect" @work="emit('showTasks',$event)">
+          <template #pick="{row}">
+            <label v-if="canWrite && (row.selectable || row.selected)" class="lane-pick pick">
+              <Checkbox class="batch-checkbox" :aria-label="'选择 ' + row.id" :model-value="row.selected"
+                @update:model-value="pick(toggle(selected,[row.id],$event===true))" />
+            </label>
+          </template>
+          <template #actions="{row}">
+            <ClauseActions v-if="!local && row.selectable" :label="row.id" @choose="emit('single',$event,row.id)" />
+          </template>
+        </AcceptanceLanes>
+        <div v-else class="acb-empty">
+          <ListChecks />{{ entries.length ? '没有匹配的验收条件' : '本版尚无验收条件' }}
+          <Button v-if="!lane && matched.some(g => g.valid)" variant="outline" @click="openList()">查看需求列表</Button>
+          <Button v-if="filtering || lane" variant="outline" @click="clearBoard">清除筛选</Button>
+        </div>
+      </template>
+      <template v-else>
       <aside ref="side" class="requirements" aria-label="需求列表">
         <div class="searchbox">
           <Search />
@@ -549,7 +738,7 @@ function command(action: 'history', run: ProgressRun) {
               完成任务并核对 {{ task.scope!.clauses.length }} 条实测<ChevronRight />
             </Button>
           </template>
-          <span v-else class="task-next">{{ task.next }}</span>
+          <span v-else class="task-next">{{ nextAction(task) }}</span>
           <ExecutionLink :task="task" />
         </div>
         <div v-if="evidenceTasks.length && !integrated?.confirmed" class="tools review-next">
@@ -710,15 +899,16 @@ function command(action: 'history', run: ProgressRun) {
         </div>
         </div>
       </section>
+      </template>
       <div v-if="selecting" class="selection-bar" role="group" aria-label="批量操作">
         <div class="tools selection-info">
           <div class="tools" role="status">
             <b>已选 {{ selected.length }} 条</b>
             <Button v-if="outside.length" variant="ghost" @click="pick(selected.filter(id=>visible.has(id)))">移除筛选外 {{ outside.length }} 条</Button>
             <span v-else-if="selected.length>1000">每次最多 1000 条</span>
-            <span v-else-if="selectedRecheck">本需求 {{selectedRecheck.seen.size}} 条可在上方查看复验范围</span>
+            <span v-else-if="selectedRecheck && !overviewLayout">本需求 {{selectedRecheck.seen.size}} 条可在上方查看复验范围</span>
             <span v-else-if="canStart && selected.length!==chosen.length">{{selected.length-chosen.length}} 条已有任务或依据，不重复交办{{selected.length>200 ? '。个人计划最多选 200 条' : ''}}</span>
-            <span v-else-if="selected.length && selected.some(id=>!rows.some(r=>r.c.id===id))">本组 {{rows.filter(r=>selected.includes(r.c.id)).length}} 条，其余来自其他需求</span>
+            <span v-else-if="!overviewLayout && selected.length && selected.some(id=>!rows.some(r=>r.c.id===id))">本组 {{rows.filter(r=>selected.includes(r.c.id)).length}} 条，其余来自其他需求</span>
           </div>
           <Button variant="ghost" @click="cancelSelection()"><X aria-hidden="true" />取消选择</Button>
         </div>

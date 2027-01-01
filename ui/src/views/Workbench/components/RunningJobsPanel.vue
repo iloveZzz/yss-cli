@@ -21,8 +21,8 @@ const hasWorktreeSignal = computed(() =>
 )
 const worktreeRoute = computed(() =>
   dshWorkbenchView.value
-    ? { path: '/bots', query: { overviewTab: 'delegations' } }
-    : { path: '/bots', query: { overviewTab: 'delegations', worktrees: '1' } },
+    ? { path: '/bots', query: { collaboration: 'history' } }
+    : { path: '/bots', query: { worktrees: '1' } },
 )
 
 </script>

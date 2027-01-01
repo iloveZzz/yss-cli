@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { boardReviewDisplay } from '@yss/protocol/contracts/board-review-display'
+import { handoffText } from '../schemas/round-activity'
 import { computed, toRaw, nextTick, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Ellipsis, Trash2, CircleCheck, LockKeyhole, SquarePen, Check, ChevronDown, ChevronUp, Copy, CornerDownRight, CornerUpLeft, GitBranchPlus, Link2, Quote, RotateCcw, Workflow } from '@lucide/vue'
@@ -103,6 +105,9 @@ const liveStream = useBotRoundLiveStream({
   onContextStatus: status => emit('context', props.job, { status }),
 })
 const { page, rows, trace, error, connected, checkingConnection, checkingResult, liveUpdate } = liveStream
+const review = computed(() => boardReviewDisplay(current.value))
+const handoff = computed(() => review.value
+  ? review.value.title + ' · 版本 ' + review.value.version : handoffText(props.job.bot))
 const copyablePrompt = computed(() => {
   const prompt = props.job.bot.prompt?.trim() ?? ''
   if (prompt) return props.job.bot.prompt
@@ -466,7 +471,7 @@ const interrupted = computed(() => current.value.status === 'interrupted' || cur
 // DSH read-only sessions receive a redacted excerpt, not the full message stream.
 const readOnlyReply = computed(() => dshReadOnlyView.value && terminal.value && !final.value
   ? props.job.replyExcerpt?.trim() : undefined)
-const outcome = computed(() => roundOutcome(current.value, evidence.value, completionIssue.value, !!final.value || !!readOnlyReply.value))
+const outcome = computed(() => review.value?.note ? { label: '规则核对', tone: '' } : roundOutcome(current.value, evidence.value, completionIssue.value, !!final.value || !!readOnlyReply.value))
 const files = computed(() => roundFiles(current.value, evidence.value))
 const answer = computed(() => final.value ? humanMessage(final.value).text : '')
 const documentPreview = computed(() => {
@@ -559,7 +564,7 @@ const surfaceInput = computed<RoundSurfaceInput>(() => ({
   result: terminal.value ? {
     label: status.value,
     final: undefined,
-    fallback: !final.value && (page.value?.terminal || error.value) ? '本轮没有留下完整结论。' : '',
+    fallback: review.value?.note || (!final.value && (page.value?.terminal || error.value) ? '本轮没有留下完整结论。' : ''),
     incomplete: incomplete.value,
   } : undefined,
 }))
@@ -939,7 +944,14 @@ const wakeupPromptOpen = shallowRef(false)
             :lightbox-index="userLightboxIndex(img.mediaId)"
           />
         </div>
-        <p v-if="job.bot.prompt">{{ job.bot.prompt }}</p>
+        <template v-if="handoff">
+          <p>{{ handoff }}</p>
+          <details class="bot-handoff-original">
+            <summary>查看交办原文</summary>
+            <p>{{ job.bot.prompt }}</p>
+          </details>
+        </template>
+        <p v-else-if="job.bot.prompt">{{ job.bot.prompt }}</p>
         <div v-if="job.bot.composerReferences?.length" class="flex flex-wrap gap-1.5 px-3 py-1 text-xs" aria-label="本轮引用">
           <span v-for="reference in job.bot.composerReferences" :key="reference.kind + ':' + reference.id"
             class="max-w-full rounded-md border px-1.5 py-0.5 break-all" :title="reference.source">
@@ -970,11 +982,11 @@ const wakeupPromptOpen = shallowRef(false)
           <BotRunStatus v-else-if="liveExecution" :thinking="thinking" :step="runningStep" />
           <template v-else>
             <template v-if="connectionUncertain">实时连接待核对 · 最近已知：</template>
-            <component v-if="terminal" :is="outcome.tone === 'warn' ? LockKeyhole : CircleCheck" aria-hidden="true" />
+            <component v-if="terminal" :is="review?.note ? Workflow : outcome.tone === 'warn' ? LockKeyhole : CircleCheck" aria-hidden="true" />
             {{ status }}
           </template>
         </span>
-        <BotRoundDuration v-if="timing && timing.activeMs != null" :timing="timing"
+        <BotRoundDuration v-if="timing && timing.activeMs != null" :timing="timing" :check="!!review?.note"
           :terminal="terminal" :paused="connectionUncertain || checkingResult || current.status === 'waitingInput' || current.status === 'waitingApproval'" />
         <span v-if="runningStep && !stopping && !checkingResult && !current.bot.verificationSource"
           class="muted truncate" :title="runningStep">{{ runningStep }}</span>

@@ -1,6 +1,7 @@
 import { actionable, draftKey } from './decisions'
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
-import { useIntervalFn, useEventListener } from '@vueuse/core'
+import { useIntervalFn, useEventListener, useTimeoutFn } from '@vueuse/core'
+import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { apiRequest, ApiError, errorMessage, expired } from '@/services/workbench'
 import { readSpec, type Reader } from '@/services/spec-reader'
 import {
@@ -266,6 +267,21 @@ export function useBoard(team: () => string, active: () => boolean, recordOnly =
   )
   watch(active, (value) => {
     if (value) void refresh()
+  })
+  // A round event only invalidates the visible snapshot. The authenticated
+  // board read remains authoritative, including after a reconnect.
+  const followsRun = computed(() => !recordOnly && active() && !expired.value &&
+    !!data.value?.tasks.some(t => t.attempts.some(a => !attemptFinished(a.status))))
+  const events = useTimeoutFn(() => {
+    if (!followsRun.value || document.hidden || writing.value) return
+    if (busy.value) events.start()
+    else void refresh()
+  }, 450, { immediate: false })
+  useRealtimeTopic(() => followsRun.value ? ['bots:overview', 'queue'] : undefined, () => {
+    if (!document.hidden && !events.isPending.value) events.start()
+  }, { includeResync: true })
+  useEventListener(document, 'visibilitychange', () => {
+    if (!document.hidden && followsRun.value && !busy.value) void refresh()
   })
   // An idle personal board can follow the progress view's 30-second fallback.
   // Active work, team views and uncertain writes keep the faster readback.

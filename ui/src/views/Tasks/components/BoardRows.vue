@@ -1,14 +1,19 @@
 <script lang="ts">
 // Only keep the current return trip in memory. A permission change discards it.
-let previousView: { identity: string; restore: string } | undefined
+let previousView: { identity: string; restore: string; position?: number; path: string } | undefined
 </script>
 <script setup lang="ts">
 import ExecutionLink from './ExecutionLink.vue'
+import FlowPlayback from '@/components/workflow/FlowPlayback.vue'
+import { lastRecorded, workSteps } from '../schemas/replay'
+import TaskLanes from './TaskLanes.vue'
+import { useWorkScope } from '../hooks/useWorkScope'
+import { useDecisionTime, workNext } from '@/features/acceptance-board'
 import { projectWiki } from '@/router/project-navigation'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { computed, ref, reactive, watch, nextTick } from 'vue'
 import {
-  Bot, ListChecks, CircleUserRound, Plus, X,
+  Bot, BookOpen, ListChecks, CircleUserRound, Plus, X,
   List,
   Columns3,
   FolderTree,
@@ -48,10 +53,11 @@ import ProgressList from './ProgressList.vue'
 import { choices, person, executor, progress, stages, hierarchy, inbox, processed, agenda, nextGroups, match, type Todo } from '../schemas/board'
 const props = defineProps<{
   delivery?: ProgressView
+  readFailed?: boolean
   loadingProgress?: boolean
   local: boolean
   savedView?: {identity:string;restore:string}; board: BoardSnapshot; reader?: Reader; view: string; project: string; busy: boolean }>()
-const emit = defineEmits<{ projectChange:[project:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; source:[id:string,clause:string,fact?:string,section?:string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
+const emit = defineEmits<{ projectChange:[project:string]; record:[task:Work,job:string]; progress: [intent: ProgressIntent]; open: [id: string, target?: string]; clause: [id: string]; source:[id:string,clause?:string,fact?:string,section?:string]; remind: [t: Work]; compose: [mode: string]; single: [mode: string, clause: string] }>()
 const selected = defineModel<string[]>('selected', { required: true })
 const spec = defineModel<string>('spec', { required: true })
 const tab = computed(() => (props.view === 'scope' ? 'scope' : props.view === 'inbox' ? 'inbox' : 'team'))
@@ -69,6 +75,15 @@ const readerMissing = computed(() => !!spec.value && !props.reader)
 const progressMissing = computed(() => readerMissing.value || (!!props.reader?.version && props.local && !props.delivery))
 const router = useRouter()
 const route = useRoute()
+const {board:kanban,actor:actorId,options:actors,limited,clause:boardClause,doc:boardSource,
+  missing:missingScope,matches:matchesScope,range,setActor}=useWorkScope(props,()=>spec.value)
+const now=useDecisionTime(()=>props.board.tasks)
+const foldedStages=ref<string[]>([])
+const coverageFilter = ref('')
+const foldedRequirements = ref<string[]>([])
+const showEnded=ref(false)
+const taskFocus=computed(()=>typeof route.query.work==='string'?route.query.work:undefined)
+const waitsForMe=ref(false)
 const workspace = ref<InstanceType<typeof RequirementWorkspace>>()
 const resultList = ref<InstanceType<typeof AcceptanceResults>>()
 const browsing = ref(true)
@@ -158,21 +173,32 @@ watch(tab, value => {
   }
 })
 const taskList = computed(() => plans.value || tab.value === 'team')
-const filters = reactive({ plans: initial('层级'), team: initial('层级'), scope: initial('列表'), inbox: initial('列表') })
+const filters = reactive({ plans: initial('层级'), team: initial('层级'), scope: initial('分组'), inbox: initial('列表') })
 const f = computed(() => filters[plans.value ? 'plans' : tab.value])
 const root = ref<HTMLElement>()
 const toolbar = ref<HTMLElement>()
 const scroller = () => root.value?.closest<HTMLElement>('.workbench-scroll')
 const expanded = ref<string[]>([])
-const showWork = ref(!!route.query.work || !!route.query.request)
+const showWork = ref(!!route.query.work || !!route.query.request || !!route.query.boardRange)
+async function changeMode(mode:string) {
+  if (mode!=='看板') filters.team.mode=mode
+  if ((mode==='看板')===kanban.value) return
+  showWork.value=true
+  await router.push({query:{...route.query,view:mode==='看板'?'board':'team',
+    boardRange:limited.value?'edition':'all',work:undefined,request:undefined}})
+}
+watch(()=>props.view, (view,prior)=>{
+  if (view==='team' && prior==='board') showWork.value=true
+})
 watch(() => props.project, (id) => {
   if (tab.value==='team' && id) showWork.value = true
 })
 const hasEdition = computed(() => props.local && !!spec.value)
-const editionView = computed(() => tab.value === 'team' && hasEdition.value && !showWork.value)
+const editionView = computed(() => tab.value === 'team' && !kanban.value && hasEdition.value && !showWork.value)
 const projectOptions = computed(() => [{value:'',label:'全部工程'}, ...props.board.projects.map(p=>({value:p.id,label:p.name}))])
 const source = ref('')
 const group = ref('按交付任务')
+const extraFilterCount = computed(() => [props.project, filters.team.filter, source.value].filter(Boolean).length)
 const fold = reactive(new Set<string>())
 watch(() => [props.reader?.specId,props.reader?.version] as const, (next,prev) => {
   if (next[0] === prev[0] && next[1] === prev[1]) return
@@ -180,7 +206,9 @@ watch(() => [props.reader?.specId,props.reader?.version] as const, (next,prev) =
   browsing.value=true
   resultGroup.value=''
   resultClause.value=''
-  Object.assign(filters.scope,initial('列表'))
+  coverageFilter.value=''
+  foldedRequirements.value=[]
+  Object.assign(filters.scope,initial('分组'))
 })
 function accessKey() {
   const b = props.board
@@ -196,28 +224,54 @@ function rememberView() {
         identity: accessKey(),
         restore: JSON.stringify({
           top: scroller()?.scrollTop ?? 0, expanded:expanded.value,
+          reading:workspace.value?.readingPosition(),
+          readFocus:document.activeElement?.classList.contains('read-edition'),
+          clauseAction:document.activeElement?.getAttribute('data-clause-action'),
           tab: tab.value, browsing:browsing.value, resultGroup:resultGroup.value, resultClause:resultClause.value,
-          filters, section,
+          filters, section, coverageFilter: coverageFilter.value, foldedRequirements: foldedRequirements.value,
           selected: selected.value,
           spec: spec.value,
           version: props.reader?.version,
           source: source.value,
           group: group.value, showWork:showWork.value,
+          foldedStages:foldedStages.value,showEnded:showEnded.value,waitsForMe:waitsForMe.value,
           fold: [...fold],
         }),
       }
 }
 onBeforeRouteLeave((to) => {
   previousView = ['/bots', '/specs/', '/repositories', '/projects/'].some((path) => to.path.startsWith(path))
-    ? rememberView() : undefined
+    ? { ...rememberView(), position: history.state?.position, path: route.fullPath } : undefined
 })
-if (props.savedView) previousView = props.savedView
-const restore = previousView?.identity === accessKey() ? JSON.parse(previousView.restore) : undefined
+const saved = props.savedView ?? (previousView?.path === route.fullPath && previousView.position === history.state?.position
+  ? previousView : undefined)
+const restore = saved?.identity === accessKey() ? JSON.parse(saved.restore) : undefined
 previousView = undefined
 if (restore) {
-  Object.assign(filters, restore.filters)
+  const restorePosition = ref(false)
+  // Progress adds actions above the conditions. Restore after that layout
+  // settles so browser anchoring cannot move the restored reading position.
+  watch([restorePosition, () => props.loadingProgress, workspace], ([pending, loading]) => {
+    if (!pending || loading) return
+    restorePosition.value = false
+    if (tab.value !== restore.tab || props.reader?.version !== restore.version ||
+        props.reader?.specId !== restore.spec) return
+    scroller()?.scrollTo(0, restore.top)
+    if (restore.reading) workspace.value?.restoreReadingPosition(restore.reading)
+    if (restore.readFocus) root.value?.querySelector<HTMLElement>('.read-edition')?.focus({ preventScroll:true })
+    if (restore.clauseAction && root.value) {
+      const actions = root.value.querySelectorAll<HTMLElement>('[data-clause-action]')
+      Array.from(actions).find(el => el.dataset.clauseAction === restore.clauseAction)?.focus({ preventScroll:true })
+    }
+  }, { flush:'post' })
+  // The first reader load clears its live scope. Avoid mutating the snapshot
+  // used below once the original version has been verified.
+  Object.assign(filters, { ...restore.filters, scope: { ...restore.filters.scope } })
   Object.assign(section, restore.section)
   showWork.value = !!restore.showWork
+  foldedStages.value=restore.foldedStages ?? []
+  showEnded.value=!!restore.showEnded
+  waitsForMe.value=!!restore.waitsForMe
   source.value = restore.source
   group.value = restore.group
   for (const id of restore.fold) fold.add(id)
@@ -229,11 +283,13 @@ if (restore) {
       selected.value = restore.selected.filter((id: string) => reader.acs.some((c) => c.id === id))
       void nextTick(() => {
         Object.assign(filters.scope, restore.filters.scope)
+        coverageFilter.value=restore.coverageFilter ?? ''
+        foldedRequirements.value=restore.foldedRequirements ?? []
         browsing.value=restore.browsing!==false
         resultGroup.value=restore.resultGroup ?? ''
         resultClause.value=restore.resultClause ?? ''
         expanded.value = restore.expanded ?? []
-        if (tab.value === restore.tab) void nextTick(() => scroller()?.scrollTo(0, restore.top))
+        restorePosition.value = true
       })
     },
     { immediate: !!props.reader, once: true },
@@ -247,11 +303,13 @@ watch(source, value => {
   if (value === '个人计划') {
     section.team = '全部任务'
     filters.team.filter = ''
+    waitsForMe.value=false
+    if (actorId.value) void setActor('')
   }
 })
 // Team-board self starts remain private, even in the responsibility filters.
 const teamTasks = computed(() => props.board.tasks.filter(t => {
-  if (t.personal && t.owner !== props.board.actor) return false
+  if (t.hidden || (t.personal && t.owner !== props.board.actor)) return false
   if (source.value === '个人计划') return isPrivatePlan(t)
   if (isPrivatePlan(t) || (source.value === '频道工作' && !t.channel) || (source.value === '工程维护' && t.scope)) return false
   return section.team === '我负责的' ? t.owner === props.board.actor :
@@ -264,10 +322,16 @@ function filterWork(list: Work[], filter: typeof filters.team, project: string) 
     (!filter.filter || t.owner === filter.filter) && match(t, filter.q.trim(), props.board))
 }
 const matchingPlans = computed(() => filterWork(personalPlans.value, filters.plans, ''))
-const filtered = computed(() => plans.value ? matchingPlans.value : filterWork(teamTasks.value, filters.team, props.project))
+const filtered = computed(() => plans.value ? matchingPlans.value :
+  filterWork(teamTasks.value, filters.team, props.project).filter(t=>matchesScope(t) &&
+    (!waitsForMe.value || workNext(t,props.board,now.value).count>0)))
 const acs = computed(() => outcomeRows(props.reader ? progress([...props.board.tasks,...(props.board.related ?? [])], props.reader,props.board.actor) : [], runs.value, props.delivery?.inspection))
 const requirementCount = computed(() => props.reader ? currentRequirements(props.reader).length : 0)
 const validRows = computed(() => acs.value.filter(row => row.valid))
+const readingTarget = computed(() => {
+  if (selected.value.length === 1 && validRows.value.some(r => r.c.id === selected.value[0])) return selected.value[0]
+  return tab.value === 'scope' && filters.scope.mode === '列表' ? workspace.value?.activeRequirement : undefined
+})
 const labels = computed(() => precheckLabels(validRows.value,props.delivery))
 const planOptions = computed(() => validRows.value.map(({c})=>({value:c.id,label:c.id+' '+c.title,description:c.frRefs?.join(' · ')})))
 const results = computed(() => new Map(validRows.value.map(row=>[row.c.id,row.outcome])))
@@ -317,7 +381,7 @@ const statusMessage = computed(()=> {
   }
   return editionState(edition.value?.runs ?? [],validRows.value.length,reviewed)
 })
-const todos = computed(() => inbox(props.board))
+const todos = computed(() => inbox(props.board, now.value))
 const inboxNumber = computed(() => {
   const term = filters.inbox.q.trim()
   return /^#?\d+$/.test(term) ? Number(term.replace('#', '')) : undefined
@@ -375,18 +439,21 @@ function toggleSearch() {
   if (inboxSearch.value) void nextTick(() => toolbar.value?.querySelector('input')?.focus())
 }
 const inboxFiltered = computed(() => tab.value === 'inbox' && !!(f.value.filter || f.value.q))
-watch(() => [f.value.q, f.value.status, f.value.filter, source.value, props.project, section.team], () => {
+watch(() => [f.value.q, f.value.status, f.value.filter, source.value, props.project, section.team, actorId.value, limited.value, boardClause.value, waitsForMe.value], () => {
+  foldedStages.value=[]
   // A previously folded result group must not hide fresh matches.
   for (const id of fold) if (/^(tasks:|agenda:|plans:)/.test(id)) fold.delete(id)
 })
 const teamFiltered = computed(() => tab.value === 'team' && !!(f.value.q || f.value.filter || f.value.status ||
-  source.value || props.project || section.team !== '全部任务'))
+  source.value || props.project || section.team !== '全部任务' || actorId.value || waitsForMe.value))
 function clearWorkFilters() {
   f.value.q = f.value.filter = f.value.status = ''
   if (tab.value === 'team') {
     section.team = '全部任务'
     source.value = ''
-    if (props.project) emit('projectChange','')
+    waitsForMe.value=false
+    if (actorId.value) void router.replace({query:{...route.query,assignedBot:undefined,project:props.local?undefined:route.query.project}})
+    if (props.project && (!actorId.value || !props.local)) emit('projectChange','')
   }
   void nextTick(() => toolbar.value?.querySelector('input')?.focus())
 }
@@ -425,6 +492,8 @@ const inboxCounts = computed(() => [
 ])
 const emptyLabel = computed(() => {
   if (tab.value === 'scope' && !spec.value) return '尚无可读规格'
+  if (tab.value==='team' && missingScope.value) return '原版或条款暂时无法核实，请检查来源、版本和权限'
+  if (tab.value==='team' && limited.value && !teamFiltered.value) return boardClause.value?'本版此条款暂无匹配工作':'本版暂无匹配工作'
   if (tab.value === 'team' && !teamTasks.value.length && section.team === '全部任务' && !source.value) return '还没有交付任务'
   if (tab.value === 'inbox' && !f.value.q && !f.value.filter && !f.value.status)
     return plans.value ? '还没有个人计划' : byAction.value ? '暂无工作' : done.value ? '暂无已处理事项' : progressMissing.value ? '待核实本版执行记录' : '暂无待决定事项'
@@ -439,20 +508,26 @@ function workIcon(t: Work) {
   return t.result === '成功' ? CheckCircle2 : t.result === '未达成' ? TriangleAlert : t.result === '取消' ? CircleX : CircleStop
 }
 const activeStatus = computed(() => f.value.status)
+const stageOptions = computed(() => ['', ...states.value].map(value => ({
+  value, label: (value || '全部阶段') + ' · ' + counts.value.filter(stage => !value || stage === value).length,
+})))
 const accept = (s: string) => !activeStatus.value || activeStatus.value === s
 function filterStatus(status: string) {
   f.value.status = f.value.status === status ? '' : status
 }
 const visibleTasks = computed(() => filtered.value.filter((t) => accept(t.stage)))
+const visibleDecisions = computed(() => visibleTasks.value.reduce((count, task) =>
+  count + workNext(task, props.board, now.value).count, 0))
+const latestTask = computed(() => kanban.value ? lastRecorded(visibleTasks.value) : undefined)
+const timeline = computed(() => latestTask.value ? workSteps(latestTask.value, props.board) : [])
 const totals = computed(() => ({
   team: progressMissing.value ? undefined : scheduled.value.length,
-  scope: props.reader ? requirementCount.value : undefined,
+  scope: props.reader ? requirementCount.value : spec.value ? undefined : 0,
   inbox: progressMissing.value ? undefined : decisionTotal.value,
 }))
 defineExpose({totals,rememberView, activeRequirement:computed(()=>workspace.value?.activeRequirement), outsideIds: () => workspace.value?.outsideIds() ?? [],
   showFinding: (run:string, counter:boolean) => resultList.value?.showFinding(run,counter),
   locate: (id:string) => showRequirements(id), showClause: (id:string) => switchTab('scope',id)})
-const kanban = computed(() => f.value.mode === '看板')
 const planGroups = computed(() => {
   // A finished parent and its still-active descendants belong in the same tree.
   const all = hierarchy(personalPlans.value, personalPlans.value, new Set(), true)
@@ -477,9 +552,7 @@ const taskGroups = computed(() => {
   const groups = new Map<string, {key:string;title:string;items:typeof result}>()
   for (const item of result) {
     const t = tree ? tasks.value.find((t) => t.id === item.group)! : item.t
-    const title = kanban.value
-      ? t.stage
-      : grouping === '按状态'
+    const title = grouping === '按状态'
         ? t.stage
         : grouping === '按负责人'
           ? person(t.owner)
@@ -488,12 +561,12 @@ const taskGroups = computed(() => {
             : grouping === '按规格与需求'
               ? t.scope ? [specTitle(t.scope.spec), t.scope.primary || '待归属', t.scope.version.slice(0,8)].join(' · ') : '待归属'
               : props.board.specs.find((s) => s.id === t.scope?.spec)?.title || (t.personal ? '个人计划' : '工程维护')
-    const key = JSON.stringify(kanban.value ? ['kanban',title] :
+    const key = JSON.stringify(
       grouping==='按交付任务' || grouping==='按规格与需求' ? [grouping,t.scope?.spec,t.scope?.version,title] : [grouping,title])
     if (!groups.has(key)) groups.set(key, {key,title,items:[]})
     groups.get(key)!.items.push(item)
   }
-  return [...groups.values()].sort((a,b) => (kanban.value ? states.value.indexOf(a.title) - states.value.indexOf(b.title) : 0))
+  return [...groups.values()]
 })
 const options = computed(() =>
   tab.value === 'team'
@@ -507,15 +580,14 @@ const hint = computed(() => plans.value ? '搜个人计划或编号' : ({ team: 
 const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.number
 </script>
 <template>
-  <TabsContent :key="tab" :value="tab" class="acb-panel" :tabindex="-1">
+  <TabsContent :key="view" :value="view" class="acb-panel" :tabindex="-1">
   <div ref="root" class="board-body">
-  <div v-if="tab==='team' && hasEdition" class="board-sections" role="group" aria-label="记录范围">
+  <div v-if="tab==='team' && !kanban && hasEdition" class="board-sections" role="group" aria-label="记录范围">
     <button :aria-pressed="!showWork" @click="showWork=false"><Bot />本版进展</button>
-    <button :aria-pressed="showWork" @click="showWork=true"><List />全部工作</button>
+    <button :aria-pressed="showWork" @click="showWork=true"><List />工作明细</button>
   </div>
-  <details v-if="tab==='team' && local && board.prechecks" class="first-checks">
-    <summary v-if="first.size">本机最近 {{ first.size }} 批预验收 · <span>首轮有结论 {{ first.complete }}/{{ first.size }}（{{ Math.round(100*first.complete/first.size) }}%）</span> · <span>60 秒内 {{ first.within }} 批</span></summary>
-    <summary v-else>本机预验收 · 等待首批任务</summary>
+  <details v-if="tab==='team' && !kanban && local && first.size" class="first-checks">
+    <summary>本机最近 {{ first.size }} 批预验收 · <span>首轮有结论 {{ first.complete }}/{{ first.size }}（{{ Math.round(100*first.complete/first.size) }}%）</span> · <span>60 秒内 {{ first.within }} 批</span></summary>
     <div v-if="latest">最近一批 {{ latest.clauses }} 条 · <span>{{ latest.elapsedMs===undefined ? '首轮结论未齐' : '首轮用时 '+latest.elapsedMs/1000+' 秒' }}</span> · <span>{{ latest.assistants===undefined ? '助手启动记录待核实' : '助手启动 '+latest.assistants+' 次' }}</span> · <span>追加补验 {{ latest.extra }} 次</span></div>
     <div v-if="first.size>1">助手启动超过一次 {{ first.multiple }} 批 · 累计补验 {{ first.extra }} 次<span v-if="first.unknown"> · {{ first.unknown }} 批启动记录待核实</span></div>
     <div v-if="first.size>=20">P90 {{ first.p90===undefined ? '暂无足够有效结论' : (first.p90/1000).toFixed(2)+' 秒' }}</div>
@@ -542,8 +614,21 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       </div>
       <EditionContext v-if="reader?.version" :version="reader.version" :project="reader.projectId" :count="requirementCount" :view="local ? delivery : undefined" />
     </div>
-    <ProgressAction v-if="canStart && primary && validRows.length && !selected.length"
-      :action="primary" :busy="busy" @progress="forwardProgress" />
+    <div class="edition-tools">
+      <Button v-if="reader?.version && reader.specId===spec && !readFailed" class="read-edition" variant="ghost" size="sm"
+        :title="readingTarget ? '在规格中查看 '+readingTarget : '查看本版需求与验收'"
+        @click="emit('source',reader.specId,readingTarget)">
+        <BookOpen aria-hidden="true" />查看原版条款
+      </Button>
+      <button v-if="hasOverview && focused" class="back-overview" :disabled="!!selected.length" @click="showOverview"><ListFilter />按原因查看</button>
+      <ProgressAction v-if="canStart && primary && validRows.length && !selected.length"
+        :action="primary" :busy="busy" @progress="forwardProgress" />
+      <div v-if="reader && focused" role="group" aria-label="需求与验收视图" class="acb-modes">
+        <button :aria-pressed="filters.scope.mode==='列表'" aria-label="验收列表" @click="filters.scope.mode='列表'"><List/>列表</button>
+        <button :aria-pressed="filters.scope.mode==='分组'" aria-label="分组表" @click="filters.scope.mode='分组'"><FolderTree/>分组</button>
+        <button :aria-pressed="filters.scope.mode==='看板'" aria-label="验收看板" @click="filters.scope.mode='看板'"><Columns3/>看板</button>
+      </div>
+    </div>
     <div v-if="reader?.version && (!focused || loadingProgress || !delivery || visibleRetained.length)" class="acb-line summaryline" role="status">
       <LoadingIndicator v-if="loadingProgress" active label="正在核对本版进度…" />
       <template v-else-if="local && delivery && validRows.length">
@@ -564,14 +649,14 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       <span v-else>{{validRows.length}} 条有效验收条件{{local ? ' · 执行进度待核实' : ' · 团队或历史版本'}}</span>
     </div>
   </header>
-  <template v-if="tab==='scope' && !loadingProgress">
+  <template v-if="tab==='scope'">
     <AcceptanceResults v-if="reader && overview" ref="resultList" v-model="resultGroup" v-model:clause="resultClause"
       :reader="reader" :entries="validRows" :labels="labels" :can-write="canWrite" :busy="busy"
       @source="(id,clause,fact)=>emit('source',id,clause,fact)"
       @progress="emit('progress',$event)" @show-requirements="showRequirements" />
     <template v-else-if="reader">
-    <button v-if="hasOverview" class="back-overview" :disabled="!!selected.length" @click="showOverview"><ListFilter />按原因查看</button>
-    <RequirementWorkspace ref="workspace" :board="board" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy" :labels="labels"
+    <RequirementWorkspace ref="workspace" v-model:layout="filters.scope.mode" v-model:lane="coverageFilter" v-model:folded="foldedRequirements"
+      @show-tasks="emit('clause',$event)" :board="board" :reader="reader" :entries="acs" :delivery="delivery" :busy="busy" :labels="labels"
       :can-write="canWrite" :local="local" v-model:query="filters.scope.q" v-model:status="filters.scope.status"
       v-model:current="filters.scope.filter" v-model:selected="selected" v-model:expanded="expanded"
       @open="(id, target) => emit('open',id,target)" @progress="forwardProgress" @clause="emit('clause',$event)"
@@ -579,13 +664,13 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       @records="showWork=false; switchTab('team')" @compose="emit('compose',$event)" @single="(mode,id)=>emit('single',mode,id)" />
     </template>
     <div v-else class="acb-empty">
-      <ListChecks /><b>{{ spec ? '正在核实规格与版本' : availableSpecs.length ? '请选择一份规格' : '尚无可读规格' }}</b>
+      <ListChecks /><b>{{ readFailed ? '未能读取规格，请重试或切换范围' : spec ? '正在核实规格与版本' : availableSpecs.length ? '请选择一份规格' : '尚无可读规格' }}</b>
       <Button v-if="local && !spec && !availableSpecs.length" variant="outline"
         @click="router.push(project ? projectWiki(project) : '/wiki')">从知识库查找变更依据</Button>
       <Button variant="outline" @click="switchTab('team')">已有工作与交办</Button>
     </div>
   </template>
-  <template v-else-if="tab!=='scope'">
+  <template v-else>
   <template v-if="editionView && reader && delivery">
     <Collapsible v-if="legacy.length || otherPreparations.length" class="prior">
       <CollapsibleTrigger>其他规格与历史准备 · 只读<ChevronDown /></CollapsibleTrigger>
@@ -615,31 +700,50 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   </template>
   <div v-else-if="editionView" class="edition-empty" role="status">本版执行进度待核实</div>
   <template v-else>
-  <div v-if="tab === 'team'"  class="board-sections" role="group" aria-label="工作筛选">
-    <button v-for="name in sections[tab]" :key="name" :aria-pressed="section[tab] === name"
+  <div v-if="tab === 'team'"  class="board-sections work-choices" :class="{more:f.more}" role="group" aria-label="工作筛选">
+    <button v-for="name in sections[tab]" :key="name" :class="{'fine-filter':name!=='全部任务' || section.team==='全部任务'}" :aria-pressed="section[tab] === name"
       @click="selectSection(name)">{{ name }}</button>
     <small v-if="source === '个人计划'">仅自己可见</small>
-    <small v-else class="work-range">跨规格</small>
+    <button v-if="source!=='个人计划'" :aria-pressed="waitsForMe" title="只显示有待我决定事项的任务，每项任务计一次" @click="waitsForMe=!waitsForMe">仅看待决定</button>
+    <small v-if="waitsForMe" role="status" class="decision-count" title="当前范围内待我决定的事项">{{visibleTasks.length}} 项任务 · {{visibleDecisions}} 条待办</small>
+    <span class="grow" />
+    <template v-if="kanban || limited || route.query.boardRange">
+      <button v-if="spec || limited" :aria-pressed="limited" :title="boardSource?.title" @click="range(true)">
+        本版<template v-if="limited && boardSource && (boardClause || specOptions.length < 2)"> · {{boardSource.title}} · {{boardSource.version?.slice(0,8)}}</template>
+      </button>
+      <SingleSelect v-if="limited && !boardClause && specOptions.length > 1" aria-label="看板规格" :model-value="spec"
+        :options="specOptions" @update:model-value="spec = $event; range(true)" />
+      <button :aria-pressed="!limited" @click="range(false)">全部工作</button>
+      <button v-if="boardClause" :aria-label="'清除条款 '+boardClause" @click="range(true)">{{boardClause}} <X/></button>
+    </template>
+    <small v-else-if="source!=='个人计划'" class="work-range">跨规格</small>
   </div>
-  <div v-if="tab==='team' || hasInboxSearch || plans" ref="toolbar" class="acb-tools" :class="{ more: f.more, 'inbox-tools':tab==='inbox' }">
+  <div v-if="tab==='team' || hasInboxSearch || plans" ref="toolbar" class="acb-tools" :class="{ more: f.more, 'work-tools':tab==='team', 'inbox-tools':tab==='inbox' }">
     <div v-if="tab==='team' || hasInboxSearch" class="acb-search">
       <Search /><Input v-model="f.q" type="search" :aria-label="hint" :placeholder="hint" />
     </div>
-    <Button v-if="!plans && (tab==='team' || inboxOptions.length>1)" class="acb-filter" variant="outline" aria-label="筛选" :aria-expanded="f.more" @click="f.more = !f.more"
-      ><SlidersHorizontal
-    /></Button>
-    <SingleSelect v-if="tab==='team' && (board.projects.length || project)" :model-value="project" aria-label="工作所属工程"
-      :class="{'active-type': project}" :options="projectOptions" @update:model-value="emit('projectChange',$event)" />
+    <Button v-if="tab==='inbox' && !plans && inboxOptions.length>1" class="acb-filter" variant="outline"
+      aria-label="筛选" :aria-expanded="f.more" @click="f.more=!f.more"><SlidersHorizontal /></Button>
     <SingleSelect
       v-if="tab === 'team' && !kanban"
       v-model="group"
       aria-label="分组"
+      :class="{ 'active-type': group !== '按交付任务' }"
       :options="choices(['按交付任务', '按规格与需求', '按工程', '按负责人', '按状态'])"
     />
-    <SingleSelect v-if="!plans && options.length>1" v-model="f.filter" :aria-label="tab==='team' ? '负责人' : '事项类型'" :class="{ 'active-type': f.filter }"
+    <SingleSelect v-if="tab==='team' && source!=='个人计划' && (actors.length>1 || actorId)" aria-label="实际执行者"
+      :model-value="actorId" :options="actors" :class="{'active-type':actorId}" @update:model-value="setActor"/>
+    <Button v-if="tab==='team'" class="work-filter-toggle" variant="outline" size="sm" :aria-label="f.more ? '收起筛选' : '更多筛选'"
+      :aria-expanded="f.more" @click="f.more=!f.more">
+      <SlidersHorizontal />{{ f.more ? '收起筛选' : '更多筛选' }}
+      <span v-if="extraFilterCount" class="tabular-nums">{{extraFilterCount}}</span>
+    </Button>
+    <SingleSelect v-if="tab==='team' && (project || (f.more && board.projects.length))" :model-value="project" aria-label="工作所属工程"
+      :class="{'active-type': project}" :options="projectOptions" @update:model-value="emit('projectChange',$event)" />
+    <SingleSelect v-if="!plans && options.length>1 && (tab!=='team' || f.more || f.filter)" v-model="f.filter" :aria-label="tab==='team' ? '负责人' : '事项类型'" :class="{ 'active-type': f.filter }"
       :options="options" />
     <SingleSelect
-      v-if="tab === 'team'"
+      v-if="tab === 'team' && (f.more || source)"
       v-model="source" :class="{'active-type':source}"
       aria-label="工作来源"
       :options="[{ value: '', label: '全部来源' }, ...choices(['频道工作', '工程维护', '个人计划'])]"
@@ -659,14 +763,16 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       <button
         v-for="mode in ['层级', '看板', '列表']"
         :key="mode"
-        :aria-pressed="f.mode === mode"
-        @click="f.mode = mode"
+        :aria-pressed="kanban ? mode==='看板' : f.mode===mode"
+        @click="changeMode(mode)"
       >
         <component :is="mode === '层级' ? FolderTree : mode === '看板' ? Columns3 : List" />{{ mode }}
       </button>
     </div>
   </div>
-  <div v-if="tab === 'team'" class="acb-states">
+  <div v-if="tab === 'team'" class="status-bar" :class="{ 'with-replay': kanban }">
+    <SingleSelect class="compact-stages" v-model="f.status" :options="stageOptions" aria-label="按任务阶段筛选" />
+    <div class="acb-states">
     <button v-for="(s, i) in ['', ...states]" v-show="!s || activeStatus === s || counts.some(value=>value===s)" :key="s" :aria-pressed="activeStatus === s" @click="filterStatus(s)">
       <component
         :is="taskList ? icons[i - 1] : i === 1 ? CircleDot : i === 2 ? CircleDashed : CircleStop"
@@ -675,7 +781,10 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       />
       {{ s || '全部' }} <b>{{ counts.filter((v) => !s || s === v).length }}</b>
     </button>
-    <small v-if="teamFiltered">匹配 {{ visibleTasks.length }} 项</small>
+    <small v-if="teamFiltered && !waitsForMe">匹配 {{ visibleTasks.length }} 项</small>
+    </div>
+    <FlowPlayback v-if="latestTask" class="board-replay flow-inline" :key="latestTask.id" :events="timeline" :visible="!taskFocus"
+      :title="'#' + latestTask.number + ' · ' + latestTask.title" :label="'回放 #' + latestTask.number" />
   </div>
   <small v-if="delivery && tab==='inbox' && decisions && matchingExceptions.length">{{reader?.title}} · {{reader?.version?.slice(0,12)}}</small>
   <ProgressList v-if="delivery && tab === 'inbox' && decisions && matchingExceptions.length" :results="results" :view="delivery" :reader="reader"
@@ -694,6 +803,8 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   </section>
   <div v-if="!counts.filter(accept).length && !(tab === 'inbox' && decisions && exceptionCount)" class="acb-empty">
     <Inbox /><b>{{ emptyLabel }}</b>
+    <Button v-if="tab==='team' && limited" variant="outline" @click="range(false)">查看全部工作</Button>
+    <Button v-if="teamFiltered" variant="ghost" @click="clearWorkFilters">清除筛选</Button>
     <template v-if="tab==='inbox' && decisions && !inboxFiltered && !progressMissing && local">
       <div class="acb-line">
         <Button v-if="runs.length" variant="outline" @click="showWork=false; switchTab('team')">查看执行记录</Button>
@@ -707,7 +818,10 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
     </div>
 
   </div>
-  <div v-else-if="counts.filter(accept).length" class="acb-table" :class="{ kanban }">
+  <TaskLanes v-else-if="kanban" :board="board" :tasks="tasks" :visible="visibleTasks" :focus="taskFocus" :actor="actorId"
+    :cross="!limited" :now="now" :status="activeStatus" v-model:folded="foldedStages" v-model:reveal="showEnded"
+    @status="filterStatus" @open="(id,target)=>emit('open',id,target)" @record="(task,job)=>emit('record',task,job)" />
+  <div v-else-if="counts.filter(accept).length" class="acb-table">
     <template v-if="plans">
       <section v-for="{ title, items, count } in planGroups" :key="title">
         <button class="acb-group" :aria-expanded="!fold.has('plans:' + title)" @click="toggle('plans:' + title)">
@@ -736,7 +850,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
       </section>
     </template>
     <template v-else-if="tab === 'team'">
-      <div v-if="!kanban" class="acb-grid acb-head">
+      <div class="acb-grid acb-head">
         <span><FolderTree /> 交付目标 / 子任务</span><span>当前进展 / 下一步</span><span>对应验收</span><span>负责人 / 执行者</span
         ><span>工作状态</span>
       </div>
@@ -764,7 +878,7 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
               <component :is="workIcon(t)" :data-stage="workStatus(t)" />
               <button :data-work="t.id" @click="emit('open', t.id)">
                 <small>#{{ t.number }}</small> {{ t.title }}
-                <small v-if="t.scope && board.specs.length>1 && (kanban || !['按规格与需求','按交付任务'].includes(group))">{{specTitle(t.scope.spec)}}</small>
+                <small v-if="t.scope && board.specs.length>1 && !['按规格与需求','按交付任务'].includes(group)">{{specTitle(t.scope.spec)}}</small>
                 <small v-if="context">上级任务 · 筛选外</small>
                 <small v-if="t.personal">仅自己可见</small>
               </button>
@@ -773,8 +887,8 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
               >
             </div>
             <span
-              >{{ t.blocked || t.next }}<small v-if="t.parent && f.mode !== '层级'">上级 #{{ rowNumber(t.parent) }}</small>
-              <ExecutionLink :task="t" />
+              >{{ workNext(t,board,now).text }}<small v-if="t.parent && f.mode !== '层级'">上级 #{{ rowNumber(t.parent) }}</small>
+              <ExecutionLink class="ms-1.5" :task="t" compact />
             </span>
             <button class="accent" @click="emit('open', t.id, t.scope?.clauses.length ? 'clauses' : undefined)">
               {{
@@ -821,6 +935,37 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
   </TabsContent>
 </template>
 <style scoped>
+.work-filter-toggle[aria-expanded=true] { background:var(--acb-tint); }
+.work-filter-toggle span { color:var(--acb-accent); font-weight:600; }
+@media (width < 820px) {
+  .acb-tools.work-tools.more :deep([data-slot=select-trigger]) { max-width:100%; }
+}
+.status-bar { display:flex; align-items:center; flex-wrap:wrap; column-gap:10px; min-width:0; }
+/* Reserve the trigger's line even when the selected work has no history yet. */
+.status-bar.with-replay { min-height:30px; }
+@media (width < 720px), (pointer:coarse) {
+  .status-bar.with-replay { min-height:44px; }
+  .acb-tools .work-filter-toggle { min-height:44px; }
+}
+.work-choices .decision-count { color:var(--acb-muted); font-size:12px; font-variant-numeric:tabular-nums; }
+@container (width < 640px) {
+  .work-choices .decision-count { order:1; flex-basis:100%; padding-inline-start:6px; }
+}
+.status-bar .acb-states { flex:1 1 360px; min-width:0; }
+.status-bar .acb-states button { flex:none; }
+.status-bar :deep(.compact-stages) { display:none; }
+@container (width < 660px) {
+  .status-bar .acb-states { display:none; }
+  .status-bar :deep(.compact-stages) { display:inline-flex; min-height:44px; flex:1; max-width:194px; min-width:122px; }
+}
+.board-replay :deep(.flow-trigger) { margin-inline-start:auto; flex:none; }
+.board-sections :deep([data-slot=select-trigger]) { height:30px;max-width:min(34%,410px);font-size:12px; }
+@container (width < 640px) {
+  .board-sections :deep([data-slot=select-trigger]) { max-width:100%;min-height:44px; }
+  .board-sections:has(.work-range) .work-range {display:none}
+  .board-sections.work-choices:not(.more) .fine-filter:not([aria-pressed=true]) { display:none; }
+  .board-sections.work-choices:not(.more) :deep([data-slot=select-trigger]) { display:none; }
+}
 .waiting-batch summary { cursor:pointer; padding:12px; font-weight:500; }
 .waiting-batch summary:hover { background:var(--acb-tint); }
 .waiting-batch small { font-weight:400; color:var(--acb-muted); }
@@ -848,6 +993,14 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 }
 .board-body { container-type:inline-size; display:flex; flex-direction:column; min-width:0; gap:12px; }
 .edition { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px 14px; padding:3px 0; overflow-wrap:anywhere; }
+.edition-tools { display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;justify-content:flex-end; }
+.edition-tools:empty { display:none; }
+.edition-tools .acb-modes { flex:none; }
+.edition-tools button:disabled { opacity:.6;cursor:default; }
+.edition-tools .read-edition { min-height:32px; color:var(--acb-accent); font-size:13px; gap:5px; }
+@media (width < 720px),(pointer:coarse) {
+  .edition-tools .read-edition { min-height:44px; }
+}
 .edition-source { min-width:0; max-width:100%; }
 .edition-title { gap:3px 10px; min-width:0; }
 @container (width >= 820px) {
@@ -909,7 +1062,8 @@ const rowNumber = (id: string) => props.board.tasks.find((t) => t.id === id)?.nu
 .summaryline strong svg { color:var(--acb-accent); }
 @container (width < 640px) {
   .edition { grid-template-columns:minmax(0,1fr); gap:6px; padding:0; }
-  .edition .progress-action { grid-row:3; width:100%; }
+  .edition-tools { justify-content:space-between; }
+  .edition .progress-action { width:auto; }
   .edition-source { width:100%; }
   .summaryline { gap:4px 9px; font-size:12px; padding:0; }
   .summaryline span { order:3; }

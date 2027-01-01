@@ -3,9 +3,23 @@
 <!-- yss-spec
 {
   "schemaVersion": 1,
-  "scope": "个人工作台的助手与频道创建和配置、指令、记忆、技能、权限、工程文件夹访问范围、任务派发、待处理、追踪、继续处理、交付收尾、归档恢复、删除归档助手、左栏分组、工程关联、逐轮编辑授权和 Bot 总览",
+  "scope": "个人工作台的助手与频道创建和配置、指令、记忆、技能、权限、工程文件夹访问范围、任务派发、待处理、追踪、继续处理、交付收尾、归档恢复、删除归档助手、左栏分组、工程关联、逐轮编辑授权、Bot 总览运行看板及本轮查阅",
   "contentStatus": "ready",
   "resources": [
+    {
+      "kind": "prototype",
+      "label": "现有工作区增强 · 任务、Bot 与验收（模拟）",
+      "targetType": "local",
+      "target": "prototypes/2026-12-24-acceptance-board/dist/workbench.html",
+      "version": "P4"
+    },
+    {
+      "kind": "prototype",
+      "label": "专项演示 · 两题答复、原端回执与实测范围",
+      "targetType": "local",
+      "target": "prototypes/2026-12-24-acceptance-board/dist/linked.html",
+      "version": "P4"
+    },
     {"kind":"interaction","label":"Bot 工作区交互说明","targetType":"local","target":"docs/spec/2026-12-02-workbench-bots/2026-12-02-workbench-bots-interaction.md"},
     {"kind":"prototype","label":"助手与频道可操作原型","targetType":"local","target":"prototypes/2026-12-02-workbench-bots/dist/index.html"}
   ],
@@ -276,7 +290,15 @@ Bot 是工作台独立模块。Bot 页头返回工作台主页。AI Agent 的 Sp
 
 ### FR-17 按组查看和保存助手设置
 
-从 Bot 单聊打开「助手设置」。总览显示当前助手、基础及模型设置，下方有「知识」的指令、记忆、技能和「规则」的权限、文件夹。每行显示已保存配置摘要。打开子页后可返回当前助手总览，保留该助手及当前对话。窄屏从同一入口打开设置抽屉。
+从 Bot 单聊打开「助手设置」。首层标明当前助手，保留「基础与模型」、本助手的「运行看板」、「职责与技能」、「工作范围」和「记忆与偏好」。有多个子项的组可就地展开。窄屏从同一入口打开抽屉。
+
+首层直接列出「委派协作」和「桌面与浏览器控制」，分别摘要已保存的委派方向与目标限制、控制上限。下方并列「生效上下文」和「配置历史」，可用宽度足够时显示修订号。移除笼统的「高级设置」分组。网站限制、浏览器档案等选项只在桌面控制页的「网站与浏览器配置」内展开。频道仍使用频道设置。
+
+委派、控制页的未保存修改只在当前工作区会话内按助手和页面暂存。首层标出「草稿」，旁边仍为已保存摘要。重置仅清除当前页修改。保存一页不能丢失另一页的修改。相同配置已由他处更新时，保留输入并阻止直接覆盖。应用标识在点「添加」前仍是待填内容，单独保存其他配置时不得写入白名单。
+
+生效上下文列出已保存的委派策略、可见的指定助手、控制上限与记忆开关，标明草稿不生效。本轮仍受工程与话题授权限制。未读到配置时显示核对中或读取失败，不推测已启用。只读、保存中、当前执行和已有权限限制继续生效。有弹层时先退出弹层。子页按 Esc 或点返回，恢复当前助手、对话草稿、已展开分组、设置滚动位置及触发按钮焦点。总览内按 Esc 关闭设置。配置历史展示基础信息和助手设置各自的修订号，仅查看时不得触发恢复。
+
+新快照保留委派方向、目标限制和桌面控制配置。旧快照没有记录的策略沿用当前值，并在恢复前标明。恢复时跳过已失效的指定助手，不得扩大到所有助手。只有有权的本机用户可恢复委派或桌面控制变更。扩大委派范围、提高控制档位或放宽应用与网站限制时，须逐项说明变化并确认风险。仅收紧时无需增加风险勾选。预览后任一修订已变化，保留新值，在原窗口点「重新核对」获取最新预览并重置确认。
 
 子页保存只提交当前子页的改动。切换子页、助手或频道时，分别保留该对象的草稿。取消恢复该页上次保存的值。保存失败保留输入并给出原因。若保存时发现该项已有更新，提示用户核对最新值和自己的草稿后再提交。已配置、未配置、不可用和读取失败均可区分，计数取已成功读取的状态。
 
@@ -286,7 +308,8 @@ Bot 是工作台独立模块。Bot 页头返回工作台主页。AI Agent 的 Sp
 
 | 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
 | --- | --- | --- | --- | --- |
-| AC-28 助手设置入口 | FR-17、FR-10 | 以已有助手打开设置。检查五项入口的保存摘要。编辑指令后返回总览、切换频道并返回助手，再模拟保存失败。用键盘重复进入、返回和退出。 | 子页回到原入口，助手与当前单聊不变。原对象草稿可恢复，失败可重试，频道设置仅显示频道自己的内容。空记录与加载失败的提示有区别，窄屏可操作。 | 实测 |
+| AC-28 助手设置入口 | FR-17、FR-10 | 以已有助手打开设置。检查各组入口的保存摘要。编辑指令后返回总览、切换频道并返回助手，再模拟保存失败。用键盘重复进入、返回和退出。 | 子页回到原入口，助手与当前单聊不变。原对象草稿可恢复，失败可重试，频道设置仅显示频道自己的内容。空记录与加载失败的提示有区别，窄屏可操作。 | 实测 |
+| AC-66 协作与控制直达 | FR-17、FR-10、FR-23 | 从单聊打开助手设置，用键盘依次进入委派、桌面控制、上下文与历史。刷新预览和历史后按 Esc。未保存时切换助手并返回，再分别重置。缩小到 390 像素并切换频道。 | 四项无需先展开分组。首次返回聚焦原入口，再退出设置。草稿不串助手或改写已保存摘要与预览。查阅不改变配置和本轮权限。分别核对旧快照、范围变大、范围收紧、另一窗口保存和重新核对。未确认或版本变化时均不得写入。频道内不出现个人策略。 | 实测＋体验 |
 
 ### FR-18 维护助手指令
 
@@ -522,6 +545,12 @@ Bot 是工作台独立模块。Bot 页头返回工作台主页。AI Agent 的 Sp
 
 ### FR-32 从通用入口打开 Bot 总览
 
+总览只设一张「运行看板」。多 Bot 协作与普通运行同列，按「待你处理、进行中、近期结果」分区。在当前工程和类型内，逐个助手列出可见待办、进行中和近期结果，优先列出有待办的助手。点摘要即筛选，重复点击清除该助手限制。助手较多或窗口较窄时可以从全部助手查找。保留未关联工程、会话补充和归档入口。摘要只说明当前能查到的工作，记录受限或读取失败不能据此判断空闲、成功率或全天工作量。
+
+协作卡标识发起助手、接手助手、目标工程、当前状态、最近变化与结果或阻塞原因。「多 Bot 协作」是记录类型，选任一参与助手都能找到同一项。按委派编号去重，同一接手会话的同一执行轮已由协作卡代表时不再列普通轮。发起者本人的独立轮次、独立求助和其他尝试不按同名合并。看板合并卡片不消除原提醒，不解除会话运行中对归档和删除的限制。助手摘要的参与数不能相加当作总数。读取协作失败时保留其余记录并提示重试。
+
+「更多 → 协作记录」查阅完整可见历史，筛选协作类型后也可点「全部协作记录」。会话补充、工作树管理与协作记录并列，按原权限与运行环境开放。关闭后将键盘焦点还给发起操作的控件。没有匹配的已归档结果时，默认只列近期结果数。在已归档中清空最后一条后仍能切回当前结果。助手本身的归档与恢复入口保持不变。原委派页签链接进入同一抽屉，指定工作树的旧链接直接进入工作树管理。首页和搜索保留对具体事项的定位。详情、回执、处理和历史保留遵循[多 Bot 协作 FR-09](../2026-12-10-bot-multi-agent-delegation/2026-12-10-bot-multi-agent-delegation-spec.md#fr-09-主会话委派卡调用树检视与总览记录入口)。
+
 从工作台导航点击「Bot 工作区」，主区默认打开「总览」。点击特定助手、频道、工程任务或打开已有记录链接时，直接进入所选对象。切出会话保存草稿及该会话的定位信息，重新打开该会话可继续。会话页的「待处理」能直接打开总览的「待你处理」区域。总览为空时仍可从工作区使用助手、频道和工程任务入口。依据 BOT-OV-01、BOT-OV-04。
 
 #### 验收条件
@@ -549,6 +578,10 @@ Bot 是工作台独立模块。Bot 页头返回工作台主页。AI Agent 的 Sp
 | --- | --- | --- | --- | --- |
 | AC-54 待答和待验收入口 | FR-33、FR-34、FR-36 | 保留一条普通待答和一个验收前提齐备的工程任务。打开总览，分别打开两条待办。 | 列表有两项，角标为 2。一项聚焦原问题卡，另一项进入原 Spec 上同一任务的当前冻结版。 | 实测 |
 | AC-55 跨入口挂起去重 | FR-33、FR-34、FR-37 | 同一 Mandate 挂起在队列和工程任务均可查。同时保留另一个频道的停止核对。切换工程筛选后取消。 | 每项原办理事项计一次，全部待办为 2。筛选期间可辨认匹配数和全部数。两个不同原对象均保留。 | 实测 |
+| AC-BOT-01 助手筛选与全部待办 | FR-32、FR-33、FR-37 | 准备两名同名助手、一条独立中断、与同一任务关联且在 Bot 待办源中可独立定位的两条问题，同一轮另有已完成的委派记录。按工程、助手和类型筛选后清除 | 助手独立可选。同一原问题只计一次，全部待办为 3。筛选展示匹配数量和全部数。从「多 Bot 协作」筛选进入记录不叠加计数，没有对应待办来源时不搬入任务计数，读取失败不显示空闲 | 实测 |
+| AC-BOT-08 协作合入运行看板 | FR-32、FR-33、FR-37 | 用发起和接手助手分别筛选同一协作，再筛工程、记录类型、清除。由更多菜单及旧链接打开记录和工作树。 | 总览只呈现一张运行看板。同一协作在每个参与者下各可定位，总计仅一条。记录抽屉不覆盖原筛选，退出后可继续操作。受限身份不新增原文和操作权限。 | 实测 |
+| AC-BOT-09 收起管理入口 | FR-32、FR-33 | 键盘打开运行看板的更多菜单，依次进入会话补充、协作记录与有权管理的工作树。另用没有归档和已有归档的助手筛选 | 关闭后回到触发处，不丢当前筛选。会话补充仍可查待处理和已采用或已撤回的记录。仅有当前结果时不列空归档页签，有匹配归档时仍可切换和恢复。受限操作不会因入口收起而开放 | 实测 |
+| AC-BOT-02 回到原请求 | FR-33、FR-34、FR-36、FR-37 | 依次答复上例两个原问题，分别重读 Bot 和任务记录。第二题答完后延迟原端接收，保持独立中断未处理 | 在能读到对应问题的来源中，Bot 待办依次为 3、2、1。可查到已答待接收及原问题来路。独立中断保留原会话入口，无虚构的原任务或新增签收 | 实测 |
 
 ### FR-34 显示状态、依据和下一步
 
@@ -603,6 +636,8 @@ Bot 是工作台独立模块。Bot 页头返回工作台主页。AI Agent 的 Sp
 
 ### FR-36 从摘要定位原办理位置
 
+「本轮详情」先说明本轮是谁在什么范围工作、当前卡在哪里及下一步。并列提供可核对的活动和时间，同一助手的其他轮次可分别查阅。仅显示有实际记录的权限、进度与成果。可核实工作来源时从这里进入同一任务或按执行者查任务看板。工程交付、普通话题、委派和任务各自保留原办理入口。高影响决定仍在原处核对。关闭详情返回原筛选和位置，不修改会话内容。
+
 点击普通待答定位原会话、原轮次及确切的原问题卡。待核对项定位原请求、停止记录或中断结果。Mandate、暂停和撤权定位相应工程任务或队列记录。验收卡片定位原 Spec、原父任务、任务修订以及卡片所指的冻结候选。总览负责读取与导航，答复、重新授权、停止、恢复和验收从原办理页显式提交。进入和返回保留总览的浏览位置及筛选。依据 BOT-OV-02。
 
 总览打开原记录时按当前可见范围与原身份复核。若问题已被另一入口答复，显示已保存的答复。若原请求结果仍未知，从原请求读回。旧问题、旧候选或失效链接按现有可见范围展示原因和原记录，停留在可回查的位置。原页的草稿、已保存答复或历史回执依各自原规则取回。
@@ -616,6 +651,11 @@ Bot 是工作台独立模块。Bot 页头返回工作台主页。AI Agent 的 Sp
 | 验收编号 | 对应需求 | 前提与操作 | 可观察结果及不变项 | 验收方式 |
 | --- | --- | --- | --- | --- |
 | AC-58 桌面和浏览器同步 | FR-36、FR-33、FR-37 | 以同版 Electron 与 DSH 插件和同一数据目录打开同一个普通待答。先在一端从原卡提交，另一端随后点击原待办。另保留一条只在发起入口留存的未知受理请求，再查回服务端回执。 | 另一端定位原卡、显示已保存的答复并更新计数。未知受理标明「本入口待核对」。确认已受理后定位并合并到同一原轮。浏览和定位产生零次派发。 | 实测 |
+| AC-BOT-03 查本轮及其关联工作 | FR-32、FR-34、FR-36、FR-37 | 选中同时有两轮的助手，展开较早一轮，查看原任务后返回。另查独立话题及来源失效的记录 | 保留助手与原轮，任务入口仅指向核实过的可见关联。独立话题可回原会话，缺失或失权不跳到其他任务。窄屏可返回原位，不派发、不停止、不改变授权 | 实测 |
+| AC-BOT-04 保留会话能力 | FR-32、FR-34、FR-36 | 在原话题留草稿，打开运行看板，筛选助手并从更多菜单打开协作记录。回原话题检查原有设置和工作记录 | 会话、草稿、助手与频道、委派记录、原办理位置和已有授权不被概览替代。返回原话题可续写 | 实测 |
+| AC-BOT-05 无记录仍能查助手 | FR-32、FR-33、FR-37 | 当前可见助手有配置、没有运行记录。另试仅一个筛选组合无匹配和服务读取失败 | 可以辨认可见助手、已知职责与筛选范围。无记录、无匹配和读取失败可区分。不得声称助手空闲或已完成工作 | 实测 |
+| AC-BOT-06 从助手设置返回 | FR-32、FR-34、FR-36、FR-37 | 在普通助手话题输入未发内容，从设置查该助手的运行看板，进入本轮详情后返回原会话。另试已失效的助手选择 | 精确限定助手，保留原话题与草稿，失效时不自动换成同名助手。打开看板与查阅均不发送消息或改变助手授权 | 实测 |
+| AC-BOT-07 过程查阅和创建反馈 | FR-32、FR-34、FR-36 | 查普通轮、委派和已有追踪，展开可用记录、逐步回放和收起。按模板添加频道，核对后退回 | 本轮来路及原追踪能力都可用，回放不改变真实状态。创建只反映实际步骤，退回可改，未提交不生效。减少动态时保留文字、键盘和可操作的步骤 | 实测 |
 | AC-64 验收提交后丢失响应 | FR-36、FR-33、FR-35、FR-37 | 对候选 A 提交验收并丢弃响应，分别模拟回执已落盘但 Mandate 仍标记待验收、结果仍未知和已确认写回失败。切到总览并重开发起入口，用同一原请求核对。 | 结果未知时只计一条「验收结果待核对」，恢复原请求及候选 A。读到匹配的生效回执后退出待办并展示通过或退回。确认写回失败且 A 仍可办理时，同一事项恢复「待人工验收」，显示原决定及失败原因。切页、重开与回查均产生零次新验收提交。 | 实测 |
 
 ### FR-37 按数据新鲜度和权限显示状态
@@ -701,15 +741,15 @@ Bot 总览覆盖当前操作者可见的普通助手会话、频道对话，以�
 
 | 环节 | YSSBot 已核对的逻辑 | 工作台现状和本次采用 |
 | --- | --- | --- |
-| 创建助手 | 创建页提供用途和角色建议，可选择提供方和模型。常规桌面创建会准备工作区和初始会话，并投递欢迎或首条任务。服务端另有只建配置的入口。带操作标识的创建可核对同一请求。 [创建建议](/Users/zhudaoming/sourcebot/packages/ui/src/features/agents/FirstAgentSetup.tsx:117) · [创建与回执](/Users/zhudaoming/sourcebot/src/backend/agent-service.ts:3678) · [纯配置入口](/Users/zhudaoming/sourcebot/src/backend/agent-service.ts:3875) | 工作台当前已能保存助手与首个会话，也能在会话读取宿主状态。缺口是新建回执的恢复、配置已存但暂不可运行时的下一步，以及从频道成员选择回到原草稿。新增可编辑首条任务建议，以显式发送为运行起点。FR-24、FR-25。 [现有保存](../../../src/workbench/bots/mod.rs#L505) · [现有就绪提示](../../../ui/src/views/Bots/index.vue#L365) |
-| 构建可复用配置 | YSSBot 的复制会新建身份，并复制配置、目录规则、记忆及部分自动化数据。发布模板是另一种操作，会形成可安装的快照，排除了工作区文件和记忆。 [复制配置](/Users/zhudaoming/sourcebot/src/backend/agent-store.ts:396) · [复制记忆及例程](/Users/zhudaoming/sourcebot/src/backend/agent/duplication-gate.ts:87) · [模板范围](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:1631) | 工作台目前以空白配置或 YSS Profile 起步。已有同类助手时，只复用可逐项核对的配置，目录限制和运行能力重新判断。完整数据复制会模糊私有记忆、运行身份和文件授权的来源，尤其无法保证 Pi、Grok Build 与 DeepSeek Harness 的能力相同。FR-25。 [现有 Pi ACP 调用](../../../src/workbench/pi/mod.rs#L768) |
+| 创建助手 | 创建页提供用途和角色建议，可选择提供方和模型。常规桌面创建会准备工作区和初始会话，并投递欢迎或首条任务。服务端另有只建配置的入口。带操作标识的创建可核对同一请求。 [创建建议](/Users/zhudaoming/sourcebot/packages/ui/src/features/agents/FirstAgentSetup.tsx:117) · [创建与回执](/Users/zhudaoming/sourcebot/src/backend/agent-service.ts:3678) · [纯配置入口](/Users/zhudaoming/sourcebot/src/backend/agent-service.ts:3875) | 工作台当前已能保存助手与首个会话，也能在会话读取宿主状态。缺口是新建回执的恢复、配置已存但暂不可运行时的下一步，以及从频道成员选择回到原草稿。新增可编辑首条任务建议，以显式发送为运行起点。FR-24、FR-25。 [现有保存](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/bots/mod.rs#L505) · [现有就绪提示](../../../ui/src/views/Bots/index.vue#L365) |
+| 构建可复用配置 | YSSBot 的复制会新建身份，并复制配置、目录规则、记忆及部分自动化数据。发布模板是另一种操作，会形成可安装的快照，排除了工作区文件和记忆。 [复制配置](/Users/zhudaoming/sourcebot/src/backend/agent-store.ts:396) · [复制记忆及例程](/Users/zhudaoming/sourcebot/src/backend/agent/duplication-gate.ts:87) · [模板范围](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:1631) | 工作台目前以空白配置或 YSS Profile 起步。已有同类助手时，只复用可逐项核对的配置，目录限制和运行能力重新判断。完整数据复制会模糊私有记忆、运行身份和文件授权的来源，尤其无法保证 Pi、Grok Build 与 DeepSeek Harness 的能力相同。FR-25。 [现有 Pi ACP 调用](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/pi/mod.rs#L768) |
 | 在聊天中搭建助手和频道 | YSSBot 能按用户自然语言请求直接创建助手并发首条任务，之后可用工具检查配置、选模型、分配技能和配置例程。创建者无法通过新助手扩大自身访问权限。助手也能在受限发起场景下创建和修改频道，频道成员和牵头人仍要验证。 [按请求创建助手](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:1262) · [创建后的配置与限制](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:1296) · [按请求创建频道](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:399) | 本次先让用户完成配置预览、保存和显式发送。将来如增加自然语言入口，优先生成可编辑草稿，分别由用户确认实际配置与首条任务，再评估安装、授权和运行的可见边界。 |
-| 构建频道 | 创建弹窗以名称和成员为基本条件。频道保存独立指令、成员、牵头助手等配置。成员定义引用助手身份，自动路由会结合各助手的角色和范围来选择。 [新建频道](/Users/zhudaoming/sourcebot/src/renderer/src/features/channels/ChannelCreateDialog.tsx:100) · [频道配置](/Users/zhudaoming/sourcebot/packages/contracts/src/ipc-chat-channels.ts:52) · [路由按职责判断](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:226) | 工作台已有成员和默认助手校验。同一个助手在不同频道承担的职责可能不同，本次补充按频道填写职责、用途与通常交付。它们指导协作以及用户选人，成员权限和派发仍按 Q2、Q3、Q6。FR-26。 [成员保存](../../../src/workbench/bots/mod.rs#L533) |
-| 派发与任务交接 | YSSBot 可先按点名或回复关系确定接手人，再按条件使用模型路由。请求可能拆成多个根任务。频道内交接要求给出接手者、期望结果及公开来源消息。频道成员各自有独立执行线程。 [路由顺序与任务](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:221) · [交接要求](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:3473) | 工作台已有单次显式派发与逐轮授权，来源引用和预期产物尚缺细则。先补同一对话内的显式引用和手动接续，让换人后的新轮能追溯原任务。一个配置完的成员仍要按当次宿主和工程重新核对。FR-26、FR-27、FR-29。 [原派发受理](../../../src/workbench/bots/execution.rs#L276) |
-| 执行中的等待与定位 | YSSBot 保存排队、执行、等待、暂停和终态，也能按成员执行线程显示需要用户注意的事项。任务等待、回执未明或主机重启时，按已知状态查看原发起处。 [任务状态](/Users/zhudaoming/sourcebot/packages/contracts/src/ipc-chat-channels.ts:105) · [频道待处理](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:654) · [重启核对](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:2205) | 工作台原问题卡、原轮停止和回执核对已有入口。本次增加跨会话定位，从同一轮找回问题、回执或结果。执行、等待或结果未明时，输入区继续承载草稿。FR-28。 [现有选中会话状态](../../../ui/src/views/Bots/hooks/useBots.ts#L55) · [现有回执](../../../src/workbench/bots/execution.rs#L60) |
+| 构建频道 | 创建弹窗以名称和成员为基本条件。频道保存独立指令、成员、牵头助手等配置。成员定义引用助手身份，自动路由会结合各助手的角色和范围来选择。 [新建频道](/Users/zhudaoming/sourcebot/src/renderer/src/features/channels/ChannelCreateDialog.tsx:100) · [频道配置](/Users/zhudaoming/sourcebot/packages/contracts/src/ipc-chat-channels.ts:52) · [路由按职责判断](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:226) | 工作台已有成员和默认助手校验。同一个助手在不同频道承担的职责可能不同，本次补充按频道填写职责、用途与通常交付。它们指导协作以及用户选人，成员权限和派发仍按 Q2、Q3、Q6。FR-26。 [成员保存](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/bots/mod.rs#L533) |
+| 派发与任务交接 | YSSBot 可先按点名或回复关系确定接手人，再按条件使用模型路由。请求可能拆成多个根任务。频道内交接要求给出接手者、期望结果及公开来源消息。频道成员各自有独立执行线程。 [路由顺序与任务](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:221) · [交接要求](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:3473) | 工作台已有单次显式派发与逐轮授权，来源引用和预期产物尚缺细则。先补同一对话内的显式引用和手动接续，让换人后的新轮能追溯原任务。一个配置完的成员仍要按当次宿主和工程重新核对。FR-26、FR-27、FR-29。 [原派发受理](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/bots/execution.rs#L276) |
+| 执行中的等待与定位 | YSSBot 保存排队、执行、等待、暂停和终态，也能按成员执行线程显示需要用户注意的事项。任务等待、回执未明或主机重启时，按已知状态查看原发起处。 [任务状态](/Users/zhudaoming/sourcebot/packages/contracts/src/ipc-chat-channels.ts:105) · [频道待处理](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:654) · [重启核对](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:2205) | 工作台原问题卡、原轮停止和回执核对已有入口。本次增加跨会话定位，从同一轮找回问题、回执或结果。执行、等待或结果未明时，输入区继续承载草稿。FR-28。 [现有选中会话状态](../../../ui/src/views/Bots/hooks/useBots.ts#L55) · [现有回执](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/bots/execution.rs#L60) |
 | 中止、续跑与一致性 | YSSBot 用任务修订控制更正与重新分派，旧分派结果无法覆盖新修订。停止、继续、重新分配和取消有各自前提。任务和结果可去重，外部副作用须根据实际结果另外核对。 [停止和恢复边界](/Users/zhudaoming/sourcebot/docs/architecture/channels-and-messaging.md:575) | 工作台已有原请求回执和一次性编辑授权。未受理时可改原草稿，待答时在原轮继续。待确认终态的回执明确后，才可显式发起新轮。涉及已发生或可能发生的写入时先核对证据，再决定剩余工作及授权。FR-29。 |
 | 按交付收尾 | YSSBot 的频道结果归原任务，有未完成的依赖时会等待或拒绝结果。结果可按任务与分派去重。助手在符合内部设置的部分场景会核对请求、答案和工具结果，并可尝试自动续跑。 [频道结果](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:3309) · [结束检查](/Users/zhudaoming/sourcebot/src/backend/agent/turn-lifecycle.ts:3041) | 工作台已有「结论总结」和文件证据。新增按用户已提出的交付项核对完成度，让一项写入成功、一项未完成、验证尚未执行能同时出现。本次由用户发起后续任务。引入自动续跑需重新确定 Q2 的授权有效期及 Q3 的派发边界。FR-30。 [现有结论](../../../ui/src/views/Bots/components/BotRoundCard.vue#L93) |
-| 归档与恢复 | YSSBot 的隐藏助手仍可运行，频道归档则保留记录并停止后续活动。当前归档分支拒绝正在运行的频道任务，恢复把暂停记录留给用户处理。 [隐藏行为](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:581) · [频道归档与恢复](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:731) | 工作台当前支持单聊归档、频道开始新对话和历史回看。补助手与频道本身的归档，明确历史可查、待发送授权失效及恢复后先核对成员。对象级归档提供可逆的停用方式，历史工作和默认派发不会因恢复自行重启。FR-31。 [现有会话归档](../../../src/workbench/bots/mod.rs#L822) |
+| 归档与恢复 | YSSBot 的隐藏助手仍可运行，频道归档则保留记录并停止后续活动。当前归档分支拒绝正在运行的频道任务，恢复把暂停记录留给用户处理。 [隐藏行为](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:581) · [频道归档与恢复](/Users/zhudaoming/sourcebot/src/backend/channel-service.ts:731) | 工作台当前支持单聊归档、频道开始新对话和历史回看。补助手与频道本身的归档，明确历史可查、待发送授权失效及恢复后先核对成员。对象级归档提供可逆的停用方式，历史工作和默认派发不会因恢复自行重启。FR-31。 [现有会话归档](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/bots/mod.rs#L822) |
 
 首批先补用户已经能够手动完成却难以找回或核对的环节。优先验收创建回执、待处理定位、终态后的再次尝试、交付证据和归档恢复，因为这几处需要处理重复创建、遗留写入或旧授权。随后用「复用助手配置 → 配置频道内职责 → 引用来源发送」复验准备工作是否顺畅。
 
@@ -731,6 +771,8 @@ Bot 总览覆盖当前操作者可见的普通助手会话、频道对话，以�
 助手设置显示权限上限，输入区显示会话档位，消息头显示本轮权限和降级原因。受限续聊仅描述上下文恢复方式。 详见[普通单聊文件与 Git 权限](../2026-12-09-bot-runtime-settings/2026-12-09-bot-runtime-settings-spec.md)。
 
 ## 原型与交互
+
+[打开 P4 运行看板与本轮详情](../../../prototypes/2026-12-24-acceptance-board/dist/workbench.html#bots) · [交互与演示边界](2026-12-02-workbench-bots-interaction.md)。另见[两题与原端接收专项](../../../prototypes/2026-12-24-acceptance-board/dist/linked.html#bots)和原助手配置原型。
 
 ### 原型与采用依据
 
@@ -759,7 +801,7 @@ Q1 至 Q11 于 2026-12-02 在同一会话中确认。
 
 以 2026-12-03 的用户附件及本机 YSSBot 0.81.3、sourcebot `6a55b19e` 为依据。工作台采用分组行、状态摘要和独立子页，沿用现有工作台主题。权限和文件夹采用已登记工程、只读起步与逐轮授权规则。
 
-YSSBot 新建助手时可选填「这个助手要帮你做什么」，保存为助手用途简介。欢迎消息另行生成，创建后也可从设置编辑长期指令。工作台已有多行「角色指令」，执行时与 Profile 默认角色规则共同使用。本规格沿用该字段，明确用户可在新建时选填长期补充，首条任务由用户从会话发送。 [YSSBot 新建字段](/Users/zhudaoming/sourcebot/packages/ui/src/features/agents/FirstAgentSetup.tsx:508) · [用途和欢迎消息](/Users/zhudaoming/sourcebot/src/renderer/src/features/agents/agent-create-input.ts:15) · [长期指令](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:1466) · [工作台执行规则](../../../src/workbench/bots/execution.rs#L213)
+YSSBot 新建助手时可选填「这个助手要帮你做什么」，保存为助手用途简介。欢迎消息另行生成，创建后也可从设置编辑长期指令。工作台已有多行「角色指令」，执行时与 Profile 默认角色规则共同使用。本规格沿用该字段，明确用户可在新建时选填长期补充，首条任务由用户从会话发送。 [YSSBot 新建字段](/Users/zhudaoming/sourcebot/packages/ui/src/features/agents/FirstAgentSetup.tsx:508) · [用途和欢迎消息](/Users/zhudaoming/sourcebot/src/renderer/src/features/agents/agent-create-input.ts:15) · [长期指令](/Users/zhudaoming/sourcebot/docs/architecture/agents.md:1466) · [工作台执行规则](https://github.com/iloveZzz/yss-cli/blob/eedb450b9359979f3f755207a915880d52fb8678/src/workbench/bots/execution.rs#L213)
 
 | 功能 | YSSBot 源码所见与工作台采用方式 |
 | --- | --- |
@@ -777,6 +819,6 @@ YSSBot 新建助手时可选填「这个助手要帮你做什么」，保存为�
 | --- | --- |
 | 用户提供的 YSSBot 追踪截图与 sourcebot `71f908e6` | 对应答复可打开追踪。源码由答复定位原轮，采用助手分组和按相对时间对齐的步骤。可按名称、详情和错误搜索，也可播放、暂停、回到起点和变速。复用这些交互，增加运行期间从计划进入以及按回放位置定位。 [原轮与调用归属](/Users/zhudaoming/sourcebot/src/renderer/src/features/conversation/turn-steps.ts:308) · [步骤搜索](/Users/zhudaoming/sourcebot/packages/ui/src/features/conversation/TraceWaterfall.tsx:289) · [回放](/Users/zhudaoming/sourcebot/packages/ui/src/features/conversation/TraceWaterfall.tsx:557) |
 | YSSBot 的数据来源 | 调用以执行轮和步骤标识记录，命令预览会脱敏。费用和用量是关联到该轮的附加信息。旧记录缺失时，YSSBot 可从消息和活动推测时间段。本规格对较早或不完整的记录明确标注覆盖程度，只使用已记录的可见事件。 [步骤记录](/Users/zhudaoming/sourcebot/src/backend/agent/turn-traces.ts:26) · [本轮用量](/Users/zhudaoming/sourcebot/src/backend/agent/turn-lifecycle.ts:4054) |
-| YSS CLI `310020a` 本地工作台 | 已有带调用标识和结果的工具活动、提问回执及公开计划。Pi 在会话标识与计量基线匹配时可取得本轮用量。计量能力因宿主而异。采用现有事件作为来源，公开计划、工具摘要及问题状态可以被追踪；私有推理和敏感载荷留在受保护的来源边界。 [事件与问题投影](../../../src/workbench/activities.rs#L76) · [Pi 用量](../../../src/workbench/pi/rpc.rs#L30) · [Grok 公开计划](../../../src/workbench/grok/macos.rs#L708) |
+| YSS CLI `310020a` 本地工作台 | 已有带调用标识和结果的工具活动、提问回执及公开计划。Pi 在会话标识与计量基线匹配时可取得本轮用量。计量能力因宿主而异。采用现有事件作为来源，公开计划、工具摘要及问题状态可以被追踪；私有推理和敏感载荷留在受保护的来源边界。 [事件与问题投影](https://github.com/iloveZzz/yss-cli/blob/310020a883bdcc8e9a900cf7bf2ae7a4fe1a60ba/src/workbench/activities.rs#L76) · [Pi 用量](https://github.com/iloveZzz/yss-cli/blob/310020a883bdcc8e9a900cf7bf2ae7a4fe1a60ba/src/workbench/pi/rpc.rs#L30) · [Grok 公开计划](https://github.com/iloveZzz/yss-cli/blob/310020a883bdcc8e9a900cf7bf2ae7a4fe1a60ba/src/workbench/grok/macos.rs#L708) |
 
 首版在原轮提供追踪与回放。频道继续按已确认的单次派发执行，模型自动转派和跨轮统计沿用后续范围。用户显式点名接续见 FR-29。原型场景为「执行追踪与回放」，数据覆盖失败后重试、等待用户、旧轮无记录及宿主部分上报。

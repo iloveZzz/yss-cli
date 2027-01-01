@@ -6,6 +6,7 @@ const props = defineProps<{
   timing: NonNullable<BotTrace['timing']>
   terminal: boolean
   paused: boolean
+  check?: boolean
 }>()
 
 // Tick only this label. New snapshots include all active time through the server read.
@@ -29,6 +30,8 @@ watch([() => props.timing, () => props.paused, () => props.terminal], ([timing, 
 }, { immediate: true })
 
 const duration = computed(() => {
+  if (props.terminal && props.timing.activeMs != null && props.timing.activeMs < 1000)
+    return Math.max(0, Math.round(props.timing.activeMs)) + ' 毫秒'
   const s = seconds.value
   const hours = Math.floor(s / 3600)
   const minutes = Math.floor(s / 60) % 60
@@ -38,6 +41,6 @@ const duration = computed(() => {
 
 <template>
   <span class="bot-round-duration" title="本轮执行时长，已扣除等待用户输入和审批的时间">
-    <span class="bot-duration-prefix">{{ terminal ? '工作了' : '已工作' }}</span> {{ duration }}
+    <span class="bot-duration-prefix">{{ check ? '核对用时' : terminal ? '工作了' : '已工作' }}</span> {{ duration }}
   </span>
 </template>

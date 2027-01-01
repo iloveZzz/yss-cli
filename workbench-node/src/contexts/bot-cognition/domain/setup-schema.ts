@@ -1,5 +1,6 @@
 import { executableAgentHostSchema } from '../../../protocol/contracts/bot-cognition.js'
 import type { BotPermission } from '../../../protocol/contracts/bot-access.js'
+import type { AssistantDelegationPolicy } from '../../../protocol/contracts/bot-delegation.js'
 import type { AssistantGuiControlConfig } from '../../../protocol/contracts/gui-control.js'
 import { z } from 'zod'
 import { botProfileIds } from '../../../protocol/contracts/bot-profiles.js'
@@ -233,6 +234,8 @@ export interface StoredBotConfigSnapshot {
     folderId: string | null
     settings: ModelRow
     options?: {
+      revision?: number
+      delegation?: AssistantDelegationPolicy
       permission: BotPermission
       projectBinding?: { enabled: boolean; projectId: string | null }
       skillComposition?: import('./skill-composition.js').SkillComposition
@@ -260,6 +263,7 @@ export type PrepareProjects = (
 export interface SetupActorContext {
   readonly canViewProjectPaths?: boolean
   readonly canGrantPrototypePreview?: boolean
+  readonly canChangeAssistantControls?: boolean
   readonly prepareProjects?: PrepareProjects
   readonly checkReplay?: (operations: readonly SetupOperation[]) => Promise<void>
   readonly viewKind?: 'owner' | 'local' | 'dsh'

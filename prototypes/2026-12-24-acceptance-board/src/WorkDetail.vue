@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TaskProcess from './TaskProcess.vue'
+import TaskBasis from './TaskBasis.vue'
 import { computed, ref } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -10,26 +12,23 @@ import {
   UserPlus,
   UserRoundCheck,
   ShieldCheck,
-  History,
   Check,
   Bot,
   ClipboardCheck,
   Send,
   UserRoundPlus,
   UserRound,
-  FileCheck2,
   BookOpen,
-  FileText,
   FlaskConical,
   Layers3,
 } from '@lucide/vue'
 import { order, skills, type Pilot } from './pilot'
-import { owners, byId, digest, observations, fr, source, type Task } from './model'
+import { owners, fr, source, type Task } from './model'
 import { lead, requests } from './team'
 import { canRead, clearedFor, type BotTab } from './trail'
 import TaskLinks from './TaskLinks.vue'
 import WorkState from './WorkState.vue'
-const props = defineProps<{ t: Task; p: Pilot; children: Task[]; projectIcon?: string }>()
+const props = defineProps<{ t: Task; p: Pilot; children: Task[]; projectIcon?: string; contextShown?: boolean }>()
 const emit = defineEmits<{
   configure: [name: string, create: boolean]
   advance: []
@@ -37,6 +36,7 @@ const emit = defineEmits<{
   open: [id: number]
   proof: []
   bot: [tab: BotTab]
+  record: [ref: string]
   fr: [id: string]
   ac: [id: string]
   locate: []
@@ -102,29 +102,6 @@ const skillEvidence = computed(() => {
   }
 })
 const ready = computed(() => props.p.online && props.p.enabled)
-const log = computed(() => {
-  const n = step.value
-  switch (props.t.id) {
-    case 50:
-      return ['林舟显式选择持续推进 · 交付至本地', '分配实现、独立审查和跨仓联调', ...props.p.history]
-    case 51:
-      return [
-        'implement · 生成移动端候选 M1',
-        '组件自检通过 · 仅核对本地状态',
-        ...(n >= 3 ? ['接收审查发现 · 原实现续办'] : []),
-        ...(n >= 4 ? ['diagnosing-bugs · 定位旧日期复用', 'implement · 修正并生成 M2，单仓检查通过'] : []),
-      ]
-    case 52:
-      return ['匹配职责 · 移动端只读审查', ...props.p.history.filter((x) => !x.includes('已引用 #53'))]
-    default:
-      return [
-        'yss-integration-testing · M1 × B7',
-        '首测失败 · 次日查不到补建计划',
-        ...(n >= 4 ? ['接收复测候选 M2 · 仍使用 B7'] : []),
-        ...(n === 6 ? ['复测通过 · 原用例按次日查回 1 条'] : []),
-      ]
-  }
-})
 function save() {
   if (!invalid.value) emit('configure', creating.value ? name.value : '审查 Bot', creating.value)
 }
@@ -152,10 +129,10 @@ function cancelSetup() {
       <WorkState :task="t" />
     </div>
     <div class="d21-meta">
-      <span><UserRound />{{ lead(t) }}</span>
+      <span v-if="!contextShown"><UserRound />{{ lead(t) }}</span>
       <span><img v-if="projectIcon" :src="projectIcon" alt="" />{{ t.bot?.project }}</span>
       <Button
-        v-if="t.owner !== '未配置'"
+        v-if="!contextShown && t.owner !== '未配置'"
         variant="ghost"
         :aria-label="'打开' + t.owner + '会话'"
         @click="emit('bot', '会话')"
@@ -333,38 +310,7 @@ function cancelSetup() {
       @open="emit('open', $event)"
       @locate="emit('locate')"
     />
-    <Button
-      v-if="t.id === 53 || t.id === 50 || step === 6"
-      variant="ghost"
-      class="d21-prooflink"
-      :aria-label="'查看联调证据 · ' + (step === 6 ? '2 次' : '1 次')"
-      @click="emit('proof')"
-    >
-      <FlaskConical /><span>联调证据</span>
-      <strong :class="step === 6 ? 'good' : 'bad'">{{
-        step === 6 ? 'M2 × B7 复测通过' : 'M1 × B7 首测失败'
-      }}</strong><ChevronRight
-    /></Button>
-    <section class="d21-scope">
-      <div class="d21-section">
-        <h3><FileCheck2 />关联验收</h3>
-        <span>本版 · {{ t.ids.length }} 条</span>
-      </div>
-      <Button v-for="id in t.ids" :key="id" variant="ghost" class="d21-link" @click="emit('ac', id)"
-        ><small>{{ id }}</small
-        ><span>{{ byId(id).title }}</span
-        ><ChevronRight
-      /></Button>
-    </section>
-    <div v-if="t.owner !== '未配置'" class="d21-tools">
-      <Button variant="ghost" @click="emit('bot', '工作记录')"><Bot />Bot 工作记录</Button>
-      <Button v-if="canRead(p)" variant="ghost" @click="emit('bot', '调研与成果')"
-        ><BookOpen />调研与成果</Button
-      >
-      <small v-if="clearedFor(p, t)">原会话已清空</small>
-    </div>
-    <details class="d21-more">
-      <summary><History />{{ product ? '协作信息' : '技能与执行记录' }}<ChevronRight /></summary>
+    <TaskProcess :p="p" :task="t" @record="emit('record', $event)">
       <div class="d21-info">
         <p>
           {{ source(t) }} · {{ t.bot?.scope }} ·
@@ -387,25 +333,29 @@ function cancelSetup() {
         <p v-for="a in requests([t], p)" :key="a.kind">
           {{ a.done ? '已处理' : '待处理' }} · {{ a.who }} · {{ a.label }}
         </p>
-        <template v-if="!product"
-          ><h3>执行时间线 <small>模拟记录</small></h3>
-          <ol class="loglines">
-            <li v-for="(line, i) in log" :key="i" :class="{ negative: line.includes('失败') }">{{ line }}</li>
-          </ol></template
-        >
       </div>
-    </details>
-    <details class="d21-more">
-      <summary><FileText />规格依据<ChevronRight /></summary>
-      <div class="d21-info">
-        <p>pd-spec · {{ digest }}</p>
-        <p v-for="id in t.ids" :key="id">{{ id }} · 第 {{ byId(id).line }} 行</p>
-        <p v-if="observations[t.ids[0]]">
-          交互说明第 {{ observations[t.ids[0]].line }} 行 · {{ observations[t.ids[0]].summary }}
-        </p>
-        <small>原型观察仅供查证，未接入真实环境或签收记录。</small>
-      </div>
-    </details>
+    </TaskProcess>
+    <TaskBasis :task="t" :proof="step === 6 ? '复测通过' : t.id === 53 || t.id === 50 ? '首测失败' : ''" @ac="emit('ac', $event)">
+      <Button
+        v-if="t.id === 53 || t.id === 50 || step === 6"
+        variant="ghost"
+        class="d21-prooflink"
+        :aria-label="'查看联调证据 · ' + (step === 6 ? '2 次' : '1 次')"
+        @click="emit('proof')"
+      >
+        <FlaskConical /><span>联调证据</span>
+        <strong :class="step === 6 ? 'good' : 'bad'">{{
+          step === 6 ? 'M2 × B7 复测通过' : 'M1 × B7 首测失败'
+        }}</strong><ChevronRight
+      /></Button>
+    </TaskBasis>
+    <div v-if="t.owner !== '未配置'" class="d21-tools">
+      <Button v-if="t.bot?.kind==='成员委派'" variant="ghost" @click="emit('bot', '协作记录')"><Layers3 />查本轮协作</Button>
+      <Button v-if="canRead(p)" variant="ghost" @click="emit('bot', '调研与成果')"
+        ><BookOpen />调研与成果</Button
+      >
+      <small v-if="clearedFor(p, t)">原会话已清空</small>
+    </div>
     <Button v-if="t.id === 53 && step === 6" variant="outline" class="routebtn" @click="emit('open', 50)"
       >回到 #50 查看交付与验收<ChevronRight
     /></Button>

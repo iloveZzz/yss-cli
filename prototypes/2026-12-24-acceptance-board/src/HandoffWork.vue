@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { Button } from '@/components/ui/button'
-import { History, ArrowRightLeft, MessagesSquare, ChevronRight, ShieldCheck, RotateCcw } from '@lucide/vue'
+import { ArrowRightLeft, MessagesSquare, ChevronRight, ShieldCheck, RotateCcw } from '@lucide/vue'
 import type { Task } from './model'
 import type { Pilot } from './pilot'
 import { clearedFor } from './trail'
@@ -83,9 +83,5 @@ function switchOwner() {
       <summary><MessagesSquare />原频道消息<ChevronRight /></summary>
       <p>{{ t.work.prompt }}</p>
     </details>
-    <h3><History />执行与交接</h3>
-    <ol class="loglines">
-      <li v-for="(entry, i) in t.work.log" :key="i">{{ entry }}</li>
-    </ol>
   </section>
 </template>

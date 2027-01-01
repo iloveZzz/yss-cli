@@ -141,7 +141,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
     v-if="items.length > 0"
     class="bot-dlg-card" data-bot-card :data-preserve="!!busyId || undefined"
     :data-active="activeCount > 0 || undefined"
-    aria-label="跨 Bot 委派任务"
+    aria-label="多 Bot 协作任务"
   >
     <header class="bot-dlg-card-head">
       <button
@@ -156,7 +156,7 @@ async function handleReconcile(node: DelegationTreeNodeView) {
         <span class="bot-dlg-icon-badge" :data-done="allDone || undefined" aria-hidden="true">
           <GitBranch :size="12" />
         </span>
-        <span class="font-semibold text-[12px] text-foreground">跨 Bot 委派</span>
+        <span class="font-semibold text-[12px] text-foreground">多 Bot 协作</span>
         <span class="bot-dlg-progress-wrap tabular-nums">
           <span class="bot-dlg-progress-track" aria-hidden="true">
             <span

@@ -1,9 +1,10 @@
 import { computed, type Ref } from 'vue'
+import type { FlowEvent } from '../../../ui/src/components/workflow/FlowPlayback.vue'
 import { order, skills, type Pilot } from './pilot'
 import { type Task, status } from './model'
 import { lead } from './team'
 
-export type BotTab = '会话' | '工作记录' | '调研与成果'
+export type BotTab = '会话' | '工作记录' | '调研与成果' | '协作记录'
 export type Candidate = 'M1' | 'M2' | 'M3'
 export const delivery = (n: number) => n >= 50 && n <= 53
 export const topicFor = (n: number) =>
@@ -27,6 +28,48 @@ export type Run = {
   detail: string[]
   skill: string
   version?: Candidate
+}
+
+// The compact activity rail and the record dialog must agree on visibility.
+export function taskRecords(task: Task, p: Pilot): FlowEvent[] {
+  return taskLog(task, p).map((line, index) => ({
+    key: 'line-' + index, label: line.split(' · ').at(-1) ?? line, detail: line,
+    state: line === firstFailure ? 'failed' : line === retested ? 'done' : undefined,
+  }))
+}
+const firstFailure = '首测失败 · 次日查不到补建计划'
+const retested = '复测通过 · 原用例按次日查回 1 条'
+function taskLog(task: Task, p: Pilot): string[] {
+  if (task.id === 32) return p.checkpoints.filter(v => p.member === 'engineer' || !v.includes('原端已执行'))
+  if (task.work) return task.work.log
+  if (p.member !== 'engineer') return task.bot?.result ? [task.bot.result] : []
+  if (!task.bot || !delivery(task.id)) return []
+  const n = order.indexOf(p.step)
+  switch (task.id) {
+    case 50:
+      return ['林舟显式选择持续推进 · 交付至本地', '分配实现、独立审查和跨仓联调', ...p.history]
+    case 51:
+      return [
+        'implement · 生成移动端候选 M1',
+        '组件自检通过 · 仅核对本地状态',
+        ...(n >= 3 ? ['接收审查发现 · 原实现续办'] : []),
+        ...(n >= 4 ? ['diagnosing-bugs · 定位旧日期复用', 'implement · 修正并生成 M2，单仓检查通过'] : []),
+      ]
+    case 52:
+      return ['匹配职责 · 移动端只读审查', ...p.history.filter((x) => !x.includes('已引用 #53'))]
+    default:
+      return [
+        'yss-integration-testing · M1 × B7',
+        firstFailure,
+        ...(n >= 4 ? ['接收复测候选 M2 · 仍使用 B7'] : []),
+        ...(n === 6 ? [retested] : []),
+      ]
+  }
+}
+
+export function visibleRuns(task: Task, p: Pilot) {
+  if (p.member !== 'engineer') return []
+  return runsFor(task, p).filter(r => r.who !== '林舟' && !p.trail.cleared.includes(chatId(task.id, r.who)))
 }
 
 export function runsFor(t: Task, p: Pilot): Run[] {

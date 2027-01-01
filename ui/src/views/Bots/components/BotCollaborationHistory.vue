@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { vManualTabs } from '@/hooks/useManualTabs'
-import BotWorktreeManager from './BotWorktreeManager.vue'
-import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
-import { ArrowRight, ArrowUpRight, FileCode2, GitBranch, RotateCcw, Search, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { ArrowUpRight, FileCode2, GitBranch, RotateCcw, Search, X } from '@lucide/vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { rowAction } from '@/lib/press'
+import { rememberCollaborationSearch, takeCollaborationSearch } from '@/domains/bot'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import LoadingSkeleton from '@/components/LoadingSkeleton.vue'
 import { dateLabel, errorMessage } from '@/services/workbench'
-import { botPermissionLabels, type Assistant } from '@/services/workbench-bots'
+import { botPermissionLabels } from '@/services/workbench-bots'
 import {
   DELEGATION_STATUS_LABELS,
   delegationStatusTone,
@@ -21,32 +21,40 @@ import {
   type DelegationTreeNodeView,
   type OverviewDelegationsResponse,
 } from '@/services/workbench-delegation'
-import BotAvatar from './BotAvatar.vue'
+import CollaborationPair from '@/components/workflow/CollaborationPair.vue'
 import BotDelegationReceipt from './BotDelegationReceipt.vue'
 
 const props = defineProps<{
-  assistants: ReadonlyMap<string, Assistant>
+  taskId?: string
+  rootJobId?: string
+  rootConversationId?: string
   stalled?: boolean
-  bots: Array<{ id: string; name: string; title: string }>
+  bots: Array<{ id: string; name: string; title: string; label?: string }>
   readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
+  clearScope: []
+  changed: []
   openTrace: [traceId: string, focusDelegationId?: string]
   openConversation: [conversationId: string]
   openMatter: [conversationId: string, matterId: string]
 }>()
 
-const bucket = shallowRef<DelegationFilterBucket>('all')
-const callerFilter = shallowRef('all')
-const calleeFilter = shallowRef('all')
-const keyword = shallowRef('')
+const list = useTemplateRef<HTMLElement>('list')
+const saved = takeCollaborationSearch()
+const bucket = shallowRef<DelegationFilterBucket>(saved?.bucket ?? 'all')
+const callerFilter = shallowRef(saved?.caller ?? 'all')
+const calleeFilter = shallowRef(saved?.callee ?? 'all')
+const keyword = shallowRef(saved?.keyword ?? '')
+const lastRow = shallowRef(saved?.row)
 const loading = shallowRef(false)
 const loadingMore = shallowRef(false)
 const error = shallowRef('')
 const response = shallowRef<OverviewDelegationsResponse | null>(null)
 const items = shallowRef<DelegationTreeNodeView[]>([])
 let activeController: AbortController | null = null
+let nextOffset = 0
 
 const capsules: Array<{ id: DelegationFilterBucket; label: string }> = [
   { id: 'all', label: '全部' },
@@ -95,31 +103,44 @@ function onRowClick(node: DelegationTreeNodeView) {
   emit('openTrace', node.task.traceId, node.task.id)
 }
 
-async function fetchList(append = false) {
+async function fetchList(append = false, limit = 30) {
+  clearTimeout(searchTimer)
   activeController?.abort()
   const controller = new AbortController()
   activeController = controller
-  if (append) loadingMore.value = true
-  else loading.value = true
+  loadingMore.value = append
+  loading.value = !append
   error.value = ''
   try {
     const res = await listOverviewDelegations(
       {
+        taskId: props.taskId,
+        rootJobId: props.rootJobId,
+        rootConversationId: props.rootConversationId,
         bucket: bucket.value,
         callerAssistantId: callerFilter.value === 'all' ? undefined : callerFilter.value,
         calleeAssistantId: calleeFilter.value === 'all' ? undefined : calleeFilter.value,
         q: keyword.value.trim() || undefined,
-        limit: 30,
-        offset: append ? items.value.length : 0,
+        limit,
+        offset: append ? nextOffset : 0,
       },
       controller.signal,
     )
     if (!controller.signal.aborted) {
+      nextOffset = (append ? nextOffset : 0) + res.items.length
       response.value = res
-      items.value = append ? [...items.value, ...res.items] : res.items
+      const merged = append ? [...items.value, ...res.items] : res.items
+      items.value = [...new Map(merged.map(item => [item.task.id, item])).values()]
+      return true
     }
   } catch (cause) {
-    if (!controller.signal.aborted) error.value = errorMessage(cause)
+    if (!controller.signal.aborted) {
+      if (!append) {
+        items.value = []
+        response.value = null
+      }
+      error.value = errorMessage(cause)
+    }
   } finally {
     if (!controller.signal.aborted) {
       loading.value = false
@@ -128,31 +149,57 @@ async function fetchList(append = false) {
   }
 }
 
-watch([bucket, callerFilter, calleeFilter], () => {
-  void fetchList(false)
-})
-
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-watch(keyword, () => {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => { void fetchList(false) }, 240)
+watch([bucket, callerFilter, calleeFilter, keyword], ([, , , text], [, , , previous]) => {
+  clearTimeout(searchTimer)
+  activeController?.abort()
+  loading.value = true
+  items.value = []
+  response.value = null
+  if (text.trim() && text !== previous) searchTimer = setTimeout(() => { void fetchList() }, 240)
+  else void fetchList()
 })
 
-onMounted(() => { void fetchList(false) })
+function remember() {
+  rememberCollaborationSearch({
+    bucket: bucket.value, caller: callerFilter.value, callee: calleeFilter.value, keyword: keyword.value,
+    loaded: items.value.length, offset: list.value?.parentElement?.scrollTop ?? 0, row: lastRow.value,
+  })
+}
+onMounted(async () => {
+  const target = Math.max(saved?.loaded ?? 0, 30)
+  const loaded = await fetchList(false, Math.min(target, 100))
+  if (!loaded || !saved) return
+  // Re-read permitted rows, including the page used to open the original task.
+  while (nextOffset < target && response.value?.hasMore && response.value.items.length) {
+    if (!await fetchList(true, Math.min(target - nextOffset, 100))) return
+  }
+  await nextTick()
+  const container = list.value?.parentElement
+  if (!container) return
+  container.scrollTop = saved.offset
+  const row = Array.from(container.querySelectorAll<HTMLElement>('[data-history-id]'))
+    .find(entry => entry.dataset.historyId === saved.row)
+  row?.querySelector('button')?.focus({ preventScroll: true })
+})
 onScopeDispose(() => {
   activeController?.abort()
   if (searchTimer) clearTimeout(searchTimer)
 })
 
-defineExpose({ refresh: () => fetchList(false) })
+defineExpose({ remember, refresh: () => fetchList(false) })
 </script>
 
 <template>
-  <section class="space-y-2.5" aria-label="跨 Bot 委派记录">
+  <section ref="list" class="space-y-2.5" aria-label="协作记录" :aria-busy="loading || loadingMore">
+    <div v-if="taskId || rootJobId" class="flex items-center justify-between gap-2 rounded-md bg-muted px-3 py-1 text-xs">
+      <span>{{ taskId ? '已定位到指定协作' : '仅查看本轮协作' }}</span>
+      <Button variant="ghost" size="sm" @click="emit('clearScope')">查看全部记录</Button>
+    </div>
     <!-- Unified compact frosted filter toolbar -->
     <div class="dlg-ov-toolbar">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="dlg-ov-seg" v-manual-tabs role="tablist" aria-label="按委派状态筛选">
+        <div class="dlg-ov-seg" v-manual-tabs role="tablist" aria-label="按协作状态筛选">
           <button
             v-for="cap in capsules"
             :key="cap.id"
@@ -169,7 +216,6 @@ defineExpose({ refresh: () => fetchList(false) })
         </div>
 
         <div class="flex items-center gap-1.5">
-          <BotWorktreeManager v-if="!readOnly" :stalled="stalled" @changed="fetchList(false)"/>
           <Button
             v-if="hasFilters"
             type="button"
@@ -192,14 +238,14 @@ defineExpose({ refresh: () => fetchList(false) })
           <SelectTrigger class="h-8 w-full text-xs" aria-label="按发起助手筛选"><SelectValue placeholder="全部发起助手" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部发起助手</SelectItem>
-            <SelectItem v-for="b in bots" :key="b.id" :value="b.id">{{ b.name }}</SelectItem>
+            <SelectItem v-for="b in bots" :key="b.id" :value="b.id">{{ b.label ?? b.name }}</SelectItem>
           </SelectContent>
         </Select>
         <Select v-model="calleeFilter">
-          <SelectTrigger class="h-8 w-full text-xs" aria-label="按目标助手筛选"><SelectValue placeholder="全部目标助手" /></SelectTrigger>
+          <SelectTrigger class="h-8 w-full text-xs" aria-label="按接手助手筛选"><SelectValue placeholder="全部接手助手" /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">全部目标助手</SelectItem>
-            <SelectItem v-for="b in bots" :key="b.id" :value="b.id">{{ b.name }}</SelectItem>
+            <SelectItem value="all">全部接手助手</SelectItem>
+            <SelectItem v-for="b in bots" :key="b.id" :value="b.id">{{ b.label ?? b.name }}</SelectItem>
           </SelectContent>
         </Select>
         <div class="relative flex items-center">
@@ -208,7 +254,7 @@ defineExpose({ refresh: () => fetchList(false) })
             v-model="keyword"
             class="h-8 text-xs"
             style="padding-left: 1.9rem; padding-right: 1.8rem"
-            placeholder="搜索任务标题、助手或 traceId…"
+            aria-label="搜索协作记录" placeholder="搜索标题、助手、工程或追踪编号"
           />
           <button
             v-if="keyword"
@@ -224,29 +270,26 @@ defineExpose({ refresh: () => fetchList(false) })
     </div>
 
     <Alert v-if="error" variant="destructive" role="alert">{{ error }}</Alert>
-    <LoadingSkeleton v-else-if="loading && !items.length" variant="text" :rows="4" label="正在读取跨 Bot 委派记录" />
+    <LoadingSkeleton v-if="loading && !items.length" variant="text" :rows="4" label="正在读取协作记录" />
 
-    <div v-else-if="!items.length" class="dlg-ov-empty">
+    <div v-else-if="!items.length && !error" class="dlg-ov-empty">
       <GitBranch :size="18" class="mx-auto mb-1.5 opacity-45" aria-hidden="true" />
-      <p>当前筛选条件下暂无跨 Bot 委派记录。</p>
+      <p>{{ hasFilters ? '没有符合筛选条件的协作记录。' : taskId || rootJobId ? '未找到可查看的原协作，记录可能已清理或访问受限。' : '暂无可查看的多 Bot 协作记录。' }}</p>
     </div>
 
     <!-- Single compact ledger container with hairline dividers -->
-    <ul v-else class="dlg-ov-ledger">
+    <ul v-else-if="items.length" class="dlg-ov-ledger">
       <li
         v-for="node in items"
         :key="node.task.id"
+        :data-history-id="node.task.id"
+        @focusin="lastRow = node.task.id"
+        @click.capture="lastRow = node.task.id"
         class="dlg-ov-item"
         v-bind="rowAction(() => onRowClick(node), !readOnly && node.canViewTrace && !node.maskedUnauthorized)"
       >
         <div class="dlg-ov-item-head">
-          <BotAvatar
-            :avatar="assistants.get(node.task.calleeAssistantId)?.settings.avatar"
-            :identity="node.task.calleeAssistantId"
-            :size="20"
-            class="shrink-0"
-          />
-          <strong class="text-[12.5px] font-semibold text-foreground truncate min-w-0">
+          <strong class="text-[13px] font-semibold text-foreground wrap-anywhere min-w-0">
             {{ node.task.title }}
           </strong>
           <span
@@ -256,6 +299,7 @@ defineExpose({ refresh: () => fetchList(false) })
             {{ node.task.paused ? '已暂停，尚未启动' : DELEGATION_STATUS_LABELS[node.task.status] }}
           </span>
           <span v-if="node.calleeArchived" class="dlg-ov-pill">已归档</span>
+          <span v-if="node.task.sourceTombstone && !node.maskedUnauthorized" class="dlg-ov-pill">来源已删除</span>
 
           <div class="ms-auto flex items-center gap-2 shrink-0" data-row-control @click.stop>
             <span class="hidden sm:inline text-[11px] text-muted-foreground tabular-nums">
@@ -265,7 +309,7 @@ defineExpose({ refresh: () => fetchList(false) })
               {{ dateLabel(node.task.updatedAt) }}
             </span>
             <Button
-              v-if="node.task.status === 'waiting_human' && node.canOpenConversation && node.task.calleeConversationId"
+              v-if="!readOnly && !node.maskedUnauthorized && node.task.status === 'waiting_human' && node.canOpenConversation && node.task.calleeConversationId"
               type="button"
               size="sm"
               class="h-6 px-2 text-[11px]"
@@ -281,7 +325,7 @@ defineExpose({ refresh: () => fetchList(false) })
               class="h-6 px-2 text-[11.5px] text-muted-foreground hover:text-foreground"
               @click="emit('openTrace', node.task.traceId, node.task.id)"
             >
-              <span>调用树</span>
+              <span>协作详情</span>
               <ArrowUpRight :size="11.5" aria-hidden="true" />
             </Button>
           </div>
@@ -289,11 +333,9 @@ defineExpose({ refresh: () => fetchList(false) })
 
         <div class="dlg-ov-item-body">
           <div class="dlg-ov-meta">
-            <span class="inline-flex items-center gap-1 font-medium text-foreground/80">
-              {{ node.task.callerAssistantNameSnapshot }}
-              <ArrowRight :size="10.5" class="text-muted-foreground" aria-hidden="true" />
-              {{ node.task.calleeAssistantNameSnapshot }}
-            </span>
+            <CollaborationPair v-if="!node.maskedUnauthorized" :caller="node.task.callerAssistantNameSnapshot"
+              :callee="node.task.calleeAssistantNameSnapshot" :moving="node.task.status === 'running' && !node.task.paused" />
+            <span v-else>访问受限</span>
             <span aria-hidden="true">·</span>
             <span>深度 {{ node.task.hopDepth }}</span>
             <span aria-hidden="true">·</span>
@@ -322,7 +364,7 @@ defineExpose({ refresh: () => fetchList(false) })
         <div v-if="!node.maskedUnauthorized && (node.receipt || node.task.matterId)" class="mt-1 flex flex-wrap items-center gap-2" data-row-control @click.stop>
           <Button v-if="node.task.matterId && !node.task.sourceTombstone" type="button" variant="link" size="sm" class="h-7 px-0 text-xs"
             @click="emit('openMatter', node.task.rootConversationId, node.task.matterId)">返回原话题</Button>
-          <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="fetchList(false)" />
+          <BotDelegationReceipt :key="node.receipt?.batchId" :node="node" :read-only="readOnly" :stalled="stalled" @changed="fetchList(false); emit('changed')" />
         </div>
       </li>
     </ul>
@@ -388,7 +430,18 @@ defineExpose({ refresh: () => fetchList(false) })
 }
 @media (max-width: 680px) {
   .dlg-ov-filters {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dlg-ov-filters > :last-child { grid-column: 1 / -1 }
+  .dlg-ov-filters :deep([data-slot="select-trigger"]) { min-width: 0 }
+  .dlg-ov-seg-btn { padding-inline: 6px }
+}
+@media (min-width: 681px) and (min-height: 620px) {
+  .dlg-ov-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--background, var(--workbench-surface, #fff));
   }
 }
 .dlg-ov-empty {
@@ -411,7 +464,7 @@ defineExpose({ refresh: () => fetchList(false) })
   overflow: hidden;
 }
 .dlg-ov-item {
-  padding: 9px 12px;
+  padding: 12px 14px;
   transition: background-color 130ms ease-out;
 }
 .dlg-ov-item + .dlg-ov-item {
@@ -425,6 +478,7 @@ defineExpose({ refresh: () => fetchList(false) })
 }
 .dlg-ov-item-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   min-width: 0;
@@ -432,8 +486,8 @@ defineExpose({ refresh: () => fetchList(false) })
 .dlg-ov-item-body {
   display: grid;
   gap: 2px;
-  margin-top: 3px;
-  padding-inline-start: 27px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 .dlg-ov-meta {
@@ -441,7 +495,7 @@ defineExpose({ refresh: () => fetchList(false) })
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-foreground);
 }
 .dlg-ov-pill {

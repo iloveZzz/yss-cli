@@ -15,13 +15,19 @@ import {
 const props = defineProps<{
   assistantId: string
 }>()
-const emit = defineEmits<{ openProjectBinding: [] }>()
+const emit = defineEmits<{ openProjectBinding: []; refresh: [] }>()
 
 const refresh = ref(0)
 const preview = ref<BotEffectiveContextPreview | null>(null)
 const loading = ref(false)
 const error = ref<{ message: string; checkBinding: boolean } | null>(null)
 const boundariesOpen = shallowRef(false)
+
+function refreshPreview() {
+  if (loading.value) return
+  refresh.value++
+  emit('refresh')
+}
 
 function skillChipTooltip(item: BotEffectiveContextPreview['sections']['skills']['items'][number]): string {
   const parts = [item.source]
@@ -71,13 +77,14 @@ watch([() => props.assistantId, refresh], async ([assistantId], _, onCleanup) =>
         <Badge v-if="preview" variant="secondary" class="h-5 px-2 text-[11px] font-normal tabular-nums">
           约 {{ preview.totalChars }} 字 · ~{{ preview.estimatedTokens }} tokens
         </Badge>
-        <Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs" :disabled="loading" @click="refresh += 1">
+        <Button type="button" size="sm" variant="ghost" class="h-7 px-2 text-xs aria-disabled:opacity-50" :aria-disabled="loading" @click="refreshPreview">
           <RefreshCw :size="12" :class="loading ? 'animate-spin' : ''" aria-hidden="true" />
           <span>刷新</span>
         </Button>
       </div>
     </div>
 
+    <slot />
     <div v-if="error" class="space-y-2 rounded-md border border-border p-3">
       <p role="alert" class="text-destructive m-0">{{ error.message }}</p>
       <Button v-if="error.checkBinding" type="button" size="sm" variant="outline" @click="emit('openProjectBinding')">

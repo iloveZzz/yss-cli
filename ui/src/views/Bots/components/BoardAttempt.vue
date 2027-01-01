@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Bot, ChevronDown, CircleCheck, Clock3, Eye, FileText, FileCheck2, MessageSquare, MessageSquareReply, ShieldCheck } from '@lucide/vue'
+import FlowPlayback from '@/components/workflow/FlowPlayback.vue'
+import { roundActivity } from '../schemas/round-activity'
 import SingleSelect from '@/components/SingleSelect.vue'
 import type { Attempt, Work } from '@/services/acceptance-board'
 import { receipt, localTime } from '@/features/acceptance-board'
@@ -47,6 +49,15 @@ const changes = computed(() => {
 })
 const summary = computed(() => props.excerpt?.split('\n').find(line => line.trim())?.replaceAll('**', '').slice(0, 150))
 const proofs = computed(() => props.task.proofs.filter(p => p.job === props.attempt.job))
+const replay = computed(() => {
+  const { task, attempt } = props
+  const index = props.attempts.findIndex(row => row.job === attempt.job)
+  if (index < 0 || !attempt.job || attempt.cleared || task.hidden || task.unsynced) return []
+  return roundActivity({
+    attempt, ordinal:index + 1, observations:proofs.value,
+    decisions:task.decisions.filter(d => d.job === attempt.job && !d.review),
+  })
+})
 </script>
 
 <template>
@@ -73,6 +84,7 @@ const proofs = computed(() => props.task.proofs.filter(p => p.job === props.atte
       <span v-if="attempt.repairClause">本地研发 · {{ attempt.repairClause }}</span>
       <span><ShieldCheck :size="14" />{{ permission }}</span>
     </div>
+    <FlowPlayback v-if="replay.length > 1" :key="attempt.job" :events="replay" title="本轮执行记录" />
     <section v-if="attempt.candidate" class="results candidate-history">
       <h3>执行过程 <small>隔离候选 · 返修 {{ attempt.candidate.rounds }} 轮</small></h3>
       <ol class="events">

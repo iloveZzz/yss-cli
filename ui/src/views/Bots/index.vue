@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { CurrentVerification } from '@/features/acceptance-board'
+import { CurrentVerification, taskBoardLocation } from '@/features/acceptance-board'
+import type { BoardRound } from '@/services/acceptance-board'
 import { useChannelProgress } from './hooks/useChannelProgress'
 import { boardQuestionKey } from './hooks/boardQuestion'
 import VerificationShortcut from './components/VerificationShortcut.vue'
@@ -19,7 +20,7 @@ import { useWorkbenchHomes } from '@/hooks/useWorkbenchHomes'
 import { useDshPageActions } from '@/hooks/useDshPageActions'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, shallowRef, toRaw, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
-import { layoutWidth as windowWidth } from '@/features/appearance'
+import { layoutWidth as windowWidth, scale } from '@/features/appearance'
 import { createReusableTemplate, until, useEventListener, useOnline } from '@vueuse/core'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import { preferenceError, retryPreferences, sendKey, useComposerPreferences } from '@/services/composer-preferences'
@@ -510,6 +511,10 @@ const {
   focusOverview,
   goOverview,
   openOverviewTarget,
+  rememberLocation,
+  openOverviewWork,
+  openOverviewBoard,
+  openAssistantBoard,
   dismissAttention,
 } = useBotOverviewState({
   catalog,
@@ -549,7 +554,8 @@ async function reviewInterruptedRound(jobId: string) {
 }
 const nextAttention = computed(() => attentionItems.value.find(item =>
   matchesOverview(overviewFilters.value, item)
-  && (item.target.kind !== 'conversation' || item.target.conversationId !== selected.value)))
+  && (item.kind === 'collaboration' ? item.collaboration.conversationId !== selected.value :
+    item.target.kind !== 'conversation' || item.target.conversationId !== selected.value)))
 const canContinueOverview = computed(() => !!conv.value && !setupGuideOpen.value && !overviewStale.value &&
   !inputPending.value && active.value?.status !== 'waitingInput' && active.value?.status !== 'stopping' &&
   !!overviewSnapshot.value && !conv.value.archived && !operation.value &&
@@ -562,6 +568,10 @@ async function openNextAttention() {
   if (!item) return goOverview()
   if (editor.value && !dshReadOnlyView.value && !await state.saveDraft(id)) return
   if (id !== selected.value || nextAttention.value?.id !== item.id || !canContinueOverview.value) return
+  if (item.kind === 'collaboration') {
+    await router.push({ name: 'workbench-bots', query: { collaboration: item.collaboration.id } })
+    return
+  }
   await openOverviewTarget(item.target, 'bot-overview-row-' + item.id, 'attention')
 }
 
@@ -696,6 +706,12 @@ const mobileBoardTools = shallowRef<HTMLElement | null>(null)
 const routeReceipt = computed(() => typeof route.query.receipt === 'string' ? route.query.receipt : '')
 const routeRound = computed(() => route.query.round || (routeReceipt.value
   ? view.value?.rounds.find(row => row.requestId === routeReceipt.value)?.id : undefined))
+// Returning from a channel task restores its focused link or open record.
+// Keep the round visible without replaying the original route's trace dialog.
+const returningToChannelTask = computed(() => {
+  const saved = window.history.state?.channelTask
+  return saved?.path === route.fullPath && saved.conversation === conv.value?.id && saved.owner === conv.value?.ownerId
+})
 const routeQuestion = computed(() => typeof route.query.question === 'string' ? route.query.question : undefined)
 const availability = shallowRef<BotRuntimeStatus>()
 const readinessError = shallowRef('')
@@ -1575,7 +1591,7 @@ watch([() => conv.value?.id, routeRound, routeReceipt], async ([id, round, recei
     const locator = route.query.record === 'stop' ? document.getElementById('bot-origin-stop') ?? status
       : route.query.record === 'interrupted' ? status : card
     const target = locator ?? document.getElementById('bot-origin-unavailable')
-    if (!routeQuestion.value || !card?.contains(document.activeElement)) {
+    if (!returningToChannelTask.value && (!routeQuestion.value || !card?.contains(document.activeElement))) {
       target?.scrollIntoView({ block: 'center' })
       target?.focus({ preventScroll: true })
     }
@@ -3301,12 +3317,30 @@ function openDelegationTrace(traceId: string, focusId?: string) {
   delegationTraceOpen.value = true
 }
 
-function openDelegationConversation(conversationId: string) {
+function openDelegationConversation(conversationId: string, trigger?: string) {
   setupGuideOpen.value = false
   if (isOverview.value) {
-    void router.push({ name: 'workbench-bots', query: { conversation: conversationId } })
+    rememberLocation(trigger ?? 'bot-board-more')
+    void router.push({ name: 'workbench-bots', query: { conversation: conversationId, from: 'bot-overview' } })
+    return
   }
   state.choose(conversationId)
+}
+
+function openCollaborationWork(round: BoardRound) {
+  if (expired.value || dshWorkbenchView.value || dshReadOnlyView.value) return
+  if (isOverview.value) {
+    const trigger = 'bot-overview-row-collaboration:' + delegationFocusId.value
+    rememberLocation(document.getElementById(trigger) ? trigger : 'bot-board-more')
+  }
+  delegationTraceOpen.value = false
+  void router.push(taskBoardLocation(round))
+}
+
+function refreshCollaboration() {
+  if (isOverview.value) overviewRef.value?.refreshHistory()
+  else void refreshConversationDelegations()
+  void refreshChangedOverview()
 }
 
 function handleStopButtonClick() {
@@ -3602,11 +3636,13 @@ function showChannelSettings(event?: Event) {
   explicitSettings.value = true
   toggleSettingsPane(true)
 }
-function closeChannelOnEscape(event: KeyboardEvent) {
-  if (!channelOwner.value || event.defaultPrevented || event.isComposing ||
-    document.querySelector('[role="dialog"][data-state="open"]:not(.bot-settings-sheet), [role="listbox"], [role="menu"]')) return
+function closeSettingsOnEscape(event: KeyboardEvent) {
+  if ((!channelOwner.value && !settingsAssistant.value) || event.defaultPrevented || event.isComposing ||
+    document.querySelector('[role="dialog"][data-state="open"]:not(.bot-settings-sheet), [role="alertdialog"][data-state="open"], [role="listbox"], [role="menu"], [data-slot="popover-content"][data-state="open"]')) return
   event.preventDefault()
-  closeSettings()
+  event.stopPropagation()
+  if (settingsAssistant.value && assistantSection.value) assistantSection.value = ''
+  else closeSettings()
 }
 function toggleChannelSettings() {
   if (channelOwner.value && !allowSettings.value) return showChannelSettings()
@@ -3614,6 +3650,11 @@ function toggleChannelSettings() {
   toggleSettingsPane()
 }
 async function openChannelTopic(conversationId: string) {
+  if (isOverview.value && (delegationTraceOpen.value || route.query.collaboration || route.query.overviewTab === 'delegations')) {
+    delegationTraceOpen.value = false
+    openDelegationConversation(conversationId)
+    return
+  }
   navOpen.value = false
   setupGuideOpen.value = false
   if (form.value === 'new-dialogue') closeForm()
@@ -3685,7 +3726,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
     </div>
   </DefineSettingsActions>
   <DefineSettingsBody>
-    <AssistantConfiguration v-if="settingsAssistant && assistantDrafts[settingsAssistant.id] && catalog" :bot="settingsAssistant"
+    <AssistantConfiguration v-if="settingsAssistant && assistantDrafts[settingsAssistant.id] && catalog" :key="settingsAssistant.id" :bot="settingsAssistant"
       :assistants="catalog.catalog.assistants"
       v-model:section="assistantSection" v-model:draft="instructionDrafts[settingsAssistant.id]" :busy="operation"
       :conversation-ready="conversationReady" :configuration-pending="configurationPending"
@@ -3693,6 +3734,15 @@ const pageActionsInToolbar = useDshPageActions(() => {
       :projects="catalog.projects" :current-project="conv?.checkout?.projectId" :read-only="dshReadOnlyView"
       v-model:preferences="preferenceDrafts[settingsAssistant.id]!" @save-instruction="saveInstruction" @retry-configuration="configurationRevision++"
       @changed="refreshConfiguration(); state.refreshCatalog()" @source="openSource">
+      <template #activity>
+        <Button v-if="!dshWorkbenchView && !settingsAssistant.archived" type="button" variant="ghost"
+          class="bot-setting-entry" data-setting="activity" :disabled="!!operation || !conversationReady"
+          @click="openAssistantBoard(settingsAssistant.id)">
+          <span class="bot-setting-icon"><LayoutDashboard /></span>运行看板
+          <span class="muted ms-auto">{{ settingsAssistant.settings.name }}</span>
+          <ArrowUpRight />
+        </Button>
+      </template>
       <form class="bot-settings-form" @submit.prevent="saveSettings()">
         <AssistantFields v-model="assistantDrafts[settingsAssistant.id]!" basics-only :occupied="occupiedAvatars.filter(item => item !== settingsAssistant?.settings.avatar)"
           :avatar="settingsAssistant.settings.avatar ?? chooseBotAvatar([], settingsAssistant.id)" :save-avatar="saveAssistantAvatar" :idle-face="settingsAssistant.settings.idleFace"
@@ -3836,7 +3886,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
       />
       <div class="bot-topbar-status" aria-label="状态与提醒" role="group">
         <RouterLink v-if="conv && !channelOwner && !conv.delegationIsolated && !dshWorkbenchView && !dshReadOnlyView" class="text-xs whitespace-nowrap topbar-no-drag"
-          :to="{path:'/memory-context',query:{conversation:conv.id,tab:'上下文'}}">下一轮 · {{ conv.contextMode === 'lean' ? '精简' : conv.contextMode === 'temporary' ? '临时' : '自动' }}</RouterLink>
+          :to="{path:'/memory-context',query:{conversation:conv.id,tab:'上下文'}}" title="下一轮使用的上下文"><span :class="{ 'sr-only': windowWidth < 420 && scale !== 100 }">下一轮 · </span>{{ conv.contextMode === 'lean' ? '精简' : conv.contextMode === 'temporary' ? '临时' : '自动' }}</RouterLink>
         <BotContextStatus
           v-if="view && !isOverview"
           :key="view.conversation.id"
@@ -4065,7 +4115,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
         <BotConversationLoading v-else-if="!expired" :key="selected" :layout="conversationLoadingLayout"
           :show-composer="!selectedSummary?.archived && !dshReadOnlyView" />
       </div>
-      <div v-else-if="isOverview && catalog && !hasActiveAssistants && !overviewItems.length && !overviewSection" class="bot-start">
+      <div v-else-if="isOverview && catalog && !hasActiveAssistants && !overviewItems.length && !overviewSection &&
+        !route.query.collaboration && !route.query.worktrees && route.query.overviewTab !== 'delegations'" class="bot-start">
         <BotAvatar :size="70" />
         <h2>{{ dshReadOnlyView ? '暂无可查阅的助手' : '开始搭建你的第一组助手与频道' }}</h2>
         <p v-if="dshReadOnlyView" class="muted">请在 YSS 工作台「本机设置 → 本机与诊断」授权 DSH 后重新连接，即可新建助手。</p>
@@ -4077,6 +4128,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           <Button v-if="!pageActionsInToolbar && !dshReadOnlyView" type="button" variant="outline" @click="newEntry('assistant', $event.currentTarget)">
             <Plus :size="15" aria-hidden="true" /><span>手工填表新建</span>
           </Button>
+          <Button variant="ghost" @click="router.replace({ query: { collaboration: 'history' } })">协作记录</Button>
         </div>
       </div>
       <BotOverviewPanel v-else-if="isOverview" ref="overviewRef"
@@ -4084,6 +4136,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         v-model:section="overviewSection"
         v-model:recent-tab="recentTab"
         :items="overviewItems"
+        :collaborations-unavailable="overviewSnapshot?.collaborationsUnavailable"
         :sessions="overviewSessions" :session-blocked="overviewSessionBlocked"
         @pin="toggleSessionPin" @rename="renameSession" @archive="requestTopicArchive"
         :archived-recent="overviewSnapshot?.archivedRecent ?? []"
@@ -4097,7 +4150,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
         :error="overviewError"
         :stale="overviewStale"
         :last-read-at="overviewSnapshot?.generatedAt ?? ''"
-        @open="openOverviewTarget"
+        @open="openOverviewTarget" @work="openOverviewWork" @board="openOverviewBoard"
         @open-delegation-trace="openDelegationTrace"
         @open-delegation-conversation="openDelegationConversation"
         :stalled="isStalled"
@@ -4354,10 +4407,10 @@ const pageActionsInToolbar = useDshPageActions(() => {
                   :allow-retry="channelRoster.canManage && !active && !hasReceipt && canChange && !isInvalidatedSession"
                   @refresh="state.open(conv.id)" />
                 <BotRoundCard :job="job" :failure-version="avatarFresh ? failures.get(job.id) : undefined" @failure-seen="markFailureSeen" :unread-event-id="selectedReply?.jobId === job.id && selectedReply.eventId > (seenReplies[selectedReply.conversationId] ?? 0) ? selectedReply.eventId : undefined"
-                  :inspect-trace="route.query.record === 'trace' && !!route.query.board && route.query.conversation === conv.id && route.query.round === job.id"
+                  :inspect-trace="!returningToChannelTask && route.query.record === 'trace' && !!route.query.board && route.query.conversation === conv.id && route.query.round === job.id"
                   @read="rememberReply" @activity="updateRoundActivity" :live-hint-ready="liveHintReady && active?.id === job.id"
                   :show-next="canContinueOverview && view.rounds.at(-1)?.id === job.id"
-                  :next-title="nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession || dshHistoryOnly"
+                  :next-title="nextAttention?.kind === 'collaboration' ? nextAttention.collaboration.title : nextAttention?.title" @next="openNextAttention" :archived="conv.archived || isInvalidatedSession || dshHistoryOnly"
                   :avatar="assistantsById.get(job.bot.assistantId)?.settings.avatar"
                   :has-inline-request="hasIntake(job.id)" :channel-action="channelAction(job)"
                   :prepare-action="prepareLabel(job)" @prepare="turn.prepare(turn.action(job))"
@@ -5059,7 +5112,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
           v-on="settingsEvents" />
         <SplitterPanel ref="settingsPanelRef" id="bot-settings-pane" key="desktop-settings" :inert="!showSettingsPane || !!switchingTo" :order="3" class="bot-pane bot-pane-settings" size-unit="px"
           :default-size="layout.settingsWidth" :min-size="botPaneLimits.settings.min" :max-size="botPaneLimits.settings.max">
-          <aside class="bot-settings" :aria-label="settingTitle" @keydown.esc="closeChannelOnEscape">
+          <aside class="bot-settings" :aria-label="settingTitle" @keydown.esc="closeSettingsOnEscape">
             <header class="bot-settings-header">
               <h2 class="bot-settings-title flex min-w-0 flex-1 items-center gap-2"><ReuseSettingsTitle /></h2>
               <ReuseSettingsActions />
@@ -5200,7 +5253,7 @@ const pageActionsInToolbar = useDshPageActions(() => {
 
   <Sheet v-if="catalog && !wideSettings" :open="settingsOpen && settingsPaneAvailable" @update:open="toggleSettingsPane($event)">
     <SheetContent class="bot-settings-sheet" :show-close-button="false" :class="channelOwner && 'w-[min(410px,100vw)] sm:max-w-[410px]'"
-      @open-auto-focus="restoreChannelField" @keydown.esc="closeChannelOnEscape"
+      @open-auto-focus="restoreChannelField" @keydown.esc="closeSettingsOnEscape"
       @close-auto-focus="wideSettings && channelOwner ? $event.preventDefault() : restoreSettingsFocus($event)">
       <header class="bot-settings-header">
         <SheetTitle class="bot-settings-title flex min-w-0 flex-1 items-center gap-2"><ReuseSettingsTitle /></SheetTitle>
@@ -5345,7 +5398,8 @@ const pageActionsInToolbar = useDshPageActions(() => {
     :focus-delegation-id="delegationFocusId"
     :assistants="assistantsById"
     @open-conversation="openDelegationConversation"
-    @changed="refreshConversationDelegations()"
+    @work="openCollaborationWork"
+    @changed="refreshCollaboration"
   />
 
   <Dialog :open="!!form" @update:open="!$event && closeForm()">

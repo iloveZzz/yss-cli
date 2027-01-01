@@ -35,6 +35,7 @@ import {
   type GuiNativeAppAllowEntry,
   type GuiRunningApp,
 } from '@/services/workbench-cua'
+import { useAssistantControlDraft, type ControlDraft, type SiteControlInput } from '../hooks/useAssistantControlDraft'
 import { isDesktopEmbeddedBrowserAvailable } from '@/services/desktop-browser'
 
 const props = defineProps<{
@@ -221,7 +222,7 @@ function runningAppTooltip(app: GuiRunningApp): string {
 const error = shallowRef('')
 const notice = shallowRef('')
 
-function syncFromConfig(clearMessages = false) {
+function syncFromConfig() {
   const src = props.configuration?.options.guiControl ?? defaultAssistantGuiControl()
   draft.value = {
     maxLevel: src.maxLevel,
@@ -232,23 +233,11 @@ function syncFromConfig(clearMessages = false) {
     browserProfileMode: src.browserProfileMode ?? 'isolated_named',
     browserProfileName: src.browserProfileName ?? 'default',
   }
-  if (clearMessages) {
-    error.value = ''
-    notice.value = ''
-    newSite.value = ''
-    newAppId.value = ''
-    newAppLabel.value = ''
-  }
+  error.value = ''
+  newSite.value = ''
 }
 
-watch(
-  [() => props.bot.id, () => props.configuration?.options.revision],
-  ([botId], [prevBotId]) => {
-    syncFromConfig(botId !== prevBotId)
-    void loadAssistantProfiles()
-  },
-  { immediate: true },
-)
+watch(() => props.configuration?.options.revision, () => { void loadAssistantProfiles() }, { immediate: true })
 
 const dirty = computed(() => {
   const saved = props.configuration?.options.guiControl ?? defaultAssistantGuiControl()
@@ -270,6 +259,33 @@ const dirty = computed(() => {
     browserProfileName: (saved.browserProfileMode ?? 'isolated_named') === 'isolated_named' ? (saved.browserProfileName?.trim() || 'default') : undefined,
   })
 })
+
+const pending = defineModel<ControlDraft<SiteControlInput>>('pending')
+const resumeSites = !!pending.value?.value.site
+const resumeAppInput = pending.value?.value.appId || pending.value?.value.appLabel
+const showApps = computed(() => Boolean(resumeAppInput) || draft.value.maxLevel !== 'G2' || draft.value.allowedNativeApps.length > 0)
+const unaddedApp = computed(() => !!newAppId.value.trim() || !!newAppLabel.value.trim())
+const hasInput = computed(() => dirty.value || unaddedApp.value)
+watch(hasInput, editing => { if (editing) notice.value = '' })
+const { conflict, reset: resetDraft } = useAssistantControlDraft(pending, {
+  source: () => props.configuration?.options.guiControl,
+  dirty: hasInput,
+  input: () => ({ config: draft.value, site: newSite.value, appId: newAppId.value, appLabel: newAppLabel.value }),
+  restore(value) {
+    draft.value = value.config
+    newSite.value = value.site
+    newAppId.value = value.appId
+    newAppLabel.value = value.appLabel
+  },
+  reset: syncFromConfig,
+})
+
+function reset() {
+  newAppId.value = ''
+  newAppLabel.value = ''
+  notice.value = ''
+  resetDraft()
+}
 
 function updateBrowserProfileMode(next: GuiBrowserProfileMode) {
   draft.value.browserProfileMode = next
@@ -354,7 +370,7 @@ async function fetchRunningApps() {
 }
 
 async function save() {
-  if (effectiveReadOnly.value || busy.value || !props.configuration) return
+  if (effectiveReadOnly.value || busy.value || !props.configuration || conflict.value) return
   if (newSite.value.trim()) {
     addSite()
     if (error.value) return
@@ -377,6 +393,7 @@ async function save() {
           : {}),
       },
     })
+    pending.value = undefined
     notice.value = '已保存桌面与浏览器控制配置。'
     emit('changed')
   } catch (cause) {
@@ -431,9 +448,9 @@ async function save() {
       <p class="text-xs text-muted-foreground">所有未单独设置的话题从下一轮沿用以上档位和浏览器设置，收紧权限立即生效。</p>
     </div>
 
-    <details v-if="draft.maxLevel === 'G2' || draft.maxLevel === 'G3'" class="rounded-md border border-border px-3 py-2 text-xs">
+    <details v-if="draft.maxLevel === 'G2' || draft.maxLevel === 'G3'" :open="resumeSites" class="rounded-md border border-border px-3 py-2 text-xs">
       <summary class="cursor-pointer select-none leading-5 font-medium">
-        高级设置
+        网站与浏览器配置
         <span class="ml-2 font-normal text-muted-foreground">{{ guiMeta.profileModeLabels[draft.browserProfileMode ?? 'isolated_named'] }}</span>
         <span v-if="draft.blockedSites.length" class="ml-2 text-muted-foreground">已限制 {{ draft.blockedSites.length }} 个网站</span>
       </summary>
@@ -596,7 +613,7 @@ async function save() {
       </div>
     </details>
 
-    <details v-if="draft.maxLevel !== 'G0'" :open="draft.maxLevel !== 'G2' || draft.allowedNativeApps.length > 0"
+    <details v-if="draft.maxLevel !== 'G0'" :open="showApps"
       class="rounded-md border border-border px-3 py-2 text-xs space-y-2.5">
       <summary class="cursor-pointer select-none leading-5 font-medium">
         {{ draft.maxLevel === 'G2' ? '本机应用只读观察（可选）' : '本机应用授权（必填）' }}
@@ -720,18 +737,20 @@ async function save() {
         <span v-if="!draft.allowedNativeApps.length" class="muted text-xs">当前为空（零原生窗口暴露）。</span>
       </div>
       <div v-if="!effectiveReadOnly" class="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-        <Input v-model="newAppId" placeholder="应用标识（如 com.apple.calculator）" spellcheck="false" />
-        <Input v-model="newAppLabel" placeholder="显示名称（可选）" />
-        <Button type="button" variant="outline" size="sm" @click="addNativeApp()">添加</Button>
+        <Input v-model="newAppId" aria-label="应用标识" placeholder="应用标识（如 com.apple.calculator）" :disabled="busy" spellcheck="false" />
+        <Input v-model="newAppLabel" aria-label="应用显示名称" placeholder="显示名称（可选）" :disabled="busy" />
+        <Button type="button" variant="outline" size="sm" :disabled="busy || !newAppId.trim()" @click="addNativeApp()">添加</Button>
       </div>
+      <p v-if="unaddedApp && !effectiveReadOnly" class="muted" role="status">应用尚未添加。点「添加」后再保存，才会更新白名单。</p>
     </details>
 
+    <Alert v-if="conflict" role="alert" class="text-xs">控制配置已有更新。已保留未保存的草稿，点「重置」可改用最新配置。</Alert>
     <Alert v-if="error" variant="destructive" class="text-xs" role="alert">{{ error }}</Alert>
     <Alert v-else-if="notice" class="text-xs" role="status">{{ notice }}</Alert>
 
     <div v-if="!effectiveReadOnly" class="flex justify-end gap-2">
-      <Button type="button" variant="outline" size="sm" :disabled="!dirty || busy" @click="syncFromConfig(true)">重置</Button>
-      <Button type="button" size="sm" :disabled="!dirty || busy" @click="save">
+      <Button type="button" variant="outline" size="sm" :disabled="(!hasInput && !conflict) || busy" @click="reset">重置</Button>
+      <Button type="button" size="sm" :disabled="!dirty || busy || conflict || !configuration" @click="save">
         {{ busy ? '保存中…' : '保存桌面控制设置' }}
       </Button>
     </div>

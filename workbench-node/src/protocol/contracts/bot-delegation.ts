@@ -21,6 +21,27 @@ export const DELEGATION_STATUSES = [
 
 export type DelegationStatus = (typeof DELEGATION_STATUSES)[number]
 
+/** Compact, access-checked run board entry. Full replies and evidence stay in the trace. */
+export interface BoardCollaboration {
+  id: string
+  traceId: string
+  section: 'attention' | 'running' | 'recent'
+  status: DelegationStatus
+  title: string
+  callerId: string
+  caller: string
+  calleeId: string
+  callee: string
+  projectId: string | null
+  projectName: string | null
+  updatedAt: string
+  paused: boolean
+  note: string
+  canViewTrace: boolean
+  conversationId: string | null
+  jobId: string | null
+}
+
 export const DELEGATION_STATUS_LABELS: Readonly<Record<DelegationStatus, string>> = {
   queued: '排队中',
   running: '执行中',

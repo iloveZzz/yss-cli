@@ -1,12 +1,108 @@
 import type { Express } from 'express'
 import { sha256 } from '../../../protocol.js'
-import { isPrivatePlan, type BoardSnapshot } from '../../../protocol/acceptance-board.js'
+import { isPrivatePlan, type BoardRound, type BoardSnapshot } from '../../../protocol/acceptance-board.js'
 import { id, inaccessible, visibleBoard, resolveGitRepoIdentity } from '../../../contexts/team-forge/index.js'
+import { pastInspection } from './board-progress-bots.js'
+import { attached } from './board-progress-model.js'
 import { readableProjects } from './spec-reader.js'
-import { type Context, authorize, load, localContext, personalPlans } from './acceptance-board-source.js'
+import { type Context, authorize, channelEntries, load, localContext, original, personalPlans } from './acceptance-board-source.js'
+
+// A shared receipt is a reference to an earlier inspection, never another source.
+function inspections(board: ReturnType<typeof load>, job: string) {
+  return (board.progress ?? []).flatMap(book => book.runs.flatMap(run =>
+    run.jobs.filter(entry => entry.job === job && !entry.sharedFrom).map(entry => ({ book, run, entry }))))
+}
 
 export function registerBoardLinks(app: Express, ctx: Context) {
   const team = ctx.teamBridge.team
+  // Look up only the original source. Reading a Bot detail must not run the
+  // board's dispatch recovery, receipt processing, or local evidence writes.
+  app.get('/api/acceptance-board/round', ctx.localRead(async (req) => {
+    const identity = authorize(ctx, req)
+    const conversation = id.parse(req.query.conversation)
+    const job = id.parse(req.query.job)
+    const bot = id.parse(req.query.bot)
+    const channel = id.parse(req.query.channel)
+    const empty = { round: null }
+    const board = load(ctx, identity)
+    const origins = (board.origins ?? []).filter(o => o.job === job)
+    const localMatches = board.tasks.filter(t => t.attempts.some(a => a.job === job))
+    const initial = inspections(board, job)
+    if (origins.length + localMatches.length + initial.length !== 1) return empty
+    const origin = origins[0]
+    if (origin && (origin.conversation !== conversation || origin.channel !== channel)) return empty
+    const selected = origin?.team ?? ''
+    let snapshot: BoardSnapshot | undefined
+    if (origin) {
+      if (!selected || !team.configured()) return empty
+      const directory = await team.projects()
+      const account = directory.value
+      if (directory.freshness !== 'online' || account.delegatedBy || !account.items.some(t => t.id === selected)) return empty
+      snapshot = await team.board(selected)
+    }
+    const allowed = await readableProjects(ctx, req)
+    if (authorize(ctx, req) !== identity) inaccessible()
+    const current = load(ctx, identity)
+    const active = new Set(ctx.workbench.catalog().projects.filter(p => p.active && allowed.has(String(p.id))).map(p => String(p.id)))
+    const links = current.origins?.filter(o => o.job === job) ?? []
+    const checks = inspections(current, job)
+    if (initial.length !== checks.length || links.length + checks.length + current.tasks.filter(t => t.attempts.some(a => a.job === job)).length !== 1 ||
+        links.length !== origins.length || !channelEntries(ctx, current, active, { channel }).length) return empty
+    const check = checks[0]
+    if (check) {
+      const { book, run, entry } = check
+      const delivery = attached(current, run)
+      if (initial[0].run.id !== run.id || initial[0].run.task !== run.task ||
+          book.spec !== run.spec || book.version !== run.version || entry.conversation !== conversation ||
+          entry.channel !== channel || entry.bot !== bot || !delivery || delivery.partial ||
+          delivery.channel !== channel || delivery.bot !== bot || !run.projects.includes(entry.project) ||
+          !run.projects.every(p => active.has(p)) || entry.homeProjects?.some(p => !active.has(p) || !run.projects.includes(p))) return empty
+    }
+    const inspection = check && pastInspection(ctx, check.entry)
+    if (check && !inspection) return empty
+    const live = inspection?.attempt ?? original(ctx, conversation, job, channel, 'history').attempt
+    if (live.bot !== bot || !live.projects.length || !live.projects.every(p => active.has(p))) return empty
+    const local = localContext(ctx, active)
+    const tasks = snapshot?.tasks ?? visibleBoard(local, current)
+    const found = tasks.filter(t => check ? t.id === check.run.task : t.attempts.some(a => a.job === job))
+    if (found.length !== 1) return empty
+    const t = found[0]
+    if (t.channel !== channel || t.remoteOrigin || t.hidden || t.unsynced || isPrivatePlan(t)) return empty
+    if (origin) {
+      const latest = links
+      if (latest.length !== 1 || latest[0].team !== selected || latest[0].task !== t.id ||
+          latest[0].conversation !== conversation || latest[0].channel !== channel ||
+          latest[0].project !== origin.project || latest[0].repo !== origin.repo ||
+          origin.task !== t.id || !live.projects.includes(origin.project) || !t.projects.includes(origin.repo)) return empty
+    } else if ((t.scope && !local.reader(t.scope.spec)) || !live.projects.every(p => t.projects.includes(p))) return empty
+    if (check && (t.originLink || t.executor !== bot || t.scope?.spec !== check.run.spec ||
+        t.scope.version !== check.run.version || !t.scope.clauses.includes(check.run.clause) ||
+        local.reader(check.run.spec)?.version !== check.run.version ||
+        !check.run.projects.every(p => t.projects.includes(p)) ||
+        t.delivery?.filter(d => d.run === check.run.id && d.clause === check.run.clause && d.version === check.run.version &&
+          !d.partial && d.channel === channel && d.bot === bot).length !== 1)) return empty
+    const attempts = check ? [live] : t.attempts.filter(a => a.job === job)
+    if (attempts.length !== 1) return empty
+    const a = attempts[0]
+    if (a.cleared || a.conversation !== conversation || a.bot !== bot || (origin && !a.projects.includes(origin.repo))) return empty
+    const round: BoardRound = {
+      identity: sha256(identity + ':' + selected),
+      team: selected,
+      task: { id: t.id, number: t.number, title: t.title, stage: t.stage, result: t.result,
+        blocked: t.blocked, next: t.next, owner: t.owner },
+      attempt: { job, conversation, bot, at: a.at, permission: a.permission, skills: a.skills },
+      ordinal: check ? check.run.jobs.indexOf(check.entry) + 1 : t.attempts.indexOf(a) + 1,
+      verification: check && inspection && { run: check.run.id, clause: check.run.clause,
+        stage: check.entry.stage, structured: inspection.structured },
+      edition: t.scope && { version: t.scope.version, clauses: t.scope.clauses },
+      observations: t.proofs.filter(p => p.job === job).map(({ id, at, kind, scenario, result }) =>
+        ({ id, at, kind, scenario, result })),
+      decisions: t.decisions.filter(d => d.job === job && d.input && !d.review)
+        .map(({ id, revision, input, at, expires, answeredAt, receivedAt, invalid, reuseAfterExit }) =>
+          ({ id, revision, input, at, expires, answeredAt, receivedAt, invalid, reuseAfterExit })),
+    }
+    return { round }
+  }))
   app.get(
     '/api/acceptance-board/archive',
     ctx.localRead(async (req) => {

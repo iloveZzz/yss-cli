@@ -60,7 +60,7 @@ type PaletteGroup =
   | '助手与频道'
   | '记忆与对话命中'
   | '交付任务'
-  | '委派'
+  | '多 Bot 协作'
   | '跨模块搜索'
   | '快捷操作'
 
@@ -138,7 +138,7 @@ const EMPTY_QUERY_GROUP_LIMITS: Record<PaletteGroup, number> = {
   助手与频道: 5,
   记忆与对话命中: 4,
   交付任务: 4,
-  委派: 4,
+  '多 Bot 协作': 4,
   跨模块搜索: 4,
   快捷操作: 4,
 }
@@ -353,7 +353,7 @@ const filteredItems = computed<PaletteItem[]>(() => {
 
   const delegationItems: PaletteItem[] = delegationHits.value.slice(0, 6).map(node => ({
     id: `dlg-${node.task.id}`,
-    group: '委派',
+    group: '多 Bot 协作',
     title: node.task.title,
     subtitle: [
       DELEGATION_STATUS_LABELS[node.task.status] ?? node.task.status,
@@ -364,7 +364,7 @@ const filteredItems = computed<PaletteItem[]>(() => {
     run: () => go(
       node.canOpenConversation && !node.maskedUnauthorized && node.task.calleeConversationId
         ? { path: '/bots', query: { conversation: node.task.calleeConversationId } }
-        : { path: '/bots', query: { overviewTab: 'delegations' } },
+        : { path: '/bots', query: { collaboration: node.task.id } },
     ),
   }))
 
@@ -617,8 +617,8 @@ onBeforeUnmount(() => {
           aria-expanded="true"
           aria-controls="command-palette-listbox"
           :aria-activedescendant="filteredItems[activeIndex] ? `command-palette-opt-${activeIndex}` : undefined"
-          aria-label="搜索工程、规格、记忆、委派、知识库或页面"
-          placeholder="搜索工程、Spec、记忆、委派、视图、Wiki…"
+          aria-label="搜索工程、规格、记忆、协作、知识库或页面"
+          placeholder="搜索工程、Spec、记忆、协作、视图、Wiki…"
           autocomplete="off"
           spellcheck="false"
           class="palette-search-input"
@@ -691,7 +691,7 @@ onBeforeUnmount(() => {
       <div class="palette-footer">
         <span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span aria-hidden="true"><kbd>↵</kbd> 打开</span>
-        <span role="status" class="palette-searching-hint">{{ deepSearching ? '正在检索记忆与委派…' : '' }}</span>
+        <span role="status" class="palette-searching-hint">{{ deepSearching ? '正在检索记忆与协作记录…' : '' }}</span>
         <span class="ms-auto" aria-hidden="true">快捷键 <kbd>{{ shortcutHint }}</kbd></span>
       </div>
     </DialogContent>

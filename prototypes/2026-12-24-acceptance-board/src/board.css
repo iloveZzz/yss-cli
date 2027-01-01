@@ -222,26 +222,6 @@
 .chosen17 button[data-variant='ghost']:first-of-type {
   color: #2254cc;
 }
-.workspace .scopeboard {
-  grid-template-columns: repeat(var(--lanes), minmax(0, 1fr));
-  align-items: start;
-  padding-top: 5px;
-  min-height: 0;
-}
-.workspace .scopeboard .lane {
-  overflow: visible;
-  max-height: none;
-}
-.workspace .scopeboard .lane h2 {
-  border-radius: 10px;
-}
-.workspace .scopeboard .acopen {
-  gap: 6px;
-}
-.workspace .scopeboard .links17 {
-  font-size: 12px;
-  color: #3159b3;
-}
 .requirements {
   padding: 0 var(--pad) 24px;
   --ac-widths: minmax(0, 1fr) 12% 10% 27% 22px;
@@ -446,9 +426,6 @@
     font-weight: 500;
     color: var(--dim);
   }
-  .workspace .scopeboard {
-    grid-template-columns: repeat(min(2, var(--lanes)), minmax(0, 1fr));
-  }
   .requirements {
     --ac-widths: minmax(0, 1fr) 13% 10% 26% 21px;
   }
@@ -604,9 +581,6 @@
     padding: 0 5px;
     min-height: 31px;
     font-size: 12px;
-  }
-  .workspace .scopeboard {
-    grid-template-columns: 1fr;
   }
   .requirements {
     padding-inline: var(--pad);

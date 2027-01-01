@@ -49,7 +49,7 @@ export type Todo = { task: Work; kind: string; label: string; done: boolean; req
 function isMyWork(task: Work, board: BoardSnapshot) {
   return task.owner === board.actor || task.creator === board.actor
 }
-export function inbox(board: BoardSnapshot) {
+export function inbox(board: BoardSnapshot, now = Date.now()) {
   const out: Todo[] = []
   for (const t of board.tasks) {
     if (t.hidden || t.unsynced) continue
@@ -61,7 +61,7 @@ export function inbox(board: BoardSnapshot) {
       out.push({ task: t, label: t.next, kind: workStatus(t), done: true })
     if (t.personal) continue
     for (const d of t.decisions)
-      if (d.answer ? assigned(d, board) : actionable(t, d, board))
+      if (d.answer ? assigned(d, board) : actionable(t, d, board, now))
         out.push({ task: t, label: d.question, kind: d.review ? '业务验收' : '答复', done: !!d.answer, request: d })
     if (t.delivery?.length || t.deliveryHistory) continue
     const pending = hasPendingRequest(t)

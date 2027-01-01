@@ -534,7 +534,16 @@
   font-size: 11px;
   color: var(--dim);
 }
-.bt-space .b20-body:has(.settings-list23) {
+.bt-space .b20-body .bot-assistant-options > .bot-setting-entry {
+  background:var(--ap-bg); border-color:var(--line);
+}
+.bt-space .b20-body .bot-assistant-options .bot-setting-entry { color:var(--ink); }
+.bt-space .b20-body .bot-assistant-options :is(.muted,.inspect-links button) { color:var(--dim); }
+.bt-space .b20-body .bot-assistant-options button:is(:hover,:focus-visible) {
+  color:var(--ap-link); background:var(--workbench-selection);
+}
+.bt-space .bot-assistant-options summary > svg { width:16px; height:16px; flex:none; }
+.bt-space .b20-body:has(.settings-list23, .bot-assistant-options) {
   padding: 14px 15px;
   background: var(--ap-sub);
 }

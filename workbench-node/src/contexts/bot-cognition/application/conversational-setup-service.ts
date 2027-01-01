@@ -10,7 +10,9 @@ import { deriveDefaultConversationGuiControlConfig } from '../../execution-sandb
 import { botProfileMetadataList } from '../../../protocol/contracts/bot-profiles.js'
 import { assembleEffectiveContextPreview, buildCliProfileInspectList } from './effective-context-preview.js'
 import type { CliBundleProfilePort } from '../domain/bundle-profiles-port.js'
-import { botPermissionLabels, botPermissions } from '../../../protocol/contracts/bot-access.js'
+import { reviewSnapshotAccess } from './snapshot-access.js'
+import type { AssistantDelegationPolicy } from '../../../protocol/contracts/bot-delegation.js'
+import { botPermissionLabels } from '../../../protocol/contracts/bot-access.js'
 import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -1790,6 +1792,7 @@ export class BotConversationalSetupService {
     if (source === 'manual' && existing.length > 0) {
       const latest = existing[0]!
       if (latest.source === 'manual' && !latest.mergeClosed
+        && (!beforeOptions || latest.snapshot.options?.delegation !== undefined)
         && nowMs - Date.parse(latest.windowStartedAt) <= MANUAL_SNAPSHOT_MERGE_WINDOW_MS) {
         const merged: StoredBotConfigSnapshot = {
           ...latest,
@@ -1818,6 +1821,8 @@ export class BotConversationalSetupService {
         ...(targetKind === 'assistant' && beforeOptions
           ? {
               options: {
+                revision: beforeOptions.revision,
+                delegation: structuredClone(beforeOptions.delegation),
                 permission: beforeOptions.permission,
                 projectBinding: { ...beforeOptions.projectBinding },
                 includeGlobalSkills: beforeOptions.includeGlobalSkills,
@@ -1893,6 +1898,8 @@ export class BotConversationalSetupService {
   ): {
     snapshot: StoredBotConfigSnapshot
     currentVersion: number
+    currentOptionsRevision?: number
+    restoredDelegation?: AssistantDelegationPolicy
     blockedReason: string | null
     warnings: string[]
     riskWarnings: string[]
@@ -1952,39 +1959,10 @@ export class BotConversationalSetupService {
     const snapOpts = snap.snapshot.options
     const visibleProjects = new Map(this.listVisibleProjects(actor.allowedProjectIds).map(p => [String(p.id), p]))
 
+    const access = reviewSnapshotAccess(snapOpts, curOpts, targetId, catalog, actor, visibleProjects, warnings, riskWarnings)
+    const { restoredDelegation } = access
+    blockedReason = access.blockedReason
     if (snapOpts) {
-      if (botPermissions.indexOf(snapOpts.permission) > botPermissions.indexOf(curOpts.permission)) {
-        riskWarnings.push(`回滚将单聊默认权限从「${botPermissionLabels[curOpts.permission]}」调整为「${botPermissionLabels[snapOpts.permission]}」。`)
-      }
-      const boundProject = snapOpts.projectBinding?.projectId
-      if (boundProject && !visibleProjects.has(boundProject)) {
-        warnings.push(`默认项目「${boundProject}」已失效，回滚时保留当前绑定。`)
-      }
-      for (const [pid, rule] of Object.entries(snapOpts.folders)) {
-        const project = visibleProjects.get(pid)
-        if (!project) {
-          warnings.push(`工程「${pid}」已取消登记或当前无 view 权，回滚时将自动跳过且不恢复。`)
-          continue
-        }
-        const curRule = curOpts.folders[pid]
-        if (!curRule || (curRule.mode === 'blocked' && rule.mode !== 'blocked') || (curRule.mode === 'selected' && rule.mode === 'default')) {
-          riskWarnings.push(`回滚将放宽工程「${String(project.name ?? pid)}」的目录访问范围。`)
-        }
-        if (rule.mode === 'selected') {
-          const rootPath = getRoot(project)
-          const missingDirs = Object.keys(rule.directories).filter(d => {
-            try {
-              const abs = join(rootPath, d)
-              return !existsSync(abs) || !lstatSync(abs).isDirectory()
-            } catch {
-              return true
-            }
-          })
-          if (missingDirs.length > 0) {
-            warnings.push(`工程「${String(project.name ?? pid)}」中历史目录已不存在（${missingDirs.join('、')}），将标为「目录已失效」且绝不回退工程默认范围。`)
-          }
-        }
-      }
       const restoreGroup = readComposition(snapOpts.skillComposition) ?? normalizeHistory(this.workbench,this.bundleProfiles?.cachedCatalogSync(),targetId,parseBotAssistantOptions(snapOpts),snap.snapshot.settings,undefined,false)
       const discovered = this.discoverVisibleSkillsMap(actor.allowedProjectIds,new Set(restoreGroup.items.flatMap(item=>item.bindings.flatMap(b=>b.scope?[b.scope]:[]))))
       for (const [sid, choice] of Object.entries(snapOpts.skills)) {
@@ -2001,8 +1979,10 @@ export class BotConversationalSetupService {
     return {
       snapshot: snap,
       currentVersion: Number(current.version ?? 0),
+      currentOptionsRevision: snapOpts ? curOpts.revision : undefined,
+      restoredDelegation,
       blockedReason: getDefaultAgentRuntimeRegistry().isSupportedHost(asObject(snap.snapshot.settings.runtime).host)
-        ? null : '快照中的运行时已不可用。请保留当前配置并手动选择 Pi 或 DeepSeek Harness。',
+        ? blockedReason : '快照中的运行时已不可用。请保留当前配置并手动选择 Pi 或 DeepSeek Harness。',
       warnings,
       riskWarnings,
       requiresConfirm: warnings.length > 0,
@@ -2024,17 +2004,18 @@ export class BotConversationalSetupService {
     warnings: string[]
     requireNewChatHint: boolean
   } {
-    if (actor.delegatedBy || actor.dshReadOnly) {
+    if (actor.delegatedBy || actor.dshReadOnly || actor.readOnly) {
       throw new WorkbenchError('FORBIDDEN', '当前入口或受托账号禁止回滚配置历史快照。', 403)
     }
     const input = z.object({
       expectedVersion: z.number().int().nonnegative(),
+      expectedOptionsRevision: z.number().int().nonnegative().optional(),
       confirmWarnings: z.boolean().optional().default(false),
       riskAcknowledged: z.boolean().optional().default(false),
     }).parse(body ?? {})
 
     const preview = this.previewRollback(targetKind, targetId, snapshotId, actor)
-    if (preview.currentVersion !== input.expectedVersion) {
+    if (preview.currentVersion !== input.expectedVersion || preview.currentOptionsRevision !== input.expectedOptionsRevision) {
       throw new WorkbenchError('CONCURRENT_CHANGE', '目标配置修订号已变化，请刷新配置历史后重试。', 409)
     }
     if (preview.blockedReason) {
@@ -2044,7 +2025,7 @@ export class BotConversationalSetupService {
       throw new WorkbenchError('CONFLICT', `回滚前存在依赖变化提醒，须人工确认后再恢复：${preview.warnings.join('；')}`, 409)
     }
     if (preview.requiresRiskAck && !input.riskAcknowledged) {
-      throw new WorkbenchError('CONFLICT', `回滚将放宽权限或目录范围，须勾选风险确认后再恢复：${preview.riskWarnings.join('；')}`, 409)
+      throw new WorkbenchError('CONFLICT', `恢复将放宽权限、目录或委派范围，须确认风险后再恢复：${preview.riskWarnings.join('；')}`, 409)
     }
 
     if (targetKind === 'assistant' && this.inFlightChecker?.hasAssistantInFlight(targetId)) {
@@ -2130,11 +2111,11 @@ export class BotConversationalSetupService {
 
       if (preview.snapshot.snapshot.options) {
         const snapOpts = preview.snapshot.snapshot.options
-        const snapGui = parseBotAssistantOptions({ guiControl: snapOpts.guiControl }).guiControl
         const curGui = curOpts.guiControl ?? defaultAssistantGuiControlConfig()
+        const snapGui = snapOpts.guiControl ? parseBotAssistantOptions({ guiControl: snapOpts.guiControl }).guiControl : curGui
         const guiChanged = JSON.stringify(snapGui) !== JSON.stringify(curGui)
         if (guiChanged) {
-          if (actor.viewKind === 'dsh') {
+          if (!actor.canChangeAssistantControls) {
             throw new WorkbenchError(
               'FORBIDDEN',
               '涉及 GUI 桌面与浏览器控制权限或白名单变化的配置历史回滚仅限本机桌面（owner）或本机浏览器（local）执行，DSH 可办理禁止借历史回滚修改 GUI 权限。',
@@ -2176,6 +2157,7 @@ export class BotConversationalSetupService {
             skillComposition: restored,
             skills: legacyChoices(restored),
             folders: nextFolders,
+            delegation: preview.restoredDelegation ?? curOpts.delegation,
             guiControl: structuredClone(snapGui),
           },
         })

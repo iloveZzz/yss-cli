@@ -28,7 +28,9 @@
     "vue-tsc": "3.3.14"
   },
   "scripts": {
-    "build": "vite build",
+    "build": "pnpm build:workbench && pnpm build:linked",
+    "build:workbench": "vite build --config vite.workbench.config.ts",
+    "build:linked": "vite build --config vite.linked.config.ts",
     "typecheck": "vue-tsc --noEmit",
     "dev": "vite --host 127.0.0.1"
   }

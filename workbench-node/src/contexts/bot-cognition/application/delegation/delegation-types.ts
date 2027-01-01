@@ -190,6 +190,9 @@ export interface RestartInterruptNotice {
 
 export interface DelegationOverviewQuery {
   bucket?: DelegationFilterBucket
+  taskId?: string
+  rootJobId?: string
+  rootConversationId?: string
   callerAssistantId?: string
   calleeAssistantId?: string
   traceId?: string

@@ -1,3 +1,23 @@
+.criteria-board { display:flex;flex-direction:column;gap:10px; }
+.lane-tools { display:flex;gap:8px;align-items:center;flex-wrap:wrap; }
+.lane-tools .searchbox { flex:1 1 210px;max-width:450px;margin:0; }
+.lane-tools small { margin-inline-start:auto; }
+.lane-tools :deep([data-slot=select-trigger]) { max-width:min(100%,270px); }
+.criteria-board .coverage-filter { margin:0;display:flex;align-items:center;gap:5px;flex-wrap:wrap; }
+.coverage-filter button { display:inline-flex;align-items:center;gap:6px;color:var(--acb-muted);cursor:pointer;padding:4px 9px;border-radius:7px;min-height:30px; }
+.coverage-filter button:hover { background:var(--acb-tint); }
+.coverage-filter button[aria-pressed=true] { background:var(--yss-colors-primary-bg);color:var(--acb-accent); }
+.lane-pick { display:inline-grid;place-items:center;cursor:pointer;min-width:24px;min-height:24px; }
+.criteria-board .selection-bar { z-index:5; border-radius:8px; }
+.criteria-board:has(.selection-bar) :deep(button) { scroll-margin-block-end: 152px; }
+@supports not (bottom: anchor-size(height)) {
+  :global(:root:has(.requirements-workspace .selection-bar)) { --scroll-dock-fallback: 154px; }
+}
+@container requirements (width < 640px) {
+  .criteria-board .coverage-filter { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .coverage-filter button,.lane-tools :deep([data-slot=select-trigger]), .lane-tools .searchbox input[data-slot=input] { min-height:44px; }
+  .lane-pick { min-height:44px; min-width:44px; }
+}
 .requirements-workspace {
   --wash: color-mix(in srgb, var(--acb-accent) 7%, var(--acb-paper));
   --base: color-mix(in srgb, var(--acb-tint) 42%, var(--acb-paper));
@@ -26,6 +46,7 @@ small, .quiet, .eyebrow, .section-title span, .list-head { color:var(--acb-muted
 .selection-bar {
   grid-column:1/-1;
   position:sticky;
+  anchor-name: --workbench-scroll-dock;
   bottom:0;
   z-index:2;
   padding:8px 14px max(8px,env(safe-area-inset-bottom));
@@ -206,6 +227,10 @@ small, .quiet, .eyebrow, .section-title span, .list-head { color:var(--acb-muted
   h2 { font-size:18px; }
   .goal { font-size:13px; }
   .checks-title { margin-block:12px 4px; }
+}
+@container acceptance-groups (width < 520px) {
+  .view-requirement { min-width: 32px; justify-content: center; }
+  .view-requirement span { display: none; }
 }
 @container requirements (width < 510px) {
   .selection-info, .selection-actions { flex:1 0 100%; justify-content:space-between; }

@@ -12,7 +12,6 @@ import {
   Repeat2,
   Wifi,
   WifiOff,
-  History,
 } from '@lucide/vue'
 import { answers, type Answer, type Change } from './handoff'
 import type { Pilot } from './pilot'
@@ -145,17 +144,6 @@ const q = computed(() => props.p.request)
         >{{ p.recovery === 'unknown' ? '模拟核实原进程已退出' : '核对原记录并续办' }}</Button
       >
     </section>
-    <h3>
-      <History />转问与接续 <small v-if="p.member === 'engineer'">· 实际接续 {{ p.runs }} 次</small>
-    </h3>
-    <ol class="loglines">
-      <li
-        v-for="(line, i) in p.checkpoints.filter((v) => p.member === 'engineer' || !v.includes('原端已执行'))"
-        :key="i"
-      >
-        {{ line }}
-      </li>
-    </ol>
     <div class="demooptions">
       <b>演示控制</b><small>仅作用于此样例</small>
       <div class="linebuttons">

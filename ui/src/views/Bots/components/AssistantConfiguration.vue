@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, useId, useTemplateRef } from 'vue'
-import { ArrowLeft, BookMarked, ChevronRight, Eye, FileText, Folder, GitBranch, History, Monitor, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
+import { computed, nextTick, useId, useTemplateRef, watch } from 'vue'
+import { ArrowLeft, BookMarked, ChevronRight, FileText, Folder, Puzzle, Shield, SlidersHorizontal } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { delegationLabel, revisionLabel } from '../schemas/assistant-controls'
 import { activeMemory } from '../schemas/memory'
 import { dshWorkbenchView } from '@/services/workbench'
 import { botPermissionLabels, botProfiles, botRoleSkillText, type Assistant, type BotConfiguration, type BotProject } from '@/services/workbench-bots'
 import { guiControlLevelShortLabels } from '@/services/workbench-cua'
 import { botRuntimeLabel, compactModelLabel } from './bot-runtime-label'
+import AssistantControlLinks from './AssistantControlLinks.vue'
 import AssistantDelegationPanel from './AssistantDelegationPanel.vue'
 import AssistantGuiControlPanel from './AssistantGuiControlPanel.vue'
 import SkillCompositionPanel from './SkillCompositionPanel.vue'
@@ -60,9 +62,25 @@ const settingsAwaitingConfiguration = new Set<AssistantSettingSection>([
 function canOpen(value: AssistantSettingSection) {
   return props.conversationReady && (!settingsAwaitingConfiguration.has(value) || !!props.configuration)
 }
+const pendingLabel = computed(() => props.configurationError ? '读取失败' : '核对中')
+const desktopSummary = computed(() => props.configuration
+  ? guiControlLevelShortLabels[props.configuration.options.guiControl?.maxLevel ?? 'G0']
+  : pendingLabel.value)
+const delegationSummary = computed(() => {
+  if (!props.configuration) return pendingLabel.value
+  const policy = props.configuration.options.delegation
+  return policy ? delegationLabel(policy) : '允许双向委派'
+})
+const delegationTargets = computed(() => {
+  const policy = props.configuration?.options.delegation
+  if (policy?.canDelegate === false || policy?.allowedTargetMode !== 'selected') return []
+  const allowed = new Set(policy.allowedTargetIds)
+  return props.assistants?.filter(a => a.id !== props.bot.id && !a.archived && allowed.has(a.id))
+    .map(a => a.settings.name) ?? []
+})
 const groups = computed(() => {
   const options = props.configuration?.options
-  const unknown = props.configurationError ? '读取失败' : '核对中'
+  const unknown = pendingLabel.value
   const savedMem = options ? options.memories.filter(activeMemory).length : 0
   const pendingMem = options ? options.memories.filter(row => row.state === 'candidate' && !row.archived).length : 0
   const memorySummary = options
@@ -87,67 +105,47 @@ const groups = computed(() => {
     { title: '记忆与偏好', summary: memorySummary, rows: [
       { key: 'memory', icon: BookMarked, summary: memorySummary, notice: pendingMem ? pendingMem + ' 待确认' : '' },
     ] },
-    { title: '高级设置', summary: '委派、桌面控制、历史', rows: [
-      {
-        key: 'guiControl',
-        icon: Monitor,
-        summary: options
-          ? guiControlLevelShortLabels[options.guiControl?.maxLevel ?? 'G0']
-          : unknown,
-      },
-      {
-        key: 'delegation',
-        icon: GitBranch,
-        summary: options
-          ? (!options.delegation || (options.delegation.allowBeingDelegated && options.delegation.canDelegate && options.delegation.allowedTargetMode === 'all_active')
-              ? '允许双向委派'
-              : [
-                  options.delegation.allowBeingDelegated ? '可被委派' : '禁止被委派',
-                  options.delegation.canDelegate
-                    ? (options.delegation.allowedTargetMode === 'selected' ? `白名单 ${options.delegation.allowedTargetIds.length} 项` : '可委派全部')
-                    : '禁止主动委派',
-                ].join(' · '))
-          : unknown,
-      },
-      { key: 'effectiveContext', icon: Eye, summary: '预算与边界' },
-      { key: 'history', icon: History, summary: props.conversationReady ? `修订 ${props.bot.version}` : unknown },
-    ] },
   ] as const
 })
 
 function edit(text: string) {
   draft.value = { baseline: draft.value?.baseline ?? saved.value, text }
 }
-async function open(value: Exclude<typeof section.value, ''>) {
+function open(value: Exclude<typeof section.value, ''>) {
   if (!canOpen(value)) return
   if (!section.value) overviewScroll = overview.value?.parentElement?.scrollTop ?? 0
   section.value = value
-  await nextTick()
-  heading.value?.closest('.bot-settings-body')?.scrollTo(0, 0)
-  heading.value?.focus({ preventScroll: true })
 }
-async function back() {
-  const previous = section.value
-  section.value = ''
+
+// The back button and Escape in the surrounding pane share one focus path.
+watch(section, async (current, previous) => {
   await nextTick()
-  if (overview.value?.parentElement) overview.value.parentElement.scrollTop = overviewScroll
+  if (section.value !== current) return
+  const body = overview.value?.parentElement
+  if (current) {
+    body?.scrollTo(0, 0)
+    heading.value?.focus({ preventScroll: true })
+    return
+  }
   const entry = overview.value?.querySelector<HTMLElement>('[data-setting="' + previous + '"]')
   const group = entry?.closest('details')
   if (group) group.open = true
+  if (body) body.scrollTop = overviewScroll
   entry?.focus()
-}
+})
 function save() {
   if (draft.value) emit('saveInstruction', saved.value, draft.value.text)
 }
 </script>
 
 <template>
-  <div v-if="!section" ref="overview" class="bot-assistant-options" :aria-busy="!conversationReady && !configurationError">
+  <div v-show="!section" ref="overview" class="bot-assistant-options" :aria-busy="!conversationReady && !configurationError">
     <Button type="button" variant="ghost" class="bot-setting-entry" data-setting="basic" :aria-disabled="!canOpen('basic') || undefined" @click="open('basic')">
       <span class="bot-setting-icon"><SlidersHorizontal /></span>基础与模型
       <span class="muted ms-auto" :title="conversationReady ? basicSummary : undefined">{{ conversationReady ? compactModelLabel(bot.settings.runtime) : '核对中' }}</span>
       <ChevronRight />
     </Button>
+    <slot name="activity" />
     <template v-for="group in groups" :key="group.title">
       <Button v-if="group.rows.length === 1" type="button" variant="ghost" class="bot-setting-entry" data-setting="memory"
         :aria-disabled="!canOpen('memory') || undefined" @click="open('memory')">
@@ -172,11 +170,17 @@ function save() {
         </Button>
       </details>
     </template>
+    <AssistantControlLinks :delegation="delegationSummary" :desktop="desktopSummary"
+      :delegation-draft="!!preferences.delegation" :desktop-draft="!!preferences.guiControl"
+      :revision="configuration ? '设置 ' + configuration.options.revision : pendingLabel" :can-open="canOpen" @open="open" />
   </div>
-  <div v-else :key="section" class="bot-setting-page">
-    <div class="flex items-center gap-2">
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="返回助手设置" @click="back"><ArrowLeft /></Button>
+  <div v-if="section" :key="section" class="bot-setting-page">
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <Button type="button" size="icon-sm" variant="ghost" aria-label="返回助手设置" @click="section = ''"><ArrowLeft /></Button>
       <h3 ref="heading" tabindex="-1" class="m-0 text-sm font-semibold">{{ titles[section] }}</h3>
+      <span v-if="section === 'history' && conversationReady" class="muted ms-auto text-xs">
+        <span class="sr-only">当前修订</span>{{ revisionLabel(bot.version, configuration?.options.revision) }}
+      </span>
     </div>
     <slot v-if="section === 'basic'" />
     <form v-else-if="section === 'instruction'" class="bot-fields" @submit.prevent="save">
@@ -194,12 +198,28 @@ function save() {
       </div>
     </form>
     <BotConfigHistoryPanel v-else-if="section === 'history'" :key="bot.id" target-kind="assistants" :target-id="bot.id" :read-only="readOnly"
-      @restored="emit('changed')" />
+      :assistants="assistants" @restored="emit('changed')" @refresh="emit('retryConfiguration')" />
     <BotEffectiveContextPanel v-else-if="section === 'effectiveContext'" :assistant-id="bot.id"
-      @open-project-binding="open('projectBinding')" />
-    <AssistantGuiControlPanel v-else-if="section === 'guiControl'" :bot="bot" :configuration="configuration" :read-only="readOnly || configurationPending || !!configurationError"
+      @refresh="emit('retryConfiguration')" @open-project-binding="open('projectBinding')">
+      <div v-if="configuration" class="rounded-md border border-border px-3 py-2">
+        <dl class="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+          <dt class="muted">委派策略</dt><dd>{{ delegationSummary }}</dd>
+          <template v-if="delegationTargets.length">
+            <dt class="muted">可委派给</dt><dd class="wrap-anywhere">{{ delegationTargets.join('、') }}</dd>
+          </template>
+          <dt class="muted">控制上限</dt><dd>{{ desktopSummary }}</dd>
+          <dt class="muted">记忆</dt><dd>{{ configuration.options.memoryEnabled ? '已启用' : '已暂停' }}</dd>
+        </dl>
+        <p class="muted mb-0 mt-2 border-t border-border/70 pt-2 leading-relaxed">
+          {{ configurationError ? '上次读取的配置' : '已保存的配置' }}，不含草稿。实际执行仍受工程和话题授权限制。
+        </p>
+      </div>
+    </BotEffectiveContextPanel>
+    <AssistantGuiControlPanel v-else-if="section === 'guiControl'" :key="'guiControl:' + bot.id" v-model:pending="preferences.guiControl"
+      :bot="bot" :configuration="configuration" :read-only="readOnly || configurationPending || !!configurationError"
       @changed="emit('changed')" />
-    <AssistantDelegationPanel v-else-if="section === 'delegation'" :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly || configurationPending || !!configurationError"
+    <AssistantDelegationPanel v-else-if="section === 'delegation'" :key="'delegation:' + bot.id" v-model:pending="preferences.delegation"
+      :bot="bot" :assistants="assistants ?? []" :configuration="configuration" :read-only="readOnly || configurationPending || !!configurationError"
       @changed="emit('changed')" />
     <SkillCompositionPanel v-else-if="section === 'skills'" :key="bot.id" :assistant-id="bot.id" :projects="projects"
       :current-project="currentProject"

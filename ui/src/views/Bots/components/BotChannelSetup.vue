@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StepPath from '@/components/workflow/StepPath.vue'
 import { useCreationProjects, type CreationProjects } from '../hooks/useCreationProjects'
 import CreationProjectStatus from './CreationProjectStatus.vue'
 import type { PreparationConfig, ProjectPreparation } from '@/services/workbench-bots'
@@ -292,11 +293,20 @@ const mainDirectory = computed(() => projectCheck.rows.find(row => row.projectId
 const emptyMain = computed(() => mainDirectory.value === 'empty' || mainDirectory.value === 'metadata')
 const offerProject = computed(() => props.canPrepare && !props.preparation && (!props.projectId || emptyMain.value))
 const needsReview = computed(() => elevated.value && !confirmed.value)
-const canSubmit = computed(() => !props.busy && !props.disabled && !problem.value && !projectCheck.blocked && !needsReview.value)
+const ready = computed(() => !props.disabled && !problem.value && !projectCheck.blocked && !needsReview.value)
+const canSubmit = computed(() => !props.busy && ready.value)
 const step = computed(() => {
   if (offerProject.value || projectCheck.blocked) return 1
-  return canSubmit.value && !!props.projectId ? 3 : 2
+  return ready.value && !!props.projectId ? 3 : 2
 })
+function locateStep(number: number) {
+  if (props.busy) return
+  if (number === 1) {
+    if (offerProject.value) emit('prepare', creationDraft())
+    else locate('.primary-picker [role=combobox]')
+  } else if (number === 2) locate('.members [role=combobox]')
+  else review()
+}
 const guidance = computed(() => {
   if (offerProject.value && emptyMain.value)
     return '主工程是空目录。先点「新建研发项目」，预览并确认准备。直接创建频道不会生成项目文件。'
@@ -391,18 +401,9 @@ function submit() {
         <div class="min-w-0 grow">
           <div class="line between wrap">
             <h2 :title="scenario.purpose">{{ scenario.name }}</h2>
-            <nav v-if="rnd && canPrepare" class="line steps" aria-label="研发协作频道创建指引">
-              <button type="button" :aria-current="step === 1 ? 'step' : undefined" :disabled="busy"
-                @click="offerProject ? emit('prepare', creationDraft()) : locate('.primary-picker [role=combobox]')">
-                <span>1</span>准备工程
-              </button>
-              <ChevronRight aria-hidden="true" />
-              <button type="button" :aria-current="step === 2 ? 'step' : undefined" :disabled="busy"
-                @click="locate('.members [role=combobox]')"><span>2</span>核对成员与权限</button>
-              <ChevronRight aria-hidden="true" />
-              <button type="button" :aria-current="step === 3 ? 'step' : undefined" :disabled="busy" title="定位创建按钮或待确认项"
-                @click="review"><span>3</span>创建并打开</button>
-            </nav>
+            <StepPath v-if="rnd && canPrepare" title="研发协作频道创建指引" :current="step" interactive
+              :labels="['准备工程', '核对成员与权限', '创建并打开']"
+              :short-labels="['准备工程','核对权限','创建频道']" :disabled="busy" @select="locateStep" />
           </div>
           <small v-if="rnd && canPrepare" class="guide-copy" aria-live="polite">{{ guidance }}</small>
           <small v-else class="channel-purpose">{{ scenario.purpose }}</small>
@@ -607,18 +608,6 @@ button:not(:disabled) { cursor: pointer; }
   border-color: color-mix(in srgb, var(--setup-accent) 40%, var(--setup-border));
 }
 .primary-picker .recommended:hover { background: color-mix(in srgb, var(--setup-accent) 13%, var(--setup-surface-card)); }
-.steps { gap: 2px; color: var(--setup-ink-muted); font-size: 11px; flex-wrap: wrap; }
-.steps button {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 24px; border-radius: 6px;
-  padding: 2px 5px; font-weight: 500;
-}
-.steps button span {
-  display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
-  font-size: 10px; font-weight: 600; background: var(--muted);
-}
-.steps button:hover, .steps [aria-current] { color: var(--setup-accent); background: color-mix(in srgb, var(--setup-accent) 7%, transparent); }
-.steps [aria-current] span { color: var(--workbench-on-action); background: var(--setup-accent); }
-.steps > svg { opacity: .6; }
 @container (max-width: 555px) {
   .guide-copy, .channel-purpose { min-height: 3.1em; }
 }

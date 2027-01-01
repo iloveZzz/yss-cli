@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vManualTabs } from '@/hooks/useManualTabs'
 import BotWorktreeManager from './BotWorktreeManager.vue'
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import {
   ArrowRight,
   ArrowUpRight,
@@ -17,7 +17,9 @@ import {
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { dateLabel, errorMessage } from '@/services/workbench'
+import { dateLabel, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
+import { useBoardRound } from '@/features/acceptance-board'
+import type { BoardRound } from '@/services/acceptance-board'
 import { botPermissionLabels, type Assistant } from '@/services/workbench-bots'
 import {
   cancelDelegation,
@@ -31,6 +33,7 @@ import {
   type DelegationTraceTreeResponse,
   type DelegationTreeNodeView,
 } from '@/services/workbench-delegation'
+import FlowPlayback, { type FlowEvent } from '@/components/workflow/FlowPlayback.vue'
 import BotAvatar from './BotAvatar.vue'
 import BotDelegationReconcile from './BotDelegationReconcile.vue'
 import BotWorktreeResults from './BotWorktreeResults.vue'
@@ -50,6 +53,7 @@ const emit = defineEmits<{
   'update:open': [value: boolean]
   openConversation: [conversationId: string]
   openMatter: [conversationId: string, matterId: string]
+  work: [round: BoardRound]
   changed: []
 }>()
 
@@ -96,8 +100,32 @@ const flatNodes = computed<FlatTreeItem[]>(() => {
 
 const selectedNode = computed<DelegationTreeNodeView | null>(() => {
   const hit = flatNodes.value.find(item => item.node.task.id === selectedId.value)
-  return hit?.node ?? flatNodes.value[0]?.node ?? null
+  return hit?.node ?? null
 })
+
+// Only the exact initiating channel round can establish a task/acceptance link.
+// In a nested call the selected assistant need not be the initiating assistant.
+const origin = computed(() => {
+  const selected = selectedNode.value
+  if (!props.open || props.readOnly || expired.value || dshWorkbenchView.value || error.value ||
+      !selected?.canViewTrace || selected.maskedUnauthorized || selected.task.sourceTombstone) return
+  const root = trace.value?.roots.find(({ task, maskedUnauthorized }) =>
+    !maskedUnauthorized && !task.parentDelegationId && !task.sourceTombstone &&
+    task.parentJobId === selected.task.rootJobId && task.parentConversationId === selected.task.rootConversationId)
+  const task = root?.task
+  if (!task?.parentChannelId || !task.callerAssistantId || !task.rootJobId || !task.rootConversationId) return
+  return { channel: task.parentChannelId, conversation: task.rootConversationId, job: task.rootJobId, bot: task.callerAssistantId }
+})
+const { round, loading: checking, failed: checkFailed, reload } = useBoardRound(origin, () => selectedNode.value?.task.updatedAt)
+
+let traceTrigger: HTMLElement | null = null
+function restoreTraceTrigger(event: Event) {
+  if (traceTrigger?.isConnected) {
+    event.preventDefault()
+    traceTrigger.focus({ preventScroll: true })
+  }
+  traceTrigger = null
+}
 
 async function loadTrace() {
   if (!props.open || !props.traceId || props.readOnly) return
@@ -108,14 +136,23 @@ async function loadTrace() {
   try {
     const res = await getDelegationTrace(props.traceId, read.signal)
     if (read.signal.aborted) return
+    if (res.traceId !== props.traceId) throw new Error('协作记录已变化，请重新打开。')
     trace.value = res
-    if (props.focusDelegationId) {
-      selectedId.value = props.focusDelegationId
-    } else if (!selectedId.value || !flatNodes.value.some(f => f.node.task.id === selectedId.value)) {
+    const focus = selectedId.value || props.focusDelegationId
+    if (focus) {
+      if (!flatNodes.value.some(({ node }) => node.task.id === focus && !node.maskedUnauthorized)) {
+        trace.value = null
+        throw new Error('指定的协作已不可见，请返回核对原记录。')
+      }
+      selectedId.value = focus
+    } else {
       selectedId.value = flatNodes.value[0]?.node.task.id ?? null
     }
   } catch (cause) {
-    if (!read.signal.aborted) error.value = errorMessage(cause)
+    if (!read.signal.aborted) {
+      trace.value = null
+      error.value = errorMessage(cause)
+    }
   } finally {
     if (!read.signal.aborted) loading.value = false
   }
@@ -128,7 +165,10 @@ watch(
     replyRead?.abort()
     replyLoading.value = false
     trace.value = null
+    selectedId.value = null
     if (isOpen) {
+      const trigger = document.activeElement
+      if (trigger instanceof HTMLElement && trigger !== document.body) traceTrigger = trigger
       actionError.value = ''
       detailTab.value = 'output'
       replyText.value = ''
@@ -165,9 +205,9 @@ function onTreeKeydown(event: KeyboardEvent) {
     event.preventDefault()
     const prev = flatNodes.value[Math.max(0, idx - 1)]
     if (prev) selectedId.value = prev.node.task.id
-  } else if (event.key === 'Escape') {
-    emit('update:open', false)
-  }
+  } else return
+  const nav = event.currentTarget as HTMLElement
+  void nextTick(() => nav.querySelector<HTMLElement>('[data-selected]')?.focus())
 }
 
 function statusPillClass(status: DelegationTreeNodeView['task']['status']): string {
@@ -184,6 +224,26 @@ function statusPillClass(status: DelegationTreeNodeView['task']['status']): stri
       return 'bg-muted text-muted-foreground'
   }
 }
+
+const replay = computed(() => {
+  const node = selectedNode.value
+  if (!node?.canViewTrace || node.maskedUnauthorized || node.task.failureCode === 'secret_detected') return []
+  const task = node.task
+  const ordered: Array<FlowEvent & { at: number }> = []
+  const add = (key:string, label:string, at:string | null, detail:string) => {
+    if (!at || !Number.isFinite(Date.parse(at))) return
+    ordered.push({ key: task.id + '-' + key, at: Date.parse(at), time: dateLabel(at), label, detail })
+  }
+  add('created', '发起委派', task.createdAt, '委派给 ' + task.calleeAssistantNameSnapshot)
+  for (const a of task.attempts) {
+    const label = { initial:'开始执行', follow_up:'继续执行', retry:'重试' }[a.kind]
+    const name = a.calleeAssistantNameSnapshot || task.calleeAssistantNameSnapshot
+    const n = '第 ' + a.attempt + ' 次'
+    add('start-' + a.attempt, label, a.startedAt, n + ' · ' + name + ' · ' + label)
+    add('end-' + a.attempt, DELEGATION_STATUS_LABELS[a.status], a.endedAt, n + ' · ' + name + ' · ' + DELEGATION_STATUS_LABELS[a.status])
+  }
+  return ordered.sort((a,b) => a.at - b.at)
+})
 
 const currentSummary = computed(() => {
   const task = selectedNode.value?.task
@@ -256,19 +316,20 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
   <Sheet :open="open" @update:open="emit('update:open', $event)">
     <SheetContent
       side="right"
+      @close-auto-focus="restoreTraceTrigger"
       class="dlg-sheet-solid flex w-full flex-col gap-0 p-0 sm:max-w-[940px]"
     >
       <SheetHeader class="border-b border-border px-4 py-3 pe-12 text-start">
         <div class="flex flex-wrap items-center gap-2">
           <span class="dlg-drawer-icon" aria-hidden="true"><GitBranch :size="14" /></span>
-          <SheetTitle class="text-[14px] font-semibold">跨 Bot 委派调用树</SheetTitle>
+          <SheetTitle class="text-[14px] font-semibold">协作详情</SheetTitle>
           <BotWorktreeManager v-if="!readOnly" :stalled="stalled" @changed="emit('changed')"/>
           <span v-if="trace" class="dlg-drawer-stat tabular-nums">
             共 {{ trace.totalNodes }} 项 · 最大深度 {{ trace.maxDepth }}
           </span>
         </div>
         <SheetDescription class="text-[11.5px]">
-          查看链路层级、权限与工程快照、回执正文及受控文件；键盘 ↑ / ↓ 切换节点。
+          在调用树中选择助手，核对权限、执行过程和回执。按 ↑ / ↓ 切换节点。
         </SheetDescription>
       </SheetHeader>
 
@@ -281,10 +342,10 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
         <Alert variant="destructive" role="alert">{{ error }}</Alert>
       </div>
 
-      <div v-else-if="trace" class="grid flex-1 min-h-0 grid-cols-1 md:grid-cols-[264px_1fr]">
+      <div v-else-if="trace" class="grid flex-1 min-h-0 grid-cols-1 max-md:grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[264px_minmax(0,1fr)]">
         <!-- Left Compact Tree Rail -->
         <nav
-          class="dlg-tree-rail"
+          class="dlg-tree-rail max-md:max-h-[26dvh]"
           aria-label="委派任务树"
           tabindex="0"
           @keydown="onTreeKeydown"
@@ -322,7 +383,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
         </nav>
 
         <!-- Right Compact Detail Inspector -->
-        <div v-if="selectedNode" class="flex min-h-0 flex-col overflow-hidden">
+        <div v-if="selectedNode" class="flex min-h-0 flex-col overflow-y-auto wrap-anywhere">
           <!-- Sticky Inspector Summary Header -->
           <div class="border-b border-border bg-card/60 px-4 py-3 space-y-2">
             <div class="flex flex-wrap items-start justify-between gap-2">
@@ -359,7 +420,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
               <div class="flex flex-wrap items-center gap-1.5 shrink-0">
                 <BotWorktreeResults
                   v-if="selectedNode.task.worktreeId && !selectedNode.maskedUnauthorized && !readOnly"
-                  :key="selectedNode.task.id" :task="selectedNode.task" :stalled="stalled"
+                  :key="'worktrees:' + selectedNode.task.id" :task="selectedNode.task" :stalled="stalled"
                   @changed="loadTrace(); emit('changed')"
                 />
                 <Button v-if="!selectedNode.maskedUnauthorized && selectedNode.task.matterId && !selectedNode.task.sourceTombstone"
@@ -400,7 +461,7 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
                   <RotateCcw :size="11" aria-hidden="true" />
                   <span>重试</span>
                 </Button>
-                <BotDelegationReconcile v-if="!readOnly" :key="selectedNode.task.id" :node="selectedNode"
+                <BotDelegationReconcile v-if="!readOnly" :key="'reconcile:' + selectedNode.task.id" :node="selectedNode"
                   :busy="actionBusy" @confirm="runAction('reconcile')" />
               </div>
             </div>
@@ -454,12 +515,24 @@ async function runAction(kind: 'cancel' | 'retry' | 'reconcile') {
           </div>
 
           <!-- Scrollable Tab Body -->
-          <div class="flex-1 overflow-y-auto p-4">
-            <BotDelegationReceipt :key="selectedNode.task.id" class="mb-2" :node="selectedNode" :read-only="readOnly" :stalled="stalled"
+          <div class="flex-1 p-4 md:min-h-32 md:overflow-y-auto">
+            <div v-if="origin" class="mb-3 rounded-lg border bg-muted/40 px-3 py-2 text-xs" aria-live="polite">
+              <template v-if="round">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <strong class="wrap-anywhere">原任务 #{{ round.task.number }} · {{ round.task.title }}</strong>
+                  <Button size="sm" variant="outline" :disabled="checking" @click="emit('work', round)">打开原任务<ArrowUpRight /></Button>
+                </div>
+                <p class="text-muted-foreground">{{ round.task.stage }}<template v-if="round.edition"> · 规格 {{ round.edition.version.slice(0, 12) }} · {{ round.edition.clauses.join('、') }}</template></p>
+              </template>
+              <span v-else-if="checkFailed">关联工作暂不可查。<Button variant="ghost" size="sm" @click="reload">重试</Button></span>
+              <span v-else>{{ checking ? '正在核对原任务…' : '未找到本轮可核实的关联任务。' }}</span>
+            </div>
+            <FlowPlayback v-if="replay.length>1" :key="'replay:' + selectedNode.task.id" class="mb-3" :events="replay" title="协作过程" />
+            <BotDelegationReceipt :key="'receipt:' + selectedNode.task.id" class="mb-2" :node="selectedNode" :read-only="readOnly" :stalled="stalled"
               @changed="emit('changed'); loadTrace()" />
             <div v-if="detailTab === 'output'" class="space-y-2">
               <strong v-if="replyAttempt" class="text-xs">第 {{ replyAttempt }} 次尝试的原始回执</strong>
-              <p v-else-if="selectedNode.task.failureDetail" class="text-xs text-destructive">本次失败 · {{ selectedNode.task.failureDetail }}。历史成功见执行记录。</p>
+              <p v-else-if="selectedNode.task.failureDetail && selectedNode.task.attempts.some(a => a.status === 'completed')" class="text-xs text-muted-foreground">可在执行记录中查看以前成功的回执。</p>
               <Alert v-if="replyError" variant="destructive" class="text-xs" role="alert">{{ replyError }}</Alert>
               <DelegationMarkdown v-if="receiptSource" :source="receiptSource" />
               <p v-else class="text-xs text-muted-foreground">

@@ -161,7 +161,7 @@ async function act(action: TrialAction) {
           type="button" size="sm" variant="ghost" :disabled="busy || session.pending || session.opening" @click="stop">
           {{preparing ? '取消准备' : '结束体验'}}
         </Button>
-        <ExecutionLink v-if="!integrated" :task="task" :started="preparing ? environment?.started : assigned?.trial.serviceStarted" />
+        <ExecutionLink v-if="!integrated" :elapsed-only="inTask" :task="task" :started="preparing ? environment?.started : assigned?.trial.serviceStarted" />
         <small v-if="!complete && !preparing && !environment?.updated">可以先体验，实测完成后再确认。</small>
       </div>
       <p v-if="!preparing && !environment?.updated && launchMessage" role="status" :class="{issue:environment?.phase==='failed'}">
@@ -169,7 +169,7 @@ async function act(action: TrialAction) {
       </p>
       <p v-if="session.error" role="alert" class="issue">{{session.error}}</p>
     </div>
-    <ExecutionLink v-else-if="!integrated" :task="task" :started="assigned?.trial.serviceStarted" />
+    <ExecutionLink v-else-if="!integrated" :elapsed-only="inTask" :task="task" :started="assigned?.trial.serviceStarted" />
     <p v-if="!preparing && !complete && ready.length" class="muted">{{ ready.length }} 条已完成复验，结果已保留。</p>
     <p v-if="!integrated && !preparing && collected" class="muted">
       <template v-if="collected>reused">已验证并收录 {{collected-reused}} 组用例。</template>

@@ -2,17 +2,8 @@ import { computed, onScopeDispose, reactive, shallowRef, watch, type Ref } from 
 import { useDebounceFn, useEventListener, useOnline } from '@vueuse/core'
 import { useRealtimeTopic } from '@/hooks/useRealtimeTopic'
 import { useWorkbench } from '@/hooks/useWorkbench'
-import { apiRequest, dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
-import type { ChannelCapability } from '@yss/protocol/contracts/bot-channel-capabilities.js'
-
-export interface Roster {
-  permissions: { canManage: boolean; canCoordinate: boolean }
-  capabilities?: ChannelCapability[]
-  projectsByAssistant?: { assistantId: string; projectId: string; effective?: boolean }[]
-}
-
-export const readChannelRoster = (id: string, signal: AbortSignal) =>
-  apiRequest<Roster>('/api/bots/conversations/' + encodeURIComponent(id) + '/channel', { signal })
+import { dshReadOnlyView, dshWorkbenchView, errorMessage, expired } from '@/services/workbench'
+import { readChannelRoster, type Roster } from '@/services/channel-roster'
 
 export function useChannelRoster(selected: Ref<string>, isChannel: Ref<boolean>, archived: Ref<boolean>,
   initial: (id: string) => { roster?: Roster; error?: string } | undefined) {

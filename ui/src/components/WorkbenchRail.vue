@@ -82,7 +82,7 @@ function badgeLabel(path: string, baseLabel: string): string {
   const count = badgeCount(path)
   if (count <= 0) return baseLabel
   if (path === '/workbench') return `${baseLabel}（${count} 项高危阻断）`
-  return `${baseLabel}（全局 ${count} 项待处理，含守望器和跨 Bot 委派）`
+  return `${baseLabel}（全局 ${count} 项待处理，含守望器和多 Bot 协作）`
 }
 
 function formatBadge(count: number): string {
