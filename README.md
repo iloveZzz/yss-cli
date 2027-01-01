@@ -41,6 +41,8 @@ CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件]
 
 ## 近期版本
 
+`4.8.1` 修复项目迁移后历史事务阻塞同步的问题。对于已完整回滚的纯新增项目安装，`doctor` 和 `recover` 在确认同一原根、同一计划的重试已提交且私有材料已清理后，[只读保留配对历史](docs/cli-help.md#迁移后核对历史)。证据不全时继续阻止写入。本版沿用 Template 5.35.0，提供 macOS ARM64 归档。
+
 `4.8.0` 配套 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0)，固定提交 `0c334487`。离线扫描补充来源资源校验。配套工作台可查看模板和助手来源差异、恢复工程操作进度、定位未识别的验收编号与残缺关联，并按需选测、复验和记录体验。本版提供 macOS ARM64 归档。已安装的项目可用 `yss sync --dry-run` 预览变化。
 
 `4.7.0` 配套 [Template 5.34.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.34.0)，固定提交 `74f24d66`。规格可按原验收编号追溯拆分后的条件。联调技能新增可选的工程实测索引工具，支持按构建依赖和运行记录核对已有实测。验收看板随工作台独立分发。此版提供 macOS ARM64 安装包，Windows x64 请继续使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。

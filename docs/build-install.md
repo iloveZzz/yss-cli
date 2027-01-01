@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-YSS CLI `4.8.0` 使用 Rust 构建，内嵌 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0) 的提交 `0c334487`。本版仅发布 macOS ARM64 归档。Windows x64 请使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。新建 Backend 的默认候选配方采用 YSS `4.0.0-SNAPSHOT`、Boot `4.2.1` 和 Java `17`，支持显式版本选择。候选配方的组件快照需按目标环境核对，运行 `yss scaffold catalog --json` 可查看验证范围。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
+YSS CLI `4.8.1` 使用 Rust 构建，内嵌 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0) 的提交 `0c334487`。本版仅发布 macOS ARM64 归档。Windows x64 请使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。新建 Backend 的默认候选配方采用 YSS `4.0.0-SNAPSHOT`、Boot `4.2.1` 和 Java `17`，支持显式版本选择。候选配方的组件快照需按目标环境核对，运行 `yss scaffold catalog --json` 可查看验证范围。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
 
 CLI 编译和运行无需 Vue、Node.js、Electron、工作台归档或 SQLite。工作台由 [YSS Desktop](desktop-build.md) 独立提供。CLI 模板包含 Vue 脚手架源码，生成项目的依赖按目标工程安装。
 
@@ -24,8 +24,8 @@ cargo build --locked --release --bin yss --target aarch64-apple-darwin
 编译时将[仓库许可证](../LICENSE)计入源码摘要并嵌入程序。可用 `yss license` 核对全文。发行归档保持原有的两个文件，兼容已安装的升级器。
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.8.0 --target aarch64-apple-darwin --out /absolute/dist/yss_4.8.0_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_4.8.0_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.8.1 --target aarch64-apple-darwin --out /absolute/dist/yss_4.8.1_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_4.8.1_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
@@ -71,7 +71,7 @@ GitLab 次级来源固定为 `https://gitlab.yss.test:9443/yss/yss-cli`，需要
 
 所有已有根的更新共用安装锁和事务日志，收据最后写入。未提交事务完整预检后回滚，用户在中断后修改的未知状态会产生冲突；已提交事务不会回滚。`recover --dry-run` 只读。
 
-迁移改变目录身份后，CLI 只读保留完整且无私有残留的 `committed` 事务。当前源码还会核对已完整回滚的纯新增项目安装和成功重试。两笔事务各自通过计划摘要、日志链、对象归属和清理核验后，按原根身份、操作序列、只读输入及内容清单配对。仅比较终态或文件名不能证明重试成功。
+迁移改变目录身份后，CLI 只读保留完整且无私有残留的 `committed` 事务。从 4.8.1 起，CLI 还会核对已完整回滚的纯新增项目安装和成功重试。两笔事务各自通过计划摘要、日志链、对象归属和清理核验后，按原根身份、操作序列、只读输入及内容清单配对。仅比较终态或文件名不能证明重试成功。
 
 - 准备阶段取消时，已创建的目录和内容对象必须与准备顺序一致，并有逐项清理记录。
 - 最后一个候选尚未发布时，须在原私有位置核实同一对象的身份、预期内容和清理结果。
