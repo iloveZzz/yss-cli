@@ -1,6 +1,6 @@
 [package]
 name = "yss-cli"
-version = "4.8.1"
+version = "4.8.2"
 license-file = "LICENSE"
 edition = "2024"
 rust-version = "1.99"

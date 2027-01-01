@@ -41,6 +41,8 @@ CLI 构建只读 Rust 源码和模板 Bundle。UI、桌面服务和 [DSH 插件]
 
 ## 近期版本
 
+`4.8.2` 修复通过符号链接运行 `yss upgrade` 时找不到安装收据的问题。在线和离线升级会定位真实安装目录并保留入口链接，显式指定的 `--tool-root` 优先。可用 `yss upgrade --dry-run --json` 核对 `result.root`。本版沿用 Template 5.35.0，提供 macOS ARM64 归档。见[升级说明](docs/cli-help.md#更新-cli诊断和恢复)。
+
 `4.8.1` 修复项目迁移后历史事务阻塞同步的问题。对于已完整回滚的纯新增项目安装，`doctor` 和 `recover` 在确认同一原根、同一计划的重试已提交且私有材料已清理后，[只读保留配对历史](docs/cli-help.md#迁移后核对历史)。证据不全时继续阻止写入。本版沿用 Template 5.35.0，提供 macOS ARM64 归档。
 
 `4.8.0` 配套 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0)，固定提交 `0c334487`。离线扫描补充来源资源校验。配套工作台可查看模板和助手来源差异、恢复工程操作进度、定位未识别的验收编号与残缺关联，并按需选测、复验和记录体验。本版提供 macOS ARM64 归档。已安装的项目可用 `yss sync --dry-run` 预览变化。

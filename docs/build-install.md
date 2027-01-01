@@ -1,6 +1,6 @@
 # 构建、发行包与安装
 
-YSS CLI `4.8.1` 使用 Rust 构建，内嵌 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0) 的提交 `0c334487`。本版仅发布 macOS ARM64 归档。Windows x64 请使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。新建 Backend 的默认候选配方采用 YSS `4.0.0-SNAPSHOT`、Boot `4.2.1` 和 Java `17`，支持显式版本选择。候选配方的组件快照需按目标环境核对，运行 `yss scaffold catalog --json` 可查看验证范围。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
+YSS CLI `4.8.2` 使用 Rust 构建，内嵌 [Template 5.35.0](https://github.com/iloveZzz/yss-spec-project-template/releases/tag/v5.35.0) 的提交 `0c334487`。本版仅发布 macOS ARM64 归档。Windows x64 请使用 [4.4.3](https://github.com/iloveZzz/yss-cli/releases/tag/v4.4.3)。新建 Backend 的默认候选配方采用 YSS `4.0.0-SNAPSHOT`、Boot `4.2.1` 和 Java `17`，支持显式版本选择。候选配方的组件快照需按目标环境核对，运行 `yss scaffold catalog --json` 可查看验证范围。实际发行产物和验证范围以 GitHub Release 为准。`scaffold frontend` 从 3.3.0 起支持，模板以构建记录中的真实来源为准。工具链为 Rust/Cargo 1.99.1，Cargo.lock 固定依赖。构建过程需要 Rust 工具链及目标平台链接工具。
 
 CLI 编译和运行无需 Vue、Node.js、Electron、工作台归档或 SQLite。工作台由 [YSS Desktop](desktop-build.md) 独立提供。CLI 模板包含 Vue 脚手架源码，生成项目的依赖按目标工程安装。
 
@@ -24,8 +24,8 @@ cargo build --locked --release --bin yss --target aarch64-apple-darwin
 编译时将[仓库许可证](../LICENSE)计入源码摘要并嵌入程序。可用 `yss license` 核对全文。发行归档保持原有的两个文件，兼容已安装的升级器。
 
 ```text
-cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.8.1 --target aarch64-apple-darwin --out /absolute/dist/yss_4.8.1_aarch64-apple-darwin.tar.gz
-shasum -a 256 /absolute/dist/yss_4.8.1_aarch64-apple-darwin.tar.gz
+cargo run --locked --bin yss-bundle -- package --binary target/aarch64-apple-darwin/release/yss --version 4.8.2 --target aarch64-apple-darwin --out /absolute/dist/yss_4.8.2_aarch64-apple-darwin.tar.gz
+shasum -a 256 /absolute/dist/yss_4.8.2_aarch64-apple-darwin.tar.gz
 ```
 
 输出父目录应存在，已有归档不会被覆盖。内部工具读取实际 ELF/Mach-O/PE 程序的专用构建记录，核对目标架构、版本、Bundle 和源码来源，不能通过参数伪造来源或执行外平台程序。压缩包只包含程序与 `release-manifest.json`；Windows 使用 ZIP。以真实归档生成统一 SHA256SUMS，完整归档和逐条载荷均校验 SHA-256、长度、路径与模式。
@@ -44,7 +44,7 @@ shasum -a 256 /absolute/dist/yss_4.8.1_aarch64-apple-darwin.tar.gz
 
 工具目录不能位于 Git 工作树内，不能兼作项目。初装仅允许显式指定新目录或空目录。现有 Go 工具目录只读拒绝，不修改旧程序或旧收据。确认新目录后，按用户的安装授权配置 PATH 或入口链接。
 
-省略 `--tool-root` 时，当前源码先解析正在运行的可执行文件及其路径上的符号链接，再从实际程序所在目录读取 `.yss/tool.json`。例如 `~/.local/bin/yss` 链接到 `~/.local/share/yss-managed-cli/yss` 时，`yss upgrade --dry-run --json` 的 `result.root` 应指向 `~/.local/share/yss-managed-cli` 的绝对路径。实际升级保留链接。若真实目录缺少收据或程序与收据不符，升级停止，不会改用链接所在目录。显式传入的工具根仍须是符合原有路径限制的物理路径。
+从 4.8.2 起，省略 `--tool-root` 时，CLI 先解析正在运行的可执行文件及其路径上的符号链接，再从实际程序所在目录读取 `.yss/tool.json`。例如 `~/.local/bin/yss` 链接到 `~/.local/share/yss-managed-cli/yss` 时，`yss upgrade --dry-run --json` 的 `result.root` 应指向 `~/.local/share/yss-managed-cli` 的绝对路径。实际升级保留链接。若真实目录缺少收据或程序与收据不符，升级停止，不会改用链接所在目录。显式传入的工具根仍须是符合原有路径限制的物理路径。
 
 已有 Rust 安装可离线更新或运行 `yss upgrade --to <正式SemVer> --tool-root <目录>`。不允许降级；同版本且同归档、程序完整时 unchanged；同版本来源不同或受管程序已修改会拒绝。`--to` 只接受稳定版本，可带 v；本地开发包可省略 `--to`。预览不会创建目标、锁、事务材料、缓存或执行计划。
 
